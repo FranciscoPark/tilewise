@@ -1,0 +1,771 @@
+/**
+ * Online browser check: one real host server, several browser contexts (each its
+ * own localStorage, like separate devices). Three humans + three computer players
+ * play a 6-seat game to the results.
+ *   npm run build && npm run e2e:online      (expects Google Chrome installed)
+ * Screenshots go to ./screenshots/online-*.png
+ */
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const PORT = Number(process.env.E2E_PORT) || 5188;
+const BASE = `http://localhost:${PORT}`;
+const OUT = new URL('../screenshots/', import.meta.url).pathname;
+mkdirSync(OUT, { recursive: true });
+
+// Rooms are saved to a throwaway data directory, so the host can be killed and restarted mid-game.
+const DATA = mkdtempSync(join(tmpdir(), 'tilewise-e2e-'));
+let server = null;
+/** Start (or restart) the host; resolves with what it printed once it is listening. */
+function startServer() {
+  const child = spawn(process.execPath, ['server/main.ts'], {
+    env: { ...process.env, PORT: String(PORT), TILEWISE_BOT_DELAY_MS: '300', TILEWISE_DATA_DIR: DATA },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server = child;
+  let out = '';
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`server did not start\n${out}`)), 15000);
+    child.stdout.on('data', (d) => {
+      out += d;
+      if (out.includes('Ctrl+C stops')) clearTimeout(t), resolve(out);
+    });
+    child.stderr.on('data', (d) => process.stderr.write(d));
+  });
+}
+process.on('exit', () => {
+  server?.kill();
+  rmSync(DATA, { recursive: true, force: true });
+});
+process.on('unhandledRejection', (e) => {
+  console.error(e);
+  process.exit(1);
+});
+const printed = await startServer();
+
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+// The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
+{
+  const newContext = browser.newContext.bind(browser);
+  const newPage = browser.newPage.bind(browser);
+  // The Auto switch pauses like a person (1-3 s); a smaller think-time scale keeps these games short.
+  const fastThink = () => {
+    window.__TILEWISE_THINK_SCALE__ = 0.15;
+  };
+  browser.newContext = async (o = {}) => {
+    const ctx = await newContext({ locale: 'en-US', ...o });
+    await ctx.addInitScript(fastThink);
+    return ctx;
+  };
+  browser.newPage = async (o = {}) => {
+    const page = await newPage({ locale: 'en-US', ...o });
+    await page.addInitScript(fastThink);
+    return page;
+  };
+}
+const results = [];
+const check = (cond, msg) => {
+  results.push(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
+  console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
+};
+const TILE_RE = /\b(?:teal|coral|amber|plum)\.\d+\.\d+\b|\bJ\.\d+\b/g;
+
+/** A player = its own browser context (separate localStorage) + page, recording every WebSocket frame it receives. */
+async function player(name, viewport = { width: 1280, height: 720 }, extra = {}) {
+  const ctx = await browser.newContext({ viewport, ...extra });
+  const p = { name, ctx, frames: [], errors: [] };
+  p.attach = (page) => {
+    p.page = page;
+    page.on('pageerror', (e) => p.errors.push(e.message));
+    page.on('websocket', (ws) => ws.on('framereceived', (f) => p.frames.push(String(f.payload))));
+  };
+  p.attach(await ctx.newPage());
+  return p;
+}
+
+const turnOf = (page) => page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+const isMyTurn = (page) => page.$eval('[data-testid="status"]', (e) => e.textContent.startsWith('Your turn')).catch(() => false);
+const waitMyTurn = (page, timeout = 90000) =>
+  page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout });
+
+/** Screen point at the centre of table cell (r, c), scrolled into view. */
+const cellPoint = (page, r, c) =>
+  page.evaluate(
+    ([r, c]) => {
+      const g = document.querySelector('[data-testid="table-grid"]');
+      const board = document.querySelector('[data-testid="board"]');
+      const cw = Number(g.dataset.cw);
+      const ch = Number(g.dataset.ch);
+      board.scrollLeft = Math.max(0, c * cw - board.clientWidth / 2);
+      board.scrollTop = Math.max(0, r * ch - board.clientHeight / 2);
+      const gb = g.getBoundingClientRect();
+      return { x: gb.left + (c + 0.5) * cw, y: gb.top + (r + 0.6) * ch };
+    },
+    [r, c],
+  );
+async function dragToCell(page, fromSel, r, c) {
+  await page.locator(fromSel).scrollIntoViewIfNeeded();
+  const from = await page.locator(fromSel).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y - 10, { steps: 4 });
+  const to = await cellPoint(page, r, c);
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  await page.mouse.up();
+}
+/** Drag set `idx` by the middle of its grip so that the set starts at cell (r, c). */
+async function dragSet(page, idx, r, c) {
+  const grab = await page.$eval(`[data-testid="set-handle-${idx}"]`, (h) => {
+    const set = h.closest('[data-set]').getBoundingClientRect();
+    const hb = h.getBoundingClientRect();
+    const cw = Number(document.querySelector('[data-testid="table-grid"]').dataset.cw);
+    return Math.floor((hb.left + hb.width / 2 - set.left) / cw);
+  });
+  return dragToCell(page, `[data-testid="set-handle-${idx}"]`, r, c + grab);
+}
+
+/** "r-c:tile,tile" for every set on a player's table, in reading order. */
+const tableSets = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.map((e) => `${e.dataset.pos}:${[...e.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile).join(',')}`).sort());
+/** A free spot (row with nothing in it) below everything on the table. */
+const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.reduce((m, e) => Math.max(m, Number(e.dataset.pos.split('-')[0]) + 2), 1));
+
+// ------------------------------------------------------------------ server banner
+check(/Same Wi-Fi:\s+http:\/\/\d+\.\d+\.\d+\.\d+:(\d+)/.test(printed) || printed.includes('no network address'), `server prints a LAN URL (${(printed.match(/Same Wi-Fi:\s+(\S+)/) ?? [])[1]})`);
+
+// ------------------------------------------------------------------ lobby
+const ana = await player('Ana');
+let ben = await player('Ben');
+const cy = await player('Cy', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+await ana.page.goto(BASE);
+await ana.page.click('[data-testid="mode-friends"]');
+await ana.page.fill('[data-testid="name"]', 'Ana');
+await ana.page.click('[data-testid="create-room"]');
+await ana.page.waitForSelector('[data-testid="lobby"]');
+const code = (await ana.page.textContent('[data-testid="room-code-display"]')).trim();
+const link = await ana.page.inputValue('[data-testid="room-link"]');
+check(/^[A-Z2-9]{5}$/.test(code), `room created with code ${code}`);
+check(link === `${BASE}/?room=${code}`, `share link is ${link}`);
+check(new URL(ana.page.url()).searchParams.get('room') === code, 'host URL now carries ?room=CODE (refresh rejoins)');
+{
+  const lanIp = (printed.match(/Same Wi-Fi:\s+(http:\/\/[\d.]+:\d+)/) ?? [])[1];
+  const shown = await ana.page.waitForSelector('[data-testid="lan-link"]', { timeout: 3000 }).then((e) => e.textContent(), () => null);
+  check(!lanIp || shown?.includes(`${lanIp}/?room=${code}`), `lobby opened on localhost also shows the Wi-Fi link (${shown})`);
+}
+
+// Ben follows the link; Cy types the code on a phone.
+await ben.page.goto(link);
+await ben.page.waitForSelector('[data-testid="friends"]');
+{
+  const prefilled = await ben.page.inputValue('[data-testid="room-code"]');
+  const notice = await ben.page.textContent('[data-testid="invite"]');
+  check(prefilled === code && notice.includes(`You were invited to room ${code}`), `invite link skips home: join screen with code ${prefilled} filled in and the invite notice`);
+}
+await ben.page.fill('[data-testid="name"]', 'Ben');
+await ben.page.click('[data-testid="join-room"]');
+await cy.page.goto(BASE);
+await cy.page.click('[data-testid="mode-friends"]');
+await cy.page.fill('[data-testid="name"]', 'Cy');
+await cy.page.fill('[data-testid="room-code"]', code.toLowerCase());
+await cy.page.click('[data-testid="join-room"]');
+await cy.page.waitForSelector('[data-testid="lobby"]');
+
+await ana.page.click('[data-testid="lobby-count-6"]');
+await ana.page.waitForFunction(() => document.querySelectorAll('[data-testid="seats"] li').length === 6 && document.body.textContent.includes('Cy'));
+await ben.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('6 players · 160 tiles'));
+const seatNames = await ana.page.$$eval('[data-testid="seats"] li .seat-name', (els) => els.map((e) => e.textContent));
+check(seatNames.slice(0, 3).join() === 'Ana,Ben,Cy', `lobby seats: ${seatNames.join(', ')}`);
+check((await ben.page.$('[data-testid="lobby-wait"]')) !== null && (await ben.page.$('[data-testid="lobby-start"]')) === null, 'only the host gets the Start button');
+check(await ben.page.isDisabled('[data-testid="lobby-timer"]'), 'guests see the settings read-only');
+// Every player gets a short seat PIN in the lobby (to rejoin from another device).
+{
+  const pins = await Promise.all([ana, ben, cy].map((p) => p.page.textContent('[data-testid="my-pin"]').then((x) => x.trim())));
+  check(pins.every((x) => /^\d{4}$/.test(x)), `each player sees their own 4-digit rejoin PIN in the lobby (${pins.join(', ')})`);
+  await ben.page.screenshot({ path: `${OUT}online-lobby-pin-ben-1280x720.png` });
+}
+await ana.page.screenshot({ path: `${OUT}online-lobby-host-1280x720.png` });
+await cy.page.screenshot({ path: `${OUT}online-lobby-guest-390x844.png` });
+
+// ------------------------------------------------------------------ start
+await ana.page.click('[data-testid="lobby-start"]');
+for (const p of [ana, ben, cy]) await p.page.waitForSelector('[data-testid="game"]');
+for (const p of [ana, ben, cy]) {
+  const rack = await p.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const opps = await p.page.$$eval('[data-testid^="opp-"]', (e) => e.length);
+  const rows = await p.page.$$eval('[data-testid="rack"] [data-slot]', (els) => new Set(els.map((e) => e.dataset.slot.split('-')[0])).size);
+  check(rack === 14 && opps === 5 && rows === 2, `${p.name}: own 14-tile rack in a two-row tray and 5 opponent cards`);
+}
+const pool = await ana.page.$eval('[data-testid="pool"]', (e) => parseInt(e.textContent.trim(), 10));
+check(pool <= 160 - 84 && pool >= 160 - 84 - 6, `6 players use the 160-tile set (pool ${pool})`);
+const seats = await Promise.all([ana, ben, cy].map((p) => p.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat))));
+check(new Set(seats).size === 3, `each browser sits in its own seat (${seats.join(', ')})`);
+
+// ------------------------------------------------------------------ live rearrangement
+// Whoever of the three humans gets a turn first stages a tile; the other two must see it on their tables before End turn.
+/** Tiles a player put on the table and took back: everyone saw them legitimately. */
+const shownOnTable = new Set();
+async function firstHumanTurn() {
+  const ps = [ana, ben, cy];
+  for (let i = 0; i < 400; i++) {
+    for (const p of ps) if (await isMyTurn(p.page)) return p;
+    await ana.page.waitForTimeout(100);
+  }
+  throw new Error('no human turn');
+}
+{
+  const mover = await firstHumanTurn();
+  const watchers = [ana, ben, cy].filter((p) => p !== mover);
+  const [id, id2] = await mover.page.$$eval('[data-testid="rack"] [data-tile]', (els) => els.slice(0, 2).map((e) => e.dataset.tile));
+  shownOnTable.add(id);
+  shownOnTable.add(id2);
+  const row = await freeRow(mover.page);
+  // Tap-to-move one tile onto a cell, drag another to a different spot: two separate one-tile sets at chosen positions.
+  await mover.page.click(`[data-testid="rack"] [data-tile="${id}"]`);
+  const tap = await cellPoint(mover.page, row, 2);
+  await mover.page.mouse.click(tap.x, tap.y);
+  await dragToCell(mover.page, `[data-testid="rack"] [data-tile="${id2}"]`, row + 1, 6);
+  const mine = await tableSets(mover.page);
+  check(mine.includes(`${row}-2:${id}`) && mine.includes(`${row + 1}-6:${id2}`), `${mover.name} placed ${id} at ${row}-2 and ${id2} at ${row + 1}-6`);
+  for (const w of watchers) {
+    const seen = await w.page
+      .waitForFunction(([a, b]) => !!document.querySelector(`[data-testid="board"] [data-pos="${a}"] [data-tile]`) && !!document.querySelector(`[data-testid="board"] [data-pos="${b}"]`) && !!document.querySelector('.live-tag'), [`${row}-2`, `${row + 1}-6`], { timeout: 5000 })
+      .then(() => true, () => false);
+    const same = JSON.stringify(await tableSets(w.page)) === JSON.stringify(mine);
+    check(seen && same, `${w.name} sees ${mover.name}'s tiles live at the same table positions before End turn`);
+  }
+  // Moving a whole set by its grip is streamed too.
+  const idx = await mover.page.$$eval('[data-testid="board"] [data-testid="set"]', (els, p) => els.findIndex((e) => e.dataset.pos === p), `${row + 1}-6`);
+  await dragSet(mover.page, idx, row + 2, 1);
+  for (const w of watchers) {
+    const moved = await w.page
+      .waitForFunction((p) => !!document.querySelector(`[data-testid="board"] [data-pos="${p}"]`), `${row + 2}-1`, { timeout: 5000 })
+      .then(() => true, () => false);
+    check(moved, `${w.name} sees the set move to ${row + 2}-1 live`);
+  }
+  await w0screens(mover, watchers[0]);
+  await mover.page.click('[data-testid="undo"]');
+  for (const w of watchers) {
+    const gone = await w.page
+      .waitForFunction((t) => !document.querySelector(`[data-testid="board"] [data-tile="${t}"]`), id, { timeout: 5000 })
+      .then(() => true, () => false);
+    check(gone, `${w.name} sees the undo too`);
+  }
+  // Out-of-turn: the watchers' buttons are disabled.
+  check(await watchers[0].page.isDisabled('[data-testid="draw"]'), `${watchers[0].name}: Draw disabled when it is not their turn`);
+  await mover.page.click('[data-testid="draw"]');
+}
+async function w0screens(mover, watcher) {
+  await mover.page.screenshot({ path: `${OUT}online-live-mover-${mover.name.toLowerCase()}.png` });
+  await watcher.page.screenshot({ path: `${OUT}online-live-watcher-${watcher.name.toLowerCase()}.png` });
+}
+
+// ------------------------------------------------------------------ autoplay to mid-game
+for (const p of [ana, ben, cy]) await p.page.check('[data-testid="autopilot"]');
+await ana.page.waitForFunction(() => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) >= 6, null, { timeout: 180000 });
+
+// ------------------------------------------------------------------ reconnect: Cy's phone drops and comes back via the same link
+{
+  const cySeat = seats[2];
+  // Cy arranges the rack by hand first: park a tile in an empty slot of the other row.
+  await cy.page.uncheck('[data-testid="autopilot"]');
+  const slots = () =>
+    cy.page.$$eval('[data-testid="rack"] [data-slot]', (els) => els.map((e) => `${e.dataset.slot}=${e.querySelector('[data-tile]')?.dataset.tile ?? ''}`).join(' '));
+  const firstTile = await cy.page.$eval('[data-testid="rack"] [data-slot] [data-tile]', (e) => ({ id: e.dataset.tile, r: e.closest('[data-slot]').dataset.slot.split('-')[0] }));
+  const otherRow = firstTile.r === '0' ? 1 : 0;
+  const target = await cy.page.$$eval(`[data-testid="rack"] [data-slot^="${otherRow}-"]`, (els) => els.find((e) => !e.querySelector('[data-tile]')).dataset.slot);
+  const from = await cy.page.locator(`[data-tile="${firstTile.id}"]`).boundingBox();
+  const to = await cy.page.locator(`[data-slot="${target}"]`).boundingBox();
+  await cy.page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await cy.page.mouse.down();
+  await cy.page.mouse.move(from.x + 20, from.y - 10, { steps: 4 });
+  await cy.page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await cy.page.mouse.up();
+  const placed = await cy.page.$eval(`[data-tile="${firstTile.id}"]`, (e) => e.closest('[data-slot]').dataset.slot);
+  check(placed === target, `Cy moved ${firstTile.id} to empty slot ${target} in the other row`);
+  const arranged = await slots();
+  // Ana and Ben pause their autoplay while Cy is away, so the round cannot run out before Cy is back.
+  for (const p of [ana, ben]) await p.page.uncheck('[data-testid="autopilot"]');
+  await cy.page.close();
+  const away = await ana.page.waitForSelector(`[data-testid="away-${cySeat}"]`, { timeout: 10000 }).then(() => true, () => false);
+  check(away, 'Ana sees Cy marked away after the drop');
+  // Leaver handling: the host hands Cy's empty seat to the computer.
+  await ana.page.click(`[data-testid="bot-seat-${cySeat}"]`);
+  const handed = await ana.page.waitForSelector(`[data-testid="botctl-${cySeat}"]`, { timeout: 5000 }).then(() => true, () => false);
+  const cyLogBefore = await ana.page.evaluate(() => document.querySelector('[data-testid="game"]').dataset.turn);
+  check(handed, `the host hands Cy's empty seat to the computer (turn ${cyLogBefore})`);
+  // A stand-in always plays at Easy, whatever the lobby levels were.
+  const standIn = await ana.page.$eval(`[data-testid="botctl-${cySeat}"]`, (e) => ({ level: e.dataset.level, text: e.textContent }));
+  check(standIn.level === 'easy' && standIn.text.includes('Easy'), `the computer standing in for Cy plays at Easy (${JSON.stringify(standIn)})`);
+  cy.attach(await cy.ctx.newPage());
+  await cy.page.goto(`${BASE}/?room=${code}`); // same browser: seat token in localStorage
+  // Generous timeout: browser contexts on one site share a renderer process here, so the other players' autoplay can stall this page for a few seconds.
+  await cy.page.waitForSelector('[data-testid="game"]', { timeout: 30000 });
+  const seatAgain = await cy.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+  check(seatAgain === cySeat, `Cy rejoined the same seat (${seatAgain}) with no name prompt`);
+  const restored = await slots();
+  // The computer played Cy's seat meanwhile: every tile Cy still holds is in the slot Cy left it in.
+  const held = new Map(restored.split(' ').map((x) => x.split('=')).filter(([, id]) => id).map(([slot, id]) => [id, slot]));
+  const kept = arranged.split(' ').map((x) => x.split('=')).filter(([, id]) => id && held.has(id)).every(([slot, id]) => held.get(id) === slot);
+  check(kept && (!held.has(firstTile.id) || held.get(firstTile.id) === target), `Cy's rack arrangement survived the reconnect (${held.size} tiles kept their slots)`);
+  const back = await ana.page.waitForSelector(`[data-testid="away-${cySeat}"]`, { state: 'detached', timeout: 10000 }).then(() => true, () => false);
+  check(back, 'Ana sees Cy back online');
+  // The computer keeps the seat until Cy takes it back, which happens at the start of the seat's next turn.
+  await cy.page.waitForSelector('[data-testid="reclaim"]', { timeout: 5000 });
+  await cy.page.screenshot({ path: `${OUT}online-reclaim-cy-390x844.png` });
+  await cy.page.click('[data-testid="reclaim"]');
+  const pending = await cy.page.waitForSelector('[data-testid="reclaim-pending"]', { timeout: 5000 }).then(() => true, () => false);
+  for (const p of [ana, ben]) await p.page.check('[data-testid="autopilot"]');
+  await ana.page.waitForSelector(`[data-testid="botctl-${cySeat}"]`, { state: 'detached', timeout: 60000 });
+  const cyTurn = await cy.page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 5000 }).then(() => true, () => false);
+  check(pending && cyTurn, `Cy taps "Take my seat back" and gets it at the start of the seat's next turn (it is Cy's turn: ${cyTurn})`);
+  await cy.page.check('[data-testid="autopilot"]');
+}
+
+// ------------------------------------------------------------------ the host crashes mid-game and comes back
+{
+  // Freeze the table on a human's turn (computer players only move on their own turns).
+  for (const p of [ana, ben, cy]) await p.page.uncheck('[data-testid="autopilot"]');
+  const onTurn = await firstHumanTurn();
+  await ana.page.waitForTimeout(800); // let the debounced save land
+  const snap = async (p) => ({
+    turn: await turnOf(p.page),
+    rack: (await p.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort().join(),
+    table: (await tableSets(p.page)).join(' '),
+  });
+  const before = await Promise.all([ana, ben, cy].map(snap));
+  server.kill('SIGKILL');
+  const lost = await ana.page.waitForSelector('[data-testid="net-banner"]', { timeout: 10000 }).then(() => true, () => false);
+  await ana.page.screenshot({ path: `${OUT}online-restart-reconnecting-ana-1280x720.png` });
+  await startServer();
+  const backOnline = await Promise.all([ana, ben, cy].map((p) => p.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 30000 }).then(() => true, () => false)));
+  await ana.page.waitForTimeout(500);
+  const after = await Promise.all([ana, ben, cy].map(snap));
+  const same = after.every((a, i) => a.turn === before[i].turn && a.rack === before[i].rack && a.table === before[i].table);
+  check(lost && backOnline.every(Boolean), `host killed (SIGKILL) and restarted: every browser shows "Reconnecting…" and reconnects by itself (${backOnline.join(', ')})`);
+  check(same, `after the restart the game is exactly where it was: turn ${after[0].turn}, same racks and table (${onTurn.name} on turn)`);
+  // The player on turn simply goes on (draws); the computer players follow.
+  await onTurn.page.click('[data-testid="draw"]');
+  const moved = await ana.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, after[0].turn, { timeout: 30000 }).then(() => true, () => false);
+  check(moved, `and the game carries on after the restart (${onTurn.name} draws, turn ${after[0].turn} -> next)`);
+}
+
+// ------------------------------------------------------------------ Ben rejoins from a fresh browser with name + PIN
+{
+  await ben.page.click('[data-testid="menu"]');
+  const pin = (await ben.page.textContent('[data-testid="menu-pin"]')).trim();
+  await ben.page.screenshot({ path: `${OUT}online-menu-pin-ben-1280x720.png` });
+  await ben.page.keyboard.press('Escape');
+  const benSeat = seats[1];
+  const fresh = await player('Ben');
+  await fresh.page.goto(BASE);
+  await fresh.page.click('[data-testid="mode-friends"]');
+  await fresh.page.fill('[data-testid="name"]', 'Ben');
+  await fresh.page.fill('[data-testid="room-code"]', code);
+  await fresh.page.fill('[data-testid="room-pin"]', pin);
+  await fresh.page.click('[data-testid="join-room"]');
+  await fresh.page.waitForSelector('[data-testid="game"]', { timeout: 10000 });
+  const seatThere = await fresh.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+  const oldTold = await ben.page.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then((e) => e.textContent(), () => null);
+  check(seatThere === benSeat && !!oldTold, `a fresh browser with name + PIN ${pin} takes Ben's seat ${seatThere}; the old window says "${oldTold}"`);
+  // A wrong PIN is refused.
+  const nope = await player('Mallory');
+  await nope.page.goto(BASE);
+  await nope.page.click('[data-testid="mode-friends"]');
+  await nope.page.fill('[data-testid="name"]', 'Ben');
+  await nope.page.fill('[data-testid="room-code"]', code);
+  await nope.page.fill('[data-testid="room-pin"]', pin === '0000' ? '1111' : '0000');
+  await nope.page.click('[data-testid="join-room"]');
+  const refused = await nope.page.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then((e) => e.textContent(), () => '');
+  check(refused.includes('PIN'), `a wrong PIN is refused ("${refused}")`);
+  await nope.ctx.close();
+  await ben.ctx.close();
+  ben = fresh;
+}
+
+// ------------------------------------------------------------------ reactions (presets only), with a per-player mute
+{
+  const anaSeat = seats[0];
+  await ana.page.click('[data-testid="react"]');
+  await ana.page.click('[data-testid="react-👍"]');
+  const bubble = await ben.page.waitForSelector(`[data-testid="bubble-${anaSeat}"]`, { timeout: 5000 }).then((e) => e.textContent(), () => null);
+  await ben.page.screenshot({ path: `${OUT}online-reaction-ben-1280x720.png` });
+  check(bubble === '👍', `Ana's 👍 pops up on her card for Ben (${bubble})`);
+  // Ben mutes reactions; Cy still sees them.
+  await ben.page.click('[data-testid="menu"]');
+  await ben.page.check('[data-testid="mute-reactions"]');
+  await ben.page.keyboard.press('Escape');
+  await ana.page.waitForTimeout(1400);
+  await ana.page.click('[data-testid="react"]');
+  await ana.page.click('[data-testid="react-gg"]');
+  // Wait for the new phrase itself: Ana's 👍 can still be on Cy's screen (a bubble lasts 2.6 s), and waiting for any
+  // bubble returned that old one on a slow run.
+  const cySees = await cy.page
+    .waitForFunction((seat) => document.querySelector(`[data-testid="bubble-${seat}"]`)?.textContent === 'Good game!', anaSeat, { timeout: 5000 })
+    .then(() => 'Good game!', () => cy.page.$eval(`[data-testid="bubble-${anaSeat}"]`, (e) => e.textContent).catch(() => null));
+  await ben.page.waitForTimeout(300);
+  const benSees = await ben.page.$(`[data-testid="bubble-${anaSeat}"]`);
+  check(cySees === 'Good game!' && !benSees, `"Good game!" reaches Cy; Ben has reactions muted and sees nothing (${cySees})`);
+}
+
+// ------------------------------------------------------------------ mid-game screenshots from two players
+// Ana (autoplay off) waits for her turn; Ben and Cy play on automatically.
+await ana.page.uncheck('[data-testid="autopilot"]');
+for (const p of [ben, cy]) await p.page.check('[data-testid="autopilot"]');
+await waitMyTurn(ana.page);
+await ana.page.screenshot({ path: `${OUT}online-midgame-ana-1280x720.png` });
+await ben.page.screenshot({ path: `${OUT}online-midgame-ben-1280x720.png` });
+await cy.page.screenshot({ path: `${OUT}online-midgame-cy-390x844.png` });
+const anaRack = await ana.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+const benBoard = await ben.page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+check(!anaRack.some((t) => benBoard.includes(t)), 'Ben\'s screen shows none of Ana\'s rack tiles');
+// Each client reads the game in its own language: Ben switches to Korean, Ana stays in English.
+{
+  await ben.page.click('[data-testid="menu"]');
+  await ben.page.click('[data-testid="lang-ko"]');
+  await ben.page.keyboard.press('Escape');
+  const benLog = await ben.page.textContent('[data-testid="log-strip"]');
+  const benStatus = await ben.page.textContent('[data-testid="status"]');
+  const anaLog = await ana.page.textContent('[data-testid="log-strip"]');
+  await ben.page.screenshot({ path: `${OUT}online-korean-ben-1280x720.png` });
+  check(/님/.test(benLog) && /[가-힣]/.test(benStatus) && !/[가-힣]/.test(anaLog), `Ben switched to Korean: his log reads "${benLog.trim().slice(0, 40)}…" while Ana's stays English ("${anaLog.trim().slice(0, 40)}…")`);
+  await ben.page.click('[data-testid="menu"]');
+  await ben.page.click('[data-testid="lang-en"]');
+  await ben.page.keyboard.press('Escape');
+}
+// The game log panel holds the whole round so far (newest first); the top bar keeps the last three.
+{
+  await ben.page.click('[data-testid="log-open"]');
+  const entries = await ben.page.$$eval('[data-testid="log-entry"]', (e) => e.map((x) => x.textContent));
+  const turnNow = await turnOf(ben.page);
+  const firstTurn = Number((entries[entries.length - 1].match(/Turn (\d+)/) ?? [])[1]);
+  check(entries.length >= 12 && firstTurn === 1 && Number((entries[0].match(/Turn (\d+)/) ?? [])[1]) >= turnNow - 1, `Ben's log panel lists all ${entries.length} turns, newest first (turn ${turnNow} back to ${firstTurn})`);
+  await ben.page.screenshot({ path: `${OUT}online-log-ben-1280x720.png` });
+  await ben.page.click('[data-testid="log-close"]');
+}
+await ana.page.check('[data-testid="autopilot"]');
+
+// ------------------------------------------------------------------ results
+for (const p of [ana, ben, cy]) await p.page.waitForSelector('[data-testid="results"]', { timeout: 300000 });
+for (const p of [ana, ben, cy]) {
+  const scores = await p.page.$$eval('[data-testid="standing"] .score', (els) => els.map((e) => Number(e.textContent.replace('+', ''))));
+  check(scores.length === 6 && scores.reduce((a, b) => a + b, 0) === 0, `${p.name}: results list 6 players, scores sum to 0 (${scores.join(', ')})`);
+}
+check((await ana.page.$('[data-testid="again"]')) !== null, 'host can deal the next round');
+check((await ben.page.$('[data-testid="waiting-host"]')) !== null, 'guests wait for the host');
+await ana.page.screenshot({ path: `${OUT}online-results-ana-1280x720.png` });
+await ben.page.screenshot({ path: `${OUT}online-results-ben-1280x720.png` });
+
+// Everyone ends up looking at the same table, with sets at the same positions and none overlapping.
+{
+  const tables = await Promise.all([ana, ben, cy].map((p) => tableSets(p.page)));
+  check(tables[0].length > 0 && tables.every((t) => JSON.stringify(t) === JSON.stringify(tables[0])), `all three players see the same ${tables[0].length} sets at the same positions`);
+  const cells = new Set();
+  let clash = 0;
+  for (const s of tables[0]) {
+    const [pos, tiles] = s.split(':');
+    const [r, c] = pos.split('-').map(Number);
+    const n = tiles.split(',').length;
+    for (let k = -1; k <= n; k++) {
+      const key = `${r},${c + k}`;
+      if (k >= 0 && k < n && cells.has(key)) clash++;
+      if (k >= 0 && k < n) cells.add(key);
+    }
+  }
+  const touching = tables[0].some((a) => tables[0].some((b) => a !== b && a.split(':')[0].split('-')[0] === b.split(':')[0].split('-')[0] && Number(b.split('-')[1].split(':')[0]) === Number(a.split('-')[1].split(':')[0]) + a.split(':')[1].split(',').length));
+  check(clash === 0 && !touching, 'the final table has no overlapping or touching sets');
+}
+
+// ------------------------------------------------------------------ privacy over the wire
+for (const p of [ana, ben, cy]) {
+  const msgs = p.frames.map((f) => JSON.parse(f));
+  const final = [...msgs].reverse().find((m) => m.t === 'room' && m.room.game?.result)?.room.game;
+  const mine = final.mySeat;
+  const othersFinal = new Set(final.result.standings.filter((s) => s.seat !== mine).flatMap((s) => s.rack));
+  let leaks = 0;
+  let forbidden = 0;
+  const leaked = new Set();
+  for (const f of p.frames) {
+    if (/"(pool|seed|rng|working)"\s*:/.test(f)) forbidden++;
+    const m = JSON.parse(f);
+    if (m.t === 'room' && m.room.game?.result) continue; // racks are revealed at the end
+    for (const id of f.match(TILE_RE) ?? []) if (othersFinal.has(id) && !shownOnTable.has(id)) leaks++, leaked.add(id);
+  }
+  check(forbidden === 0 && leaks === 0, `${p.name}: ${p.frames.length} frames, none with pool/seed/rng or another player's rack tiles ${[...leaked].join(' ')}`);
+  check(p.errors.length === 0, `${p.name}: no page errors ${p.errors.join(' | ')}`);
+}
+
+// ------------------------------------------------------------------ play again: same room, same seats, running scoreboard
+{
+  const sb = await ana.page.$$eval('[data-testid="score-row"]', (e) => e.length);
+  const benSeat = seats[1];
+  await ben.page.click('[data-testid="ready"]');
+  const readySeen = await ana.page.waitForSelector(`[data-testid="ready-${benSeat}"]`, { timeout: 5000 }).then(() => true, () => false);
+  check(sb === 6 && readySeen, `results show a 6-row scoreboard; Ben marks ready and Ana sees it (${sb} rows)`);
+  await ana.page.screenshot({ path: `${OUT}online-play-again-ana-1280x720.png` });
+  const totals = await ana.page.$$eval('[data-testid="score-total"]', (e) => e.map((x) => Number(x.textContent)));
+  await ana.page.click('[data-testid="again"]');
+  for (const p of [ana, ben, cy]) await p.page.waitForFunction(() => document.querySelector('[data-testid="game"]')?.dataset.phase === 'playing', null, { timeout: 20000 });
+  const racks = await Promise.all([ana, ben, cy].map((p) => p.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length)));
+  const seatsAgain = await Promise.all([ana, ben, cy].map((p) => p.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat))));
+    // (Autoplay is still on, so a player may already have played or drawn on the first turns.)
+  check(racks.every((n) => n >= 3 && n <= 16) && seatsAgain.join() === seats.join(), `Play again deals round 2 in the same room with the same seats (${seatsAgain.join(', ')}; racks ${racks.join(', ')})`);
+  check(totals.reduce((a, b) => a + b, 0) === 0, `scoreboard totals carry over and sum to 0 (${totals.join(', ')})`);
+}
+
+// ------------------------------------------------------------------ leaving returns home
+{
+  await ben.page.click('[data-testid="quit"]');
+  const home = await ben.page.waitForSelector('[data-testid="home"]', { timeout: 5000 }).then(() => true, () => false);
+  check(home && !new URL(ben.page.url()).searchParams.has('room'), 'leaving the room mid-game returns Ben to the home screen');
+  await ben.page.click('[data-testid="mode-friends"]');
+  check((await ben.page.inputValue('[data-testid="name"]')) === 'Ben', 'the friends screen remembers Ben\'s name');
+  // Leaving from the lobby also lands on home.
+  const dee = await player('Dee');
+  await dee.page.goto(BASE);
+  await dee.page.click('[data-testid="mode-friends"]');
+  await dee.page.fill('[data-testid="name"]', 'Dee');
+  await dee.page.click('[data-testid="create-room"]');
+  await dee.page.waitForSelector('[data-testid="lobby"]');
+  // Room settings: a Hard computer seat, the 16-tile deal, and a chess clock; the game starts with all three.
+  await dee.page.click('[data-testid="lobby-count-6"]');
+  await dee.page.waitForSelector('[data-testid="bot-level-3"]');
+  // Every computer seat offers the four levels, Easy by default; the host sets each seat on its own.
+  const levelOpts = await dee.page.$$eval('[data-testid="bot-level-1"] option', (e) => e.map((x) => `${x.value}:${x.textContent}`));
+  const defaults = await dee.page.$$eval('[data-testid^="bot-level-"]', (e) => e.map((x) => x.value));
+  check(levelOpts.join(',') === 'beginner:Beginner,easy:Easy,normal:Normal,hard:Hard' && defaults.length === 5 && defaults.every((v) => v === 'easy'), `lobby: each computer seat offers four levels, Easy by default (${levelOpts.join(', ')}; ${defaults.join(',')})`);
+  await dee.page.selectOption('[data-testid="bot-level-1"]', 'beginner');
+  await dee.page.waitForFunction(() => document.querySelector('[data-testid="bot-level-1"]')?.value === 'beginner');
+  await dee.page.selectOption('[data-testid="bot-level-4"]', 'normal');
+  await dee.page.waitForFunction(() => document.querySelector('[data-testid="bot-level-4"]')?.value === 'normal');
+  await dee.page.selectOption('[data-testid="bot-level-3"]', 'hard');
+  await dee.page.waitForFunction(() => document.querySelector('[data-testid="bot-level-3"]')?.value === 'hard');
+  const perSeat = await dee.page.$$eval('[data-testid^="bot-level-"]', (e) => e.map((x) => x.value));
+  check(perSeat.join(',') === 'beginner,easy,hard,normal,easy', `lobby: the host sets a level per computer seat (${perSeat.join(',')})`);
+  check(await dee.page.isVisible('[data-testid="substitute-note"]'), 'lobby: a note says stand-ins for absent players play at Easy');
+  await dee.page.check('[data-testid="lobby-deal16"]');
+  await dee.page.selectOption('[data-testid="lobby-timer"]', 'bank');
+  await dee.page.selectOption('[data-testid="lobby-timer-bank"]', '180');
+  await dee.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.includes('16 each'));
+  const lobbyLevel = await dee.page.$eval('[data-testid="bot-level-3"]', (e) => e.value);
+  await dee.page.screenshot({ path: `${OUT}online-lobby-settings-dee-1280x720.png` });
+  await dee.page.click('[data-testid="lobby-start"]');
+  await dee.page.waitForSelector('[data-testid="game"]');
+  const deeRack = await dee.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const banks = await dee.page.$$eval('[data-testid^="bank-"]', (e) => e.map((x) => x.textContent));
+  check(lobbyLevel === 'hard' && deeRack === 16 && banks.length === 6 && banks.every((b) => /^[0-3]:\d\d$/.test(b)), `lobby settings reach the game: Hard seat, 16 tiles dealt (${deeRack}), 3-minute chess clock on every card (${banks.join(' ')})`);
+  await dee.page.screenshot({ path: `${OUT}online-chess-clock-dee-1280x720.png` });
+  await dee.page.click('[data-testid="quit"]');
+  check(await dee.page.waitForSelector('[data-testid="home"]', { timeout: 5000 }).then(() => true, () => false), 'leaving that game returns to the home screen');
+  await dee.page.click('[data-testid="mode-friends"]');
+  await dee.page.click('[data-testid="create-room"]');
+  await dee.page.waitForSelector('[data-testid="lobby"]');
+  await dee.page.click('[data-testid="lobby-leave"]');
+  check(await dee.page.waitForSelector('[data-testid="home"]', { timeout: 5000 }).then(() => true, () => false), 'leaving a lobby returns to the home screen');
+  check(dee.errors.length === 0 && ben.errors.length === 0, `no page errors after leaving ${[...dee.errors, ...ben.errors].join(' | ')}`);
+}
+
+// ------------------------------------------------------------------ auto-compact + "your turn" cue, online
+// A second host deals every room from a fixed seed, so the opening meld of the first mover is known in advance.
+{
+  const E = await import('../src/engine/index.ts');
+  const PORT2 = PORT + 1;
+  const B2 = `http://localhost:${PORT2}`;
+  // Find a seed where the first mover of a 2-player game can open with what they were dealt.
+  let SEED = null;
+  let deal = null;
+  for (let i = 0; i < 200 && !SEED; i++) {
+    const g = E.createGame({ seed: `cmp-${i}-1`, turnTimeLimit: 0, players: [{ name: 'A', isBot: false }, { name: 'B', isBot: false }] });
+    const plan = E.planBotTurn(g);
+    if (plan && plan.table.length >= 2 && plan.table.every((x) => x.length <= 5)) (SEED = `cmp-${i}`), (deal = { mover: g.current, sets: plan.table.map((x) => E.analyzeSet(x, g.rules).ordered ?? x) });
+  }
+  check(!!SEED, `found a seed whose first mover can meld (${SEED}: seat ${deal?.mover} plays ${deal?.sets.map((x) => x.length).join('+')} tiles)`);
+  const host2 = spawn(process.execPath, ['server/main.ts'], { env: { ...process.env, PORT: String(PORT2), TILEWISE_SEED: SEED, TILEWISE_DATA_DIR: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  process.on('exit', () => host2.kill());
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('second host did not start')), 15000);
+    let log = '';
+    host2.stdout.on('data', (d) => ((log += d), log.includes('Ctrl+C stops') && (clearTimeout(t), resolve())));
+  });
+
+  const fitCheck = (page) =>
+    page.evaluate(() => {
+      const b = document.querySelector('[data-testid="board"]');
+      const bb = b.getBoundingClientRect();
+      const tiles = [...b.querySelectorAll('[data-tile]')].map((t) => t.getBoundingClientRect());
+      const out = tiles.filter((r) => r.left < bb.left - 0.5 || r.right > bb.right + 0.5 || r.top < bb.top - 0.5 || r.bottom > bb.bottom + 0.5 || r.right > innerWidth || r.bottom > innerHeight).length;
+      return { sw: b.scrollWidth, cw: b.clientWidth, sh: b.scrollHeight, ch: b.clientHeight, n: tiles.length, out };
+    });
+  const fitText = (f) => `${f.sw}/${f.cw} x ${f.sh}/${f.ch}px, ${f.n} tiles, ${f.out} outside`;
+
+  /** Ana (1280x720) hosts a 2-human room, Dot joins on a phone (390x844); returns them in seat order. */
+  async function seededRoom(tag) {
+    const a = await player(`Ana${tag}`);
+    const d = await player(`Dot${tag}`, { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await a.page.goto(B2);
+    await a.page.click('[data-testid="mode-friends"]');
+    await a.page.fill('[data-testid="name"]', 'Ana');
+    await a.page.click('[data-testid="create-room"]');
+    await a.page.waitForSelector('[data-testid="lobby"]');
+    const code2 = (await a.page.textContent('[data-testid="room-code-display"]')).trim();
+    await d.page.goto(`${B2}/?room=${code2}`);
+    await d.page.fill('[data-testid="name"]', 'Dot');
+    await d.page.click('[data-testid="join-room"]');
+    await d.page.waitForSelector('[data-testid="lobby"]');
+    await a.page.uncheck('[data-testid="lobby-bots"]');
+    await a.page.click('[data-testid="lobby-count-2"]');
+    await a.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+    await a.page.click('[data-testid="lobby-start"]');
+    for (const p of [a, d]) await p.page.waitForSelector('[data-testid="game"]');
+    return [a, d];
+  }
+
+  /** The mover lays the opening sets in the bottom-right corner of what they can see: past the 20 x 6 logical table. */
+  async function layFar(mover) {
+    const grid = await mover.page.$eval('[data-testid="table-grid"]', (g) => ({ cols: Number(g.dataset.cols), rows: Number(g.dataset.rows) }));
+    const placed = [];
+    for (const [k, set] of deal.sets.entries()) {
+      const r = grid.rows - 1 - 2 * k;
+      const c = Math.max(0, grid.cols - set.length - 1);
+      for (const [j, id] of set.entries()) {
+        // A drop can miss on a busy machine: retry from wherever the tile ended up.
+        for (let tries = 0; tries < 3; tries++) {
+          const where = await mover.page.$eval(`[data-tile="${id}"]`, (e) => (e.closest('[data-slot]') ? 'rack' : `${e.closest('[data-pos]').dataset.pos}`)).catch(() => 'rack');
+          const at = await mover.page.$$eval('[data-testid="board"] [data-testid="set"]', (els, id) => {
+            const s = els.find((e) => e.querySelector(`[data-tile="${id}"]`));
+            if (!s) return null;
+            const [r, c] = s.dataset.pos.split('-').map(Number);
+            return `${r}-${c + [...s.querySelectorAll('[data-tile]')].findIndex((t) => t.dataset.tile === id)}`;
+          }, id);
+          if (at === `${r}-${c + j}`) break;
+          await dragToCell(mover.page, where === 'rack' ? `[data-testid="rack"] [data-tile="${id}"]` : `[data-testid="board"] [data-tile="${id}"]`, r, c + j);
+        }
+      }
+      placed.push(`${r}-${c}`);
+    }
+    return placed;
+  }
+
+  // --- Auto on: End turn compacts, everybody gets the same layout, nobody scrolls.
+  {
+    const [a, d] = await seededRoom('1');
+    const ps = [a, d];
+    const mover = ps[deal.mover];
+    const other = ps[1 - deal.mover];
+    await waitMyTurn(mover.page, 10000);
+    const placed = await layFar(mover);
+    const mine = await tableSets(mover.page);
+    check(placed.every((p) => mine.some((x) => x.startsWith(`${p}:`))), `${mover.name} laid ${deal.sets.length} sets far out at ${placed.join(' ')} (past the 20 x 6 logical table)`);
+    await other.page.waitForFunction((n) => document.querySelectorAll('[data-testid="board"] [data-tile]').length === n, deal.sets.flat().length, { timeout: 5000 }).catch(() => {});
+    for (const p of ps) await p.page.screenshot({ path: `${OUT}online-compact-before-${p === a ? '1280x720' : '390x844'}.png` });
+    const turn = await turnOf(mover.page);
+    // The banner for the turn that is about to arrive on the other screen: nothing shows yet.
+    check(!(await other.page.$('[data-testid="turn-banner"]')), `${other.name}: no banner while it is not their turn`);
+    // The banner is on screen for 1.5 s. Finding it with Playwright round trips and only then starting a drag made
+    // this check depend on how fast the test driver is: on a loaded machine the banner was often gone before the drag
+    // began. So the page itself records when the banner mounts and unmounts and which pointer events of the drag
+    // reach its box, and the player is already mid-drag when the turn arrives.
+    await other.page.evaluate(() => {
+      const rec = (window.__banner = { shown: 0, hidden: 0, rect: null, over: 0, upOver: false, upAt: 0 });
+      const now = () => Math.round(performance.now());
+      const box = () => document.querySelector('[data-testid="turn-banner"]')?.getBoundingClientRect();
+      const inside = (e, r) => !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      new MutationObserver(() => {
+        const r = box();
+        if (r && !rec.shown) (rec.shown = now()), (rec.rect = r.toJSON());
+        if (!r && rec.shown && !rec.hidden) rec.hidden = now();
+      }).observe(document.body, { childList: true, subtree: true });
+      // elementsFromPoint skips pointer-events: none, so hit-test the banner's box directly.
+      addEventListener('pointermove', (e) => e.buttons && inside(e, box()) && rec.over++, true);
+      addEventListener('pointerup', (e) => ((rec.upOver = inside(e, box())), (rec.upAt = now())), true);
+    });
+    // Pick up a rack tile (rearranging the rack is allowed at any time) and hold it over the middle of the table,
+    // where the banner will appear.
+    const id = await other.page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+    const from = await other.page.locator(`[data-testid="rack"] [data-tile="${id}"]`).boundingBox();
+    const mid = await other.page.$eval('[data-testid="board"]', (b) => {
+      const r = b.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await other.page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await other.page.mouse.down();
+    await other.page.mouse.move(from.x + from.width / 2 + 8, from.y - 8, { steps: 2 });
+    await other.page.mouse.move(mid.x, mid.y, { steps: 3 });
+    await mover.page.click('[data-testid="end-turn"]');
+    // Both players see the opening sets glow once the compacted table settles.
+    const glowWait = Promise.all(
+      ps.map((p) =>
+        p.page
+          .waitForFunction((n) => document.querySelectorAll('[data-testid="board"] [data-glow="true"]').length === n, deal.sets.flat().length, { timeout: 8000 })
+          .then(() => true, () => false),
+      ),
+    );
+    const shown = await other.page.waitForFunction(() => window.__banner.shown > 0, null, { timeout: 10000 }).then(() => true, () => false);
+    check(shown, `${other.name}: the "Your turn" banner appears when the turn arrives online`);
+    // The turn is here: carry the tile across the banner and let go on the table cell under it.
+    await other.page.mouse.move(mid.x + 6, mid.y + 3, { steps: 2 });
+    await other.page.mouse.up();
+    for (const p of ps) await p.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 10000 });
+    const landed = await other.page
+      .waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id, { timeout: 3000 })
+      .then(() => true, () => false);
+    const rec = await other.page.evaluate(() => window.__banner);
+    const onBanner = rec.over + (rec.upOver ? 1 : 0);
+    const centred = !!rec.rect && Math.abs(rec.rect.x + rec.rect.width / 2 - mid.x) <= 12 && Math.abs(rec.rect.y + rec.rect.height / 2 - mid.y) <= 12;
+    check(
+      centred && onBanner > 0 && landed,
+      `${other.name}: a drag in progress when the banner appears goes through it and drops ${id} on the table (${onBanner} pointer events on the banner, released ${rec.upAt - rec.shown} ms after it appeared)`,
+    );
+    const glowSeen = await glowWait;
+    check(glowSeen.every(Boolean), `after ${mover.name} commits, the ${deal.sets.flat().length} new tiles glow for both players (${glowSeen.join(', ')})`);
+    await other.page.screenshot({ path: `${OUT}online-turn-banner-${other === a ? '1280x720' : '390x844'}.png` });
+    const gone = await other.page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+    check(gone, `${other.name}: the banner goes away by itself (on the page for ${(await other.page.evaluate(() => window.__banner.hidden - window.__banner.shown))} ms)`);
+    check(!(await mover.page.$('[data-testid="turn-banner"]')), `${mover.name}: sees nothing extra when the turn passes to ${other.name}`);
+    await other.page.click('[data-testid="undo"]');
+    await other.page.waitForTimeout(500);
+    const tables = await Promise.all(ps.map((p) => tableSets(p.page)));
+    const inside = tables[0].every((x) => {
+      const [pos, tiles] = x.split(':');
+      const [r, c] = pos.split('-').map(Number);
+      return r < 6 && c + tiles.split(',').length <= 20;
+    });
+    check(JSON.stringify(tables[0]) === JSON.stringify(tables[1]) && inside, `both players see the same compacted table inside the 20 x 6 logical area (${tables[0].map((x) => x.split(':')[0]).join(' ')})`);
+    for (const p of ps) {
+      const f = await fitCheck(p.page);
+      const size = p === a ? '1280x720' : '390x844';
+      check(f.sw <= f.cw && f.sh <= f.ch && f.out === 0, `${p.name} (${size}): no scrollbars after the commit, every tile visible (${fitText(f)})`);
+      await p.page.screenshot({ path: `${OUT}online-compact-after-${size}.png` });
+    }
+    check(a.errors.length === 0 && d.errors.length === 0, `no page errors ${[...a.errors, ...d.errors].join(' | ')}`);
+    await a.ctx.close();
+    await d.ctx.close();
+  }
+
+  // --- Auto off: the mover's commit keeps the positions exactly as placed.
+  {
+    const [a, d] = await seededRoom('2');
+    const ps = [a, d];
+    const mover = ps[deal.mover];
+    await waitMyTurn(mover.page, 10000);
+    await mover.page.uncheck('[data-testid="auto-fit"]');
+    await layFar(mover);
+    const mine = await tableSets(mover.page);
+    const turn = await turnOf(mover.page);
+    await mover.page.click('[data-testid="end-turn"]');
+    for (const p of ps) await p.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 10000 });
+    const tables = await Promise.all(ps.map((p) => tableSets(p.page)));
+    check(tables.every((t) => JSON.stringify(t) === JSON.stringify(mine)), `Auto off: ${mover.name}'s commit keeps the sets where they were placed, for both players (${mine.map((x) => x.split(':')[0]).join(' ')})`);
+    await a.ctx.close();
+    await d.ctx.close();
+  }
+  host2.kill();
+}
+
+await browser.close();
+server.kill();
+const failed = results.filter((r) => r.startsWith('FAIL'));
+console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${OUT}`);
+process.exit(failed.length ? 1 : 0);

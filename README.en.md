@@ -1,0 +1,250 @@
+# Tilewise
+
+[한국어](README.md) | English
+
+Tilewise is an original tile-rummy game for 2 to 6 players that runs in the browser. You can play alone against computer players, or run a small server on your own computer and play online with friends. Players build runs and groups from numbered tiles, rearrange the sets already on the table, and try to empty their rack first. There is no account and no central service: the game runs entirely on your machine.
+
+![A six-player game in progress](docs/screenshots/game-en.png)
+
+## Quick start
+
+You need [Node.js](https://nodejs.org/) 22.18 or newer (Node 24 LTS works well). The server runs its TypeScript source directly with Node's built-in type stripping, which older versions do not have.
+
+```sh
+git clone https://github.com/FranciscoPark/tilewise.git
+cd tilewise
+npm install
+```
+
+To play alone against the computer, start the development server and open http://localhost:5173:
+
+```sh
+npm run dev
+```
+
+To host games for friends (solo play works there too), build the app and start the host:
+
+```sh
+npm run host
+```
+
+`npm run host` serves the game and the multiplayer server on port 5173. Use `PORT=8080 npm run host` for another port. Online play needs `npm run host`; the development server only serves the page.
+
+## Playing with friends
+
+### Create and join a room
+
+1. Run `npm run host` on your computer. It prints the addresses others can use:
+
+   ```
+   This Mac:        http://localhost:5173
+   Same Wi-Fi:      http://192.168.0.10:5173
+   ```
+
+2. Open the address in your browser, choose **Play with friends**, enter your name and press **Create room**. You get a five-letter room code and an invite link.
+3. Friends open the link, enter a name and join. They can also choose **Play with friends** on the home screen and type the code.
+4. In the lobby the host picks the number of players (2 to 6), the timer, whether empty seats get computer players and at which level, and whether to deal 16 tiles at 5 to 6 players. Then press **Start game**.
+
+The invite link uses the address you opened the page with. If you opened `localhost`, the lobby also shows the same-Wi-Fi link.
+
+### On the same Wi-Fi
+
+Friends use the `Same Wi-Fi` address. The first time, macOS may ask whether node may accept incoming network connections; choose **Allow**. If you denied it, allow it again under System Settings, Network, Firewall, Options. Guest and office networks often block traffic between devices; use a tunnel there.
+
+### Over the internet
+
+You need a tunnel. Both options below need a one-time install that you do yourself; this project installs nothing.
+
+- **Cloudflare quick tunnel** (no account needed). Install `cloudflared` (for example `brew install cloudflared`), keep `npm run host` running, and in a second terminal run:
+
+  ```sh
+  cloudflared tunnel --url http://localhost:5173
+  ```
+
+  It prints an `https://<random-words>.trycloudflare.com` address. Open that address yourself, create the room there and send the invite link. The address changes every time you start the tunnel.
+
+- **Tailscale**. Install Tailscale on your computer and on each friend's device, and invite them to your tailnet. Friends then open `http://<your machine's Tailscale name or 100.x.y.z address>:5173`. If your tailnet allows Funnel, `tailscale funnel 5173` publishes the port on a public https address instead.
+
+The page opens its WebSocket on its own address (`ws://` on http, `wss://` on https), so it works the same behind an https tunnel.
+
+### Rejoining, disconnects and restarts
+
+- **Same browser.** Each browser keeps a seat token. Reopening the link or refreshing the page puts you back in your seat, and the page reconnects by itself after a short network drop.
+- **Another device.** Every player gets a 4-digit seat PIN, shown in the lobby and in the in-game menu. On any browser, choose **Play with friends** and enter your name, the room code and the PIN to take your seat back. Wrong PINs are limited to 5 per address and 15 per room every 10 minutes.
+- **When someone drops out.** Their turn is skipped with a draw after 20 seconds (sooner if the turn timer runs out first). The host can press **Bot** on their card to let the computer play their seat. When they return they see **Take my seat back** and get the seat at the start of its next turn. If the host leaves, the next player becomes host and the game goes on.
+- **When the host restarts.** The server saves every room to disk. After a restart the rooms are loaded again, browsers reconnect on their own, and the player on turn keeps the time they had left (at least 15 seconds). The host keeps the host role for 30 seconds while everyone reconnects. Rooms nobody has touched for 24 hours are deleted.
+
+The server owns the game. It deals, keeps the draw pool and every rack, and checks each turn with the same rules engine as solo play before accepting it. A browser only receives its own rack; the others appear as tile counts. While a player rearranges the table, everyone else sees the table change live, but not that player's rack.
+
+## Rules
+
+These are the rules as the game implements them.
+
+**Tiles.** Numbers 1 to 13 in four colours (teal, coral, amber and plum; each colour also has its own shape, for colour-blind players), plus jokers.
+
+| players | tiles | copies of each tile | jokers | dealt each | pool at the start |
+|---|---|---|---|---|---|
+| 2-4 | 106 | 2 | 2 | 14 | 78 / 64 / 50 |
+| 5-6 | 160 | 3 | 4 | 14 (16 optional) | 90 / 76 (80 / 64 with 16) |
+
+**Sets.** A set has at least 3 tiles.
+
+- A **group** is one number in different colours, at most 4 tiles.
+- A **run** is one colour with consecutive numbers. 1 is only low: 12-13-1 is not a run.
+
+**Opening meld.** Your first play must be worth at least 30 points, using only tiles from your own rack. Tiles count their number and a joker counts as the tile it stands for. Before your opening meld you may not touch the sets on the table.
+
+**Rearranging.** After your opening meld you may change any set on the table: split it, add to it, move tiles from one set to another. When you end the turn, every set on the table must be valid and you must have played at least one tile from your rack. Tiles that were on the table at the start of the turn cannot go back to your rack.
+
+**Jokers.** A joker stands for any tile. You may take a joker off the table only if you use it again in the same turn.
+
+**Drawing.** If you cannot play or do not want to, draw one tile; that ends your turn.
+
+**Timers.** Three choices: no timer; a turn timer of 30, 45, 60, 90 or 120 seconds; or a chess clock with a bank of 3, 5 or 10 minutes per player and an optional 5 or 10 seconds added after each turn. When the turn timer runs out, the table goes back to how it was at the start of the turn and you draw. When your chess-clock bank is empty, your turn draws and passes. Online, the server keeps the time.
+
+**End of a round and scoring.** The round ends when a player empties their rack. If the pool is empty and every player passes in a row, the player with the lowest rack total wins. Each other player scores minus their rack total (a joker counts 30), and the winner scores the sum of those totals.
+
+## Features
+
+- **Free-placement table.** The table is a grid of tile-sized cells. Drop a tile on an empty cell to start a set, next to a set to extend it, or on a tile to insert it there. Tiles that touch form one set, and an empty cell separates sets. A tile dropped into the one-cell gap between two sets joins them if that makes one valid set; otherwise it joins the set on the side of the cell you dropped it on. Drag the bar above a set to move the whole set.
+- **Auto-fit that only changes spacing.** With **Auto** on (the default), ending a turn tidies a table that has outgrown the shared 20 x 6 area, but only by changing spacing: every set keeps its row, its place in the row and its tiles. Gaps shrink and empty rows go away. If that is still not enough, the tiles get smaller on your screen. Everyone sees the same arrangement.
+- **Two-row rack.** Place tiles in any slot and leave gaps to plan your sets. The arrangement stays for the whole round. **789** sorts by colour and number (runs), **777** by number and colour (groups).
+- **Multi-select.** Click or tap tiles, Shift-click a range, Ctrl/Cmd-click to add, or drag a box around tiles. Dragging one selected tile moves the whole block.
+- **Step undo.** **Undo move** (Ctrl/Cmd+Z) takes back one action at a time, and Ctrl/Cmd+Shift+Z redoes it. **Undo turn** resets the whole turn.
+- **Clear feedback.** A meter shows the opening meld filling up to 30. Each invalid set gets a short reason under it, and the game tells you why **End turn** is not available yet.
+- **Turn cues and sounds.** When your turn starts, a "Your turn" banner shows for a moment, your rack and card shake briefly and the rack keeps a glowing border. A background tab changes its title. Short sounds play for your turn, a placed tile, a refused move, the last 10 seconds of the timer, and a win or loss. The speaker button mutes them.
+- **Player cards.** The player on turn has a yellow highlight. A player with 3 or fewer tiles turns violet, and stronger still at the last tile.
+- **Following other players.** Tiles another player placed or moved glow for about 3 seconds. The game log in the top bar keeps the whole round.
+- **Reactions.** Online, the reaction button sends one of a few preset emojis or phrases (no free text). They can be hidden from the menu.
+- **Play again.** After a round the results show a scoreboard for the room: each round's score, rounds won and totals. Guests press **I'm ready** and the host deals the next round with the same seats.
+- **Korean and English.** Switch on the home screen or in the in-game menu. The default follows the browser language. Online, every player sees messages in their own language.
+
+![An invalid set with its reason, and the opening meld meter at 33/30](docs/screenshots/set-reasons.png)
+
+On a phone the other players become a strip along the top, and the buttons sit under the rack.
+
+<img src="docs/screenshots/phone.png" alt="A six-player game on a phone" width="320">
+
+![Round results with the room scoreboard](docs/screenshots/results.png)
+
+## Computer players
+
+There are four levels, from weakest to strongest.
+
+| level | how it plays |
+|---|---|
+| Beginner | Lays one set from its own rack per turn, often misses a move it could make, and opens late. |
+| Easy | Lays up to two sets per turn and adds one tile to a table set only near the end. Sometimes misses a move. This is the default. |
+| Normal | Plays everything it can and adds tiles to table sets, but never rearranges the table. |
+| Hard | Rearranges the table: splits and recombines sets, frees jokers from the table and reuses them, and saves its own jokers. |
+
+- **Think time.** Every computer player pauses for about 1 to 3 seconds before it moves, a little longer for bigger moves, and never past the turn timer or the chess-clock bank. Strength does not depend on the pause. In solo play the speed setting scales it.
+- **Stand-ins play at Easy.** When the computer plays for a human (the host's **Bot** button on an absent player's card, or the **Bot** switch in the top bar that plays your own turns), it always plays at Easy, whatever level the lobby uses.
+- **Where you choose.** Solo: in the setup screen (remembered). Online: the host picks a level for each computer seat in the lobby.
+- Beginner and Easy draw their randomness from the game seed, so a seeded game plays out the same way every time. Every plan still goes through the same turn check, so a computer player never leaves an invalid table. When the pool is empty, the weak levels stop missing moves, so they cannot stall a game.
+
+![Choosing the computer level](docs/screenshots/setup-levels-en.png)
+
+## Balance
+
+With 106 tiles, 5 or 6 players leave very little in the pool: 6 players get 84 of the 106 tiles at the start. That is why 5 and 6 players use a larger set of 160 tiles (three copies of each tile and 4 jokers). The tables below come from `npm run simulate`, where computer players play every seat. Seat 1 always moves first. The numbers measure the built-in computer players, not people. Human games will run differently, so read them as evidence that the tile counts work, not as a prediction.
+
+**Player counts** (Normal level at every seat, 300 games per row):
+
+| setup | went out | stalemate | turns per player (avg) | opening turn (avg) | never opened | pool left (avg) |
+|---|---|---|---|---|---|---|
+| 2 players, 106 tiles | 87.7% | 12.3% | 58.6 | 3.7 | 0.0% | 10.6 |
+| 3 players, 106 tiles | 88.7% | 11.3% | 31.9 | 3.5 | 0.0% | 12.1 |
+| 4 players, 106 tiles | 86.3% | 13.7% | 18.4 | 3.4 | 0.0% | 12.6 |
+| 5 players, 160 tiles | 99.3% | 0.7% | 18.5 | 3.5 | 0.4% | 41.8 |
+| 6 players, 160 tiles | 99.0% | 1.0% | 12.6 | 3.4 | 2.4% | 37.7 |
+| 5 players, 106 tiles (comparison) | 83.0% | 17.0% | 11.7 | 3.2 | 2.3% | 7.8 |
+| 6 players, 106 tiles (comparison) | 47.0% | 53.0% | 8.1 | 2.3 | 15.7% | 2.1 |
+
+- 5 players with 160 tiles play much like 4 players with 106: about 18.5 turns each, opening on the third or fourth turn.
+- With 160 tiles, stalemates (the pool runs out and nobody can play) drop to about 1%. With 106 tiles, 6 players stalemate in 53% of games.
+- No seat has a clear advantage: win rates per seat stay within a few points of an even share.
+
+**Each level against a Normal field** (one seat at the level, every other seat Normal, the level's seat rotates; 300 games per cell):
+
+| level | 4 players: win rate (even share 25%) | 6 players: win rate (even share 16.7%) |
+|---|---|---|
+| Beginner | 6.7% | 0.3% |
+| Easy | 13.3% | 2.0% |
+| Normal | 26.3% | 13.3% |
+| Hard | 79.7% | 74.3% |
+
+At 6 players the weak levels win much less often. The 160-tile pool rarely runs out, so Beginner and Easy rarely reach the end phase where they play at full strength, and on a big table Normal gains more from rearranging tricks they do not use. A weak seat also makes games a little longer: at 4 players, stalemates rise from 9.3% to 19.0% (Easy) and 24.7% (Beginner).
+
+**14 or 16 tiles at 5 to 6 players** (Normal level, 100 games per row):
+
+| setup | went out | turns per player (avg) | opening turn (avg) | never opened | pool left (avg) |
+|---|---|---|---|---|---|
+| 5 players, 14 tiles | 100.0% | 17.8 | 3.3 | 1.2% | 43.7 |
+| 5 players, 16 tiles | 99.0% | 16.6 | 2.5 | 0.2% | 40.0 |
+| 6 players, 14 tiles | 100.0% | 12.5 | 3.4 | 0.8% | 38.0 |
+| 6 players, 16 tiles | 98.0% | 10.5 | 2.5 | 1.7% | 35.7 |
+
+Two more tiles each bring the opening meld almost a turn earlier and shorten the game by 7 to 16%. Stalemates stay rare either way, so 14 remains the default and 16 is an option for groups that want a faster start. With 100 games per row, differences of a few points are within noise.
+
+The full report (also Hard against Normal, and the same deal comparison with Hard players) takes a little over a minute: `npm run simulate`.
+
+## Development
+
+### Project layout
+
+```
+src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and the server
+  rules.ts       the rule set (tile sets per player count, deal size, opening points)
+  sets.ts        group and run checks, jokers, points
+  game.ts        game state, createGame(), reducer(state, action), checkTurn()
+  layout.ts      table grid positions, drops, spacing-only compaction
+  bot.ts         Normal computer player
+  hardBot.ts     Hard computer player
+  levels.ts      the four levels, Beginner/Easy handicaps, think time
+  simulate.ts    computer-vs-computer games for the balance report
+src/net/       wire protocol and the per-player view that hides other racks and the pool
+src/ui/        React interface (home, setup, table, lobby, results, i18n)
+server/        Node host: rooms, clocks, computer players, PINs, saving rooms to disk
+scripts/       simulate.ts, e2e.mjs (solo browser check), e2e-online.mjs (online browser check)
+```
+
+All game state is plain JSON and every change goes through `reducer(state, action)`. The engine returns codes rather than text, and each browser turns them into its own language. Online, the browser sends only intents (the table it proposes, a draw), and the server replays them through the same reducer.
+
+### Scripts
+
+| command | what it does |
+|---|---|
+| `npm run dev` | development server with hot reload at http://localhost:5173 (solo play only) |
+| `npm run build` | type-checks the engine, the app and the server, then bundles the app into `dist/` |
+| `npm test` | unit and integration tests (Vitest): rules, computer players, table layout, server rooms, i18n |
+| `npm run simulate` | balance report from computer-vs-computer games (a little over a minute) |
+| `npm run e2e` | drives the solo game in Google Chrome and saves screenshots to `screenshots/` |
+| `npm run e2e:online` | after `npm run build`: several browser players and computer players play an online game, including a host restart and a PIN rejoin |
+| `npm run host` | builds, then serves the game and the multiplayer server |
+
+The two browser checks need Google Chrome installed; they run it headless through `playwright-core`. `E2E_PORT` picks their port and `E2E_ONLY=core,levels` runs only some sections of `npm run e2e`. Their screenshots go to `screenshots/`, which git ignores; the images in this README are in `docs/screenshots/`.
+
+For reproducible solo games, the page takes URL parameters such as `?seed=abc&players=6&level=hard&speed=fast&timer=30` (also `deal16=1`, `bank=300&inc=5` for a chess clock, and `lang=ko`).
+
+### Saved rooms
+
+The host saves each room to `data/rooms/<CODE>.json` in the project folder (git ignores `data/`). `TILEWISE_DATA_DIR=/some/path` moves it, and `TILEWISE_DATA_DIR=off` keeps rooms in memory only. Each write goes to a temporary file that then replaces the old one, so a crash never leaves half a file. Ctrl+C writes pending changes before the server stops. The saved state includes every rack and the pool, so treat the folder as private.
+
+### Known limits
+
+- One host process keeps its rooms in memory and on its own disk; there is no clustering.
+- One address may create 10 rooms per hour.
+- While a player rearranges the table, others see the tiles they put down before the turn ends, even if they then take them back.
+- The computer players are tuned against each other. Beginner and Easy are much weaker at 6 players than at 4.
+- The browser checks are written for Google Chrome on a desktop machine and take several minutes each, so CI runs only the build and the unit tests.
+
+## Contributing
+
+Changes go through pull requests; the `main` branch is protected. Before opening a pull request, run `npm run build` and `npm test` (CI runs both on Node 22 and 24). If you change the interface, also run `npm run e2e` and, for online play, `npm run build && npm run e2e:online`. Keep new player-facing text in both `src/ui/i18n/en.ts` and `src/ui/i18n/ko.ts`; a test checks that the two match.
+
+Tilewise uses only generic tile-rummy mechanics. Its name, colours, tile artwork and all text are original to this project. Please keep contributions that way.
+
+## License
+
+[MIT](LICENSE)

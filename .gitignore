@@ -1,0 +1,9 @@
+node_modules
+dist
+*.log
+.vitest
+.DS_Store
+# Screenshots written by npm run e2e and npm run e2e:online (the README images live in docs/screenshots/)
+/screenshots/
+# Saved rooms of the local host (npm run host)
+/data/

@@ -1,0 +1,1114 @@
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type Action,
+  type Cell,
+  type DropTarget,
+  type LogEntry,
+  type TableLayout,
+  type TileId,
+  type TurnCheck,
+  type Working,
+  GRID_COLS,
+  GRID_ROWS,
+  analyzeSet,
+  canMoveSet,
+  findTile,
+  inGrid,
+  isGapCell,
+  jokerReading,
+  layoutBounds,
+  layoutKey,
+  tileAt,
+} from '../engine/index.ts';
+import type { PublicGame } from '../net/protocol.ts';
+import { type MessageKey, type T, hasKey, isDefaultName, useI18n } from './i18n.ts';
+import { LanguageSwitch } from './Home.tsx';
+import { Popover } from './Menu.tsx';
+import { Tile } from './Tile.tsx';
+import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
+import { useRackLayout } from './useRackLayout.ts';
+import { type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
+import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
+import { type SoundSnapshot, emitSoundCues, yourTurnSound } from './soundCues.ts';
+import { SoundToggle } from './SoundToggle.tsx';
+
+/*
+ * The table screen. It only knows the public view of the game (what any one
+ * player is allowed to see) plus the viewer's own in-progress turn, so the same
+ * component serves solo play against local bots and online play against a server.
+ */
+
+export function useMediaQuery(q: string) {
+  const [match, setMatch] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const on = () => setMatch(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, [q]);
+  return match;
+}
+
+/** Table grid cell size for a tile width: the tile plus a small gap, and room above for a set's grip bar. */
+export function cellSize(tw: number) {
+  return { cw: Math.round(tw * 1.12), ch: Math.round(tw * 1.36 + Math.max(12, tw * 0.42)) };
+}
+/** How long sets glide to new spots after a commit, and how long the last play glows afterwards (ms). */
+const GLIDE_MS = 320;
+const GLOW_MS = 3200;
+const MIN_TW = 16;
+const FIT_MIN_TW = 13;
+const MAX_TW = 56;
+/** Smallest tile Auto shrinks to (numerals stay ~8.5px); only below this does the table scroll. */
+export const AUTO_MIN_TW = 15;
+
+/**
+ * Auto tile size: the default size, or the largest smaller one at which the
+ * committed table (plus one spare column and row to drop new tiles into) fits
+ * the visible table area without scrollbars.
+ */
+export function autoTileSize(bounds: { c1: number; r1: number } | null, w: number, h: number, def: number): number {
+  if (!bounds) return def;
+  for (let tw = def; tw > AUTO_MIN_TW; tw--) {
+    const { cw, ch } = cellSize(tw);
+    if ((bounds.c1 + 1) * cw <= w && (bounds.r1 + 1) * ch <= h) return tw;
+  }
+  return AUTO_MIN_TW;
+}
+
+function defaultTileSize(players: number, compact: boolean) {
+  if (compact) return players >= 5 ? 28 : 30;
+  return players >= 6 ? 34 : players === 5 ? 36 : 40;
+}
+
+export function logText(e: LogEntry, view: Pick<PublicGame, 'players'>, t: T) {
+  const name = view.players[e.seat]?.name ?? '?';
+  return t(`log.${e.kind}` as MessageKey, { name, tiles: e.tiles, count: e.kind === 'play' ? e.tiles : undefined });
+}
+
+/** A rejected action as shown to the player: a translatable code when there is one, else the server's text. */
+export interface UiError {
+  text: string;
+  key?: string;
+  params?: Record<string, string | number> | null;
+}
+
+const MOVE_CODES = new Set(['tile-unavailable', 'meld-first-move', 'meld-first-add', 'off-table', 'no-set', 'no-room', 'not-your-tiles']);
+/** Translation key for an engine error code. */
+export const engineErrorKey = (code: string | null | undefined) => (code ? `${MOVE_CODES.has(code) ? 'move' : 'turn'}.${code}` : undefined);
+
+export function errorText(err: UiError, t: T): string {
+  return err.key && hasKey(err.key) ? t(err.key as MessageKey, err.params ?? undefined) : err.text;
+}
+
+/** Text for a joker's value: "7" in a group, "teal 7" style digit-only in a run (colour shown by the tile). */
+const jokerValue = (j: { number: number }) => String(j.number);
+
+/** Tiles of a block in placement order: the set's own order when they form one, else as selected. */
+export function blockOrder(tiles: TileId[], rules: PublicGame['rules']): TileId[] {
+  if (tiles.length < 2) return tiles;
+  const a = analyzeSet(tiles, rules);
+  return a.valid && a.ordered ? a.ordered : tiles;
+}
+
+export interface BoardProps {
+  view: PublicGame;
+  /** The viewer's own table + rack while it is their turn. */
+  working: Working | null;
+  /** The viewer's rack between turns (in their preferred order). */
+  idleRack: TileId[];
+  canAct: boolean;
+  autopilot: boolean;
+  onAutopilot: (on: boolean) => void;
+  /** Seconds left on the current turn's clock, or null. */
+  remaining: number | null;
+  /** Full length of the current turn's clock in seconds (the ring), when it is not the per-turn limit (chess clock). */
+  turnLimit?: number;
+  error: UiError | null;
+  check: TurnCheck | null;
+  /** Step undo / redo availability for the current turn. */
+  canUndoStep?: boolean;
+  canRedoStep?: boolean;
+  dispatch: (a: Action) => void;
+  onQuit: () => void;
+  /** Text under the viewer's name when it is not their turn. */
+  waitingText: (activeName: string) => string;
+  /** Extra badge / control on an opponent card (online: offline, computer-controlled, ...). */
+  seatExtra?: (seat: number) => ReactNode;
+  topExtra?: ReactNode;
+  /** localStorage key for the rack arrangement (online: per room and seat), or null to keep it in memory. */
+  rackKey?: string | null;
+  /** Results overlay, rendered when the round is over. */
+  results?: (close: () => void) => ReactNode;
+  /** Auto: compact the table when you end a turn and size tiles so the whole table fits (no scrolling). */
+  autoFit: boolean;
+  onAutoFit: (on: boolean) => void;
+  /** A reaction bubble to show on a player's card (online). */
+  bubbles?: Record<number, { text: string; n: number }>;
+  /** Extra items in the in-game menu (online: seat PIN, mute reactions). */
+  menu?: (close: () => void) => ReactNode;
+  /** A notice over the table (online: the computer is playing your seat). */
+  notice?: ReactNode;
+  /** Round number (turn numbers restart each round); part of the "your turn" cue key. */
+  round: number;
+  /** sessionStorage key remembering the last "your turn" cue (online: per room and seat), so a reconnect does not repeat it. */
+  cueKey?: string | null;
+}
+
+export function Board(props: BoardProps) {
+  const { view, working, idleRack, canAct, autopilot, remaining, error, check, dispatch } = props;
+  const mySeat = view.mySeat;
+  const n = view.players.length;
+  const me = view.players[mySeat];
+  const myTurn = view.phase === 'playing' && view.current === mySeat && working !== null;
+  const { t } = useI18n();
+  /** Multi-selection, in the order tiles were picked. */
+  const [selection, setSelection] = useState<TileId[]>([]);
+  const isSelected = (id: TileId) => selection.includes(id);
+  const lastPicked = useRef<TileId | null>(null);
+  const compact = useMediaQuery('(max-width: 760px)');
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const [tileSize, setTileSize] = useState(() => defaultTileSize(n, window.matchMedia('(max-width: 760px)').matches));
+  const { autoFit } = props;
+  const boardRef = useRef<HTMLDivElement>(null);
+  const [showResults, setShowResults] = useState(true);
+  const startTable = useMemo(() => new Set(view.table.flat()), [view.table]);
+
+  const clearSelection = useCallback(() => setSelection((cur) => (cur.length ? [] : cur)), []);
+  useEffect(() => clearSelection(), [view.turn, clearSelection]);
+  useEffect(() => {
+    if (view.phase === 'finished') setShowResults(true);
+  }, [view.phase]);
+
+  // The last committed play: its tiles keep a quiet ring until the next play...
+  const lastMove = view.lastMove;
+  const moveKey = lastMove ? `${props.round}:${lastMove.turn}:${lastMove.seat}` : '';
+  const recent = useMemo(() => new Set(lastMove?.tiles ?? []), [lastMove]);
+  // ...and glow for a few seconds for everyone, starting once the table has settled (after the compaction glide).
+  const [glow, setGlow] = useState<{ key: string; tiles: Set<TileId> } | null>(null);
+  const glowSeen = useRef<string | null>(null);
+  useEffect(() => {
+    if (glowSeen.current === null) {
+      // First render (joining, reconnecting): do not replay an old move.
+      glowSeen.current = moveKey;
+      return;
+    }
+    if (!moveKey || glowSeen.current === moveKey) return;
+    glowSeen.current = moveKey;
+    setGlow({ key: moveKey, tiles: new Set(lastMove!.tiles) });
+    const id = window.setTimeout(() => setGlow(null), GLOW_MS + GLIDE_MS);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moveKey]);
+  const [logOpen, setLogOpen] = useState(false);
+
+  /* ---------------- rack slots (client-side arrangement) ---------------- */
+  const rack = myTurn ? working!.rack : idleRack;
+  const { layout, place, expect, sort, setLayout } = useRackLayout(rack, view.rules, props.rackKey ?? null);
+  const inRack = (id: TileId) => rack.includes(id);
+  /** Rack tiles in slot (reading) order. */
+  const rackOrder = layout.cells.flatMap((row) => row.filter((x): x is TileId => !!x));
+
+  /* ---------------- moves ---------------- */
+  /** Bumped by every table edit the viewer makes (drives the "tile placed" sound). */
+  const edits = useRef(0);
+  const move = (tile: TileId, to: DropTarget) => {
+    edits.current++;
+    dispatch({ type: 'move', tile, to });
+    clearSelection();
+  };
+  const moveBlock = (tiles: TileId[], to: DropTarget) => {
+    if (tiles.length === 1) return move(tiles[0], to);
+    edits.current++;
+    dispatch({ type: 'moveMany', tiles: blockOrder(tiles, view.rules), to });
+    clearSelection();
+  };
+  /** A tile lands on a rack slot: a local rearrangement, or a table tile coming back. */
+  const toSlot = (tile: TileId, slot: SlotPos) => {
+    if (inRack(tile)) {
+      place(tile, slot);
+      clearSelection();
+    } else if (canAct && myTurn) {
+      expect(tile, slot);
+      move(tile, { zone: 'rack' });
+    }
+  };
+  /** A block lands on the rack: rack tiles line up from the slot; table tiles come back (taken in order). */
+  const blockToSlot = (tiles: TileId[], slot: SlotPos) => {
+    const own = tiles.filter(inRack);
+    const back = tiles.filter((x) => !inRack(x));
+    if (own.length) {
+      let l = layout;
+      own.forEach((x, k) => {
+        const c = slot.c + k;
+        l = placeInRack(l, x, { r: slot.r, c: Math.min(c, l.cells[0].length - 1) });
+      });
+      setLayout(l);
+    }
+    if (back.length && canAct && myTurn) {
+      edits.current++;
+      dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
+    }
+    clearSelection();
+  };
+
+  const playing = view.phase === 'playing';
+  /* ---------------- table layout (shared positions) ---------------- */
+  const tableLayout: TableLayout = myTurn ? { table: working!.table, pos: working!.pos } : { table: view.liveTable, pos: view.livePos };
+  const editable = canAct && myTurn;
+  /** Before the opening meld, sets already on the table at turn start stay put (as their tiles do). */
+  const canMoveWhole = (set: number) => editable && (me.hasMelded || !tableLayout.table[set]?.some((t) => startTable.has(t)));
+
+  /** Rearranging your own rack works at any time; table tiles move only on your turn (committed ones after the meld). */
+  const dragAllowed = (id: TileId) =>
+    inRack(id) ||
+    (canAct &&
+      myTurn &&
+      !!working &&
+      ((me.hasMelded && working.table.some((s) => s.includes(id))) || working.table.some((s) => s.includes(id) && !startTable.has(id))));
+
+  /** Tap / click selection: plain tap toggles, Shift picks a range (rack order), Ctrl/Cmd toggles. */
+  const pick = (id: TileId, mods: TapMods) => {
+    if (mods.shift && lastPicked.current && inRack(id) && inRack(lastPicked.current)) {
+      const a = rackOrder.indexOf(lastPicked.current);
+      const b = rackOrder.indexOf(id);
+      const range = rackOrder.slice(Math.min(a, b), Math.max(a, b) + 1);
+      setSelection((cur) => [...cur, ...range.filter((x) => !cur.includes(x))]);
+    } else {
+      setSelection((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+    }
+    lastPicked.current = id;
+  };
+
+  const { ghost, hover, hoverKey, setDrag, onPointerDown } = useTileDrag({
+    enabled: playing,
+    canDrag: dragAllowed,
+    groupFor: (id) => (selection.length > 1 && selection.includes(id) && selection.every(dragAllowed) ? blockOrder(selection, view.rules) : null),
+    onGroupDrop: (tiles, hit) => {
+      if (hit.slot) blockToSlot(tiles, hit.slot);
+      else if (canAct && myTurn && hit.target.zone !== 'rack') moveBlock(tiles, hit.target);
+      else if (canAct && myTurn && hit.target.zone === 'rack') blockToSlot(tiles, { r: 0, c: 0 });
+    },
+    setFor: (handle, tile) => {
+      if (!editable) return null;
+      const set = handle ?? tableLayout.table.findIndex((s) => tile !== null && s.includes(tile));
+      return tableLayout.table[set] && canMoveWhole(set) ? { set, tiles: tableLayout.table[set] } : null;
+    },
+    onDrop: (id: TileId, hit: DropHit) => {
+      if (hit.slot) toSlot(id, hit.slot);
+      else if (canAct && myTurn && !(hit.target.zone === 'rack' && inRack(id))) move(id, hit.target);
+    },
+    onSetDrop: (drag, hit) => {
+      if (editable && hit.cell) {
+        edits.current++;
+        dispatch({ type: 'moveSet', set: drag.set, to: hit.cell });
+      }
+    },
+    onTap: (id, mods) => {
+      // With tiles selected, a plain tap on a table tile inserts them there (tap-to-move).
+      const at = findTile(tableLayout, id);
+      if (!mods.shift && !mods.toggle && selection.length > 0 && !selection.includes(id) && at && canAct && myTurn) moveBlock(selection, { zone: 'cell', ...at.cell });
+      else pick(id, mods);
+    },
+  });
+
+  const dropOn = (target: DropTarget) => {
+    if (selection.length > 0 && canAct) moveBlock(selection, target);
+  };
+
+  /* ---------------- rubber-band selection (mouse / pen) ---------------- */
+  const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const bandEnded = useRef(0);
+  const onBandDown = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch' || e.button !== 0 || !playing) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-tile],[data-set-handle],button,input,label')) return;
+    const zone = target.closest<HTMLElement>('[data-band]');
+    if (!zone) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let moved = false;
+    const mv = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
+      moved = true;
+      setBand({ x0, y0, x1: ev.clientX, y1: ev.clientY });
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', mv);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      setBand(null);
+      if (!moved) return;
+      bandEnded.current = Date.now();
+      const box = { l: Math.min(x0, ev.clientX), r: Math.max(x0, ev.clientX), t: Math.min(y0, ev.clientY), b: Math.max(y0, ev.clientY) };
+      const hits = [...document.querySelectorAll<HTMLElement>('[data-testid="game"] [data-band] [data-tile]')]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left < box.r && r.right > box.l && r.top < box.b && r.bottom > box.t;
+        })
+        .map((el) => el.dataset.tile!)
+        .filter(dragAllowed);
+      if (hits.length) setSelection((cur) => (ev.shiftKey || ev.ctrlKey || ev.metaKey ? [...cur, ...hits.filter((x) => !cur.includes(x))] : hits));
+    };
+    window.addEventListener('pointermove', mv);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+
+  /* ---------------- keyboard: step undo / redo ---------------- */
+  const undoRef = useRef({ canAct, dispatch });
+  undoRef.current = { canAct, dispatch };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement)?.closest?.('input,textarea,select')) return;
+      const k = e.key.toLowerCase();
+      if (k !== 'z' && k !== 'y') return;
+      if (!undoRef.current.canAct) return;
+      e.preventDefault();
+      undoRef.current.dispatch({ type: k === 'y' || e.shiftKey ? 'redoStep' : 'undoStep' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') clearSelection();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [clearSelection]);
+
+  /* ---------------- "your turn" cue ---------------- */
+  // Banner + haptic buzz + rack/card shake once per turn start (see turnCue.ts for when it fires).
+  const [banner, setBanner] = useState(0);
+  const [shake, setShake] = useState(false);
+  const turnNow = myTurnKey(view, props.round);
+  const turnNowRef = useRef(turnNow);
+  turnNowRef.current = turnNow;
+  const lastCue = useRef<string | null | undefined>(undefined);
+  if (lastCue.current === undefined) lastCue.current = cueMemory.load(props.cueKey ?? null);
+  const awaitingFocus = useRef(false);
+  /** The page title before "● Your turn" was put in front of it. */
+  const baseTitle = useRef(typeof document === 'undefined' ? 'Tilewise' : document.title);
+  const showCue = () => {
+    setBanner((b) => (b > 0 ? b + 1 : Date.now()));
+    setShake(true);
+    buzz(150);
+  };
+  // The banner and the shake end by themselves.
+  useEffect(() => {
+    if (!banner) return;
+    // The banner is hidden by its own CSS animation at 1.45 s (compositor-driven, so on time even when the main thread
+    // is busy); this timer only removes the finished element afterwards.
+    const id = window.setTimeout(() => setBanner(0), 1500);
+    return () => window.clearTimeout(id);
+  }, [banner]);
+  useEffect(() => {
+    if (!shake) return;
+    const id = window.setTimeout(() => setShake(false), 700);
+    return () => window.clearTimeout(id);
+  }, [shake]);
+  useEffect(() => {
+    const r = nextCue(lastCue.current ?? null, turnNow);
+    if (!r.fire) return;
+    lastCue.current = r.last;
+    cueMemory.save(props.cueKey ?? null, r.last);
+    // The one sound that also plays in a background tab.
+    yourTurnSound();
+    if (document.hidden) {
+      // Background tab: flag it in the title, show the banner when the player comes back.
+      awaitingFocus.current = true;
+      if (!document.title.startsWith('● ')) {
+        baseTitle.current = document.title;
+        document.title = `● ${t('game.yourTurn')} - ${document.title}`;
+      }
+      return;
+    }
+    showCue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnNow]);
+  useEffect(() => {
+    const back = () => {
+      if (document.hidden) return;
+      if (document.title.startsWith('● ')) document.title = baseTitle.current;
+      if (!awaitingFocus.current) return;
+      awaitingFocus.current = false;
+      if (turnNowRef.current !== null && turnNowRef.current === lastCue.current) showCue();
+    };
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('focus', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      window.removeEventListener('focus', back);
+      if (document.title.startsWith('● ')) document.title = baseTitle.current;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ---------------- sound cues (tile placed, refused move, 10 s warning, round end) ---------------- */
+  const soundNow: SoundSnapshot = {
+    turnKey: turnNow,
+    remaining: myTurn ? remaining : null,
+    error: error ? errorText(error, t) : null,
+    phase: view.phase,
+    winner: view.result?.winner ?? null,
+    mySeat,
+    edits: edits.current,
+    workingKey: working ? `${working.table.map((x) => x.join(',')).join('|')}/${working.pos.map((p) => `${p.r}.${p.c}`).join(',')}/${working.rack.join(',')}` : '',
+  };
+  const soundPrev = useRef<SoundSnapshot | null>(null);
+  useEffect(() => {
+    emitSoundCues(soundPrev.current, soundNow);
+    soundPrev.current = soundNow;
+  });
+
+  useEffect(() => {
+    if (!error) return;
+    const id = window.setTimeout(() => dispatch({ type: 'clearError' }), 3500);
+    return () => window.clearTimeout(id);
+  }, [error, dispatch]);
+
+  /* ---------------- derived view data ---------------- */
+  const table = tableLayout.table;
+  const committedKey = layoutKey({ table: view.table, pos: view.tablePos });
+  const changed = myTurn && (working!.rack.length !== view.myRack.length || layoutKey(tableLayout) !== committedKey);
+  const meldPoints = useMemo(() => {
+    if (!myTurn || me.hasMelded) return 0;
+    return working!.table.filter((s) => !s.some((t) => startTable.has(t))).reduce((sum, s) => sum + analyzeSet(s, view.rules).points, 0);
+  }, [myTurn, me.hasMelded, working, startTable, view.rules]);
+
+  /* ---------------- grid geometry ---------------- */
+  const { cw, ch } = cellSize(tileSize);
+  const [boardSize, setBoardSize] = useState({ w: 800, h: 400 });
+  useLayoutEffect(() => {
+    const el = boardRef.current;
+    if (!el) return;
+    // Same size: keep the same object, so React skips the re-render (no resize feedback loop).
+    const measure = () => setBoardSize((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const bounds = layoutBounds(tableLayout);
+  // The grid fills the visible table; on your turn it also reaches one cell past the last set, so there is room to drop beyond it.
+  const spare = editable ? 1 : 0;
+  const gridCols = Math.min(GRID_COLS, Math.max(Math.floor(boardSize.w / cw), (bounds?.c1 ?? 0) + spare));
+  const gridRows = Math.min(GRID_ROWS, Math.max(Math.floor(boardSize.h / ch), (bounds?.r1 ?? 0) + spare));
+
+  /*
+   * Auto: when the committed table changes (a turn was committed, compacted by
+   * the engine) or the window resizes, pick the tile size at which the whole
+   * table fits: shrink when it does not, grow back toward the default when there
+   * is room again. During a turn nothing resizes on its own.
+   */
+  const defTw = defaultTileSize(n, compact);
+  const committedBounds = layoutBounds({ table: view.table, pos: view.tablePos });
+  const cb = committedBounds ? `${committedBounds.c1}x${committedBounds.r1}` : '';
+  useLayoutEffect(() => {
+    if (!autoFit) return;
+    const el = boardRef.current;
+    if (!el) return;
+    setTileSize(autoTileSize(committedBounds, el.clientWidth, el.clientHeight, defTw));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFit, cb, boardSize.w, boardSize.h, defTw]);
+
+  // Glide sets to their new spots for a moment when the committed table or the tile size changes.
+  const [glide, setGlide] = useState(false);
+  const glideFrom = useRef({ key: committedKey, tw: tileSize });
+  useLayoutEffect(() => {
+    if (glideFrom.current.key === committedKey && glideFrom.current.tw === tileSize) return;
+    glideFrom.current = { key: committedKey, tw: tileSize };
+    if (reducedMotion) return;
+    setGlide(true);
+    const id = window.setTimeout(() => setGlide(false), GLIDE_MS);
+    return () => window.clearTimeout(id);
+  }, [committedKey, tileSize, reducedMotion]);
+
+  // Fit: zoom so the box around every placed set fills the table, then scroll it into view.
+  const pendingScroll = useRef<{ r: number; c: number } | null>(null);
+  const fit = () => {
+    const el = boardRef.current;
+    if (!el || !bounds) return;
+    // Frame the sets plus the spare row/column the grid keeps on your turn, so Fit never leaves a scrollbar.
+    const cols = bounds.c1 - bounds.c0 + spare;
+    const rows = bounds.r1 - bounds.r0 + spare;
+    // Fit may shrink a little below the zoom buttons' minimum so a full 160-tile table frames on a phone.
+    let tw = MAX_TW;
+    while (tw > FIT_MIN_TW) {
+      const c = cellSize(tw);
+      if (cols * c.cw + (spare ? 0 : 8) <= el.clientWidth && rows * c.ch + (spare ? 0 : c.ch / 3) <= el.clientHeight) break;
+      tw -= 1;
+    }
+    pendingScroll.current = { r: bounds.r0, c: bounds.c0 };
+    setTileSize(tw);
+  };
+  useLayoutEffect(() => {
+    const el = boardRef.current;
+    const p = pendingScroll.current;
+    if (!el || !p) return;
+    pendingScroll.current = null;
+    el.scrollTo({ left: Math.max(0, p.c * cw - 4), top: Math.max(0, p.r * ch - ch / 6) });
+  });
+
+  const timerFor = (seat: number) => (playing && view.current === seat && remaining !== null ? remaining : null);
+  const othersLive = playing && view.current !== mySeat;
+  const liveChanged = othersLive && layoutKey({ table: view.liveTable, pos: view.livePos }) !== committedKey;
+
+  // Opponents in play order after the viewer, top to bottom; the viewer's own card closes the column.
+  const opponents = Array.from({ length: n - 1 }, (_, i) => (mySeat + i + 1) % n);
+  const card = (seat: number) => {
+    const p = view.players[seat];
+    const mine = seat === mySeat;
+    return (
+      <PlayerCard
+        key={seat}
+        seat={seat}
+        name={p.name}
+        mine={mine}
+        tiles={mine ? rack.length : p.rackCount}
+        playing={playing}
+        melded={p.hasMelded}
+        active={playing && view.current === seat}
+        remaining={timerFor(seat)}
+        limit={props.turnLimit ?? view.turnTimeLimit}
+        bank={view.clock ? (playing && view.current === seat && remaining !== null ? remaining * 1000 : view.clock.bankMs[seat]) : null}
+        extra={mine ? null : props.seatExtra?.(seat)}
+        bubble={props.bubbles?.[seat]}
+        cue={mine && shake}
+      />
+    );
+  };
+
+  const lastLogs = view.log.slice(-3).reverse();
+  const cols = layout.cells[0].length;
+  const poolEmpty = view.poolCount === 0;
+  const need = view.rules.initialMeldPoints;
+  const showMeld = playing && myTurn && !autopilot && !me.hasMelded;
+  const meldMet = meldPoints >= need;
+  const status =
+    view.phase !== 'playing'
+      ? t('game.roundOver')
+      : view.current !== mySeat
+        ? props.waitingText(view.players[view.current].name)
+        : autopilot
+          ? t('game.autoPlaying')
+          : !me.hasMelded
+            ? `${t('game.yourTurn')} · ${t('game.meld').toLowerCase()} ${meldPoints}/${need}`
+            : t('game.yourTurn');
+  /** Why End turn is disabled, once the player has changed something. */
+  const blockedReason = canAct && changed && check && !check.ok && check.code ? t(`turn.${check.code}` as MessageKey, { ...check.params, count: check.code === 'invalid-set' ? check.sets.length : undefined }) : null;
+  const endReady = !!(canAct && check?.ok);
+
+  const blockGhost = ghost && !setDrag && ghost.tiles.length > 1 ? ghost : null;
+
+  return (
+    <div
+      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''}`}
+      style={{ '--tw': `${tileSize}px`, '--players': n, '--opps': n - 1 } as React.CSSProperties}
+      data-testid="game"
+      data-players={n}
+      data-turn={view.turn}
+      data-phase={view.phase}
+      data-seat={mySeat}
+      onPointerDown={(e) => {
+        onPointerDown(e);
+        onBandDown(e);
+      }}
+    >
+      <header className="topbar">
+        <div className="brand-mini">Tilewise</div>
+        {props.topExtra}
+        <button className="log" aria-live="polite" onClick={() => setLogOpen(true)} title={t('log.title')} data-testid="log-strip">
+          {lastLogs.map((e, i) => (
+            <span key={`${e.turn}-${i}`} className={i === 0 ? 'latest' : ''}>
+              {logText(e, view, t)}
+            </span>
+          ))}
+        </button>
+        <button className="ghost-btn log-btn" onClick={() => setLogOpen((o) => !o)} data-testid="log-open" aria-expanded={logOpen}>
+          ☰ <span className="lbl">{t('log.open')}</span>
+        </button>
+        <div className="top-actions">
+          <div className="zoom" role="group" aria-label={t('game.zoomLabel')}>
+            <button onClick={() => setTileSize((x) => Math.max(MIN_TW, x - 4))} aria-label={t('game.zoomOut')} data-testid="zoom-out">
+              −
+            </button>
+            <button onClick={fit} title={t('game.fitTitle')} data-testid="fit">
+              {t('game.fit')}
+            </button>
+            <button onClick={() => setTileSize((x) => Math.min(MAX_TW, x + 4))} aria-label={t('game.zoomIn')} data-testid="zoom-in">
+              +
+            </button>
+          </div>
+          <label className="toggle" title={t('game.autoTitle')}>
+            <input type="checkbox" data-testid="auto-fit" checked={autoFit} onChange={(e) => props.onAutoFit(e.target.checked)} />
+            <span>{t('game.auto')}</span>
+          </label>
+          <label className="toggle" title={t('game.botTitle')}>
+            <input type="checkbox" data-testid="autopilot" checked={autopilot} onChange={(e) => props.onAutopilot(e.target.checked)} />
+            <span>{t('game.bot')}</span>
+          </label>
+          <SoundToggle />
+          {(
+            <Popover
+              label={
+                <>
+                  ⋯ <span className="lbl">{t('menu.button')}</span>
+                </>
+              }
+              title={t('menu.button')}
+              testid="menu"
+              className="menu-wrap"
+            >
+              {(close) => (
+                <div className="menu-items">
+                  <div className="menu-row">
+                    <span>{t('menu.language')}</span>
+                    <LanguageSwitch compact />
+                  </div>
+                  {props.menu?.(close)}
+                </div>
+              )}
+            </Popover>
+          )}
+          <button className="ghost-btn" onClick={props.onQuit} data-testid="quit">
+            {t('game.quit')}
+          </button>
+        </div>
+      </header>
+
+      {compact ? (
+        <div className="opp-strip" data-testid="players">
+          {opponents.map(card)}
+          {card(mySeat)}
+        </div>
+      ) : (
+        <>
+          <aside className="players" data-testid="players" aria-label={t('game.players')}>
+            {opponents.map(card)}
+          </aside>
+          <div className="me-slot">{card(mySeat)}</div>
+        </>
+      )}
+
+      {/* Over the table, but outside its scroll area so it never changes the table's size. */}
+      {props.notice && <div className="seat-notice">{props.notice}</div>}
+      <section className={`board ${liveChanged ? 'live' : ''}`} ref={boardRef} data-testid="board" data-autoscroll aria-label={t('game.table')}>
+        {liveChanged && <div className="live-tag">{t('game.rearranging', { name: view.players[view.current].name })}</div>}
+        <div
+          className={`table-grid ${editable ? 'editing' : ''} ${ghost ? 'dragging' : ''} ${glide && !ghost ? 'glide' : ''}`}
+          data-drop="table"
+          data-band="table"
+          data-testid="table-grid"
+          data-cw={cw}
+          data-ch={ch}
+          data-cols={gridCols}
+          data-rows={gridRows}
+          style={{ width: gridCols * cw, height: gridRows * ch, '--cw': `${cw}px`, '--ch': `${ch}px` } as React.CSSProperties}
+          onClick={(e) => {
+            if (Date.now() - bandEnded.current < 300) return;
+            // Tap-to-move: with tiles selected, tap any cell (empty = place there, a tile = insert before it).
+            if (selection.length === 0 || !canAct) return;
+            // Taps on draggable tiles are handled by the drag hook's onTap; others (e.g. locked table tiles) insert here.
+            const tileEl = (e.target as HTMLElement).closest<HTMLElement>('[data-tile]');
+            if (tileEl && (isSelected(tileEl.dataset.tile!) || dragAllowed(tileEl.dataset.tile!))) return;
+            const box = e.currentTarget.getBoundingClientRect();
+            const fx = (e.clientX - box.left) / cw;
+            const cell = { r: Math.floor((e.clientY - box.top) / ch), c: Math.floor(fx) };
+            if (inGrid(cell)) dropOn({ zone: 'cell', ...cell, side: fx - cell.c < 0.5 ? 'left' : 'right' });
+          }}
+        >
+          {table.length === 0 && (
+            <div className="empty-table" data-testid="empty-hint">
+              {myTurn ? t('game.emptyMine') : t('game.emptyOther', { points: view.rules.initialMeldPoints })}
+            </div>
+          )}
+          {hover?.cell && <DropHint hover={hover.cell} side={hover.target.zone === 'cell' ? hover.target.side : undefined} setDrag={setDrag} block={blockGhost ? { len: blockGhost.tiles.length, grab: blockGhost.grab } : null} layout={tableLayout} cw={cw} ch={ch} />}
+          {table.map((set, i) => {
+            const showIssues = myTurn || liveChanged;
+            const analysis = showIssues ? analyzeSet(set, view.rules) : null;
+            const invalid = !!analysis && !analysis.valid;
+            const reading = showIssues && !invalid ? jokerReading(set, view.rules) : null;
+            const p = tableLayout.pos[i];
+            if (!p) return null;
+            const lifted = setDrag?.set === i;
+            return (
+              <div
+                key={set[0]}
+                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''}`}
+                data-set={i}
+                data-pos={`${p.r}-${p.c}`}
+                data-testid="set"
+                data-invalid={invalid ? 'true' : undefined}
+                style={{ left: p.c * cw, top: p.r * ch, width: set.length * cw }}
+              >
+                {canMoveWhole(i) && <div className="set-handle" data-set-handle={i} data-testid={`set-handle-${i}`} title={t('game.moveSetTitle')} aria-label={t('game.moveSet')} />}
+                {set.map((id) => {
+                  const fresh = (myTurn || othersLive) && !startTable.has(id);
+                  const glowing = !!glow?.tiles.has(id);
+                  return (
+                    <div
+                      key={id}
+                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''}`}
+                      data-fresh={fresh ? 'true' : undefined}
+                      data-glow={glowing ? 'true' : undefined}
+                    >
+                      <Tile id={id} selected={isSelected(id)} />
+                    </div>
+                  );
+                })}
+                {invalid && analysis?.code && (
+                  <div className="set-reason" data-testid="set-reason" data-code={analysis.code}>
+                    {t(`set.${analysis.code}` as MessageKey, analysis.params)}
+                  </div>
+                )}
+                {reading && (
+                  <div className="set-note" data-testid="joker-note">
+                    {t(reading.ambiguous ? 'set.joker-ambiguous' : 'set.joker', { value: reading.jokers.map(jokerValue).join(', ') })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <footer className={`dock ${myTurn ? 'active' : ''}`}>
+        <div className="dock-status">
+          <span className="status" data-testid="status">
+            {status}
+          </span>
+          {showMeld && (
+            <span className={`meld-meter ${meldMet ? 'met' : ''}`} data-testid="meld-meter" data-points={meldPoints} data-met={meldMet ? 'true' : 'false'} title={`${t('game.meld')} ${meldPoints}/${need}`}>
+              <span className="meld-fill" style={{ width: `${Math.min(100, (meldPoints / need) * 100)}%` }} />
+              <span className="meld-mark" aria-hidden />
+            </span>
+          )}
+          {showMeld && meldMet && check?.ok && <span className="meld-ready">{t('game.meldReady')}</span>}
+          {selection.length > 0 && canAct ? (
+            <span className="sel-line" data-testid="selection-line">
+              {t('game.selected', { count: selection.length })}
+              <button className="link-btn" onClick={clearSelection}>
+                {t('game.clearSelection')}
+              </button>
+            </span>
+          ) : (
+            blockedReason && (
+              <span className="hint-line" data-testid="blocked-reason">
+                {blockedReason}
+              </span>
+            )
+          )}
+        </div>
+        <div className="rack-wrap">
+          <div
+            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''}`}
+            data-drop="rack"
+            data-band="rack"
+            data-testid="rack"
+            data-cols={cols}
+            style={{ '--cols': cols } as React.CSSProperties}
+          >
+            {/* Two shelves; the slots on them are invisible drop positions (only a drag shows where a tile will land). */}
+            <div className="rack-grid">
+              {layout.cells.map((row, r) => (
+                <div key={r} className={`rack-row ${hover?.slot?.r === r ? 'hover' : ''}`} data-testid={`rack-row-${r}`}>
+                  {row.map((id, c) => {
+                    const key = `slot:${r}-${c}`;
+                    const target = hoverKey === key && (!id || !ghost?.tiles.includes(id));
+                    return (
+                      <div
+                        key={key}
+                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''}`}
+                        data-slot={`${r}-${c}`}
+                        data-testid={`slot-${r}-${c}`}
+                        onClick={(e) => {
+                          if (Date.now() - bandEnded.current < 300) return;
+                          // Tap-to-move into an empty slot (taps on a tile select it instead).
+                          if (selection.length > 0 && e.target === e.currentTarget && !id) {
+                            if (selection.length === 1) toSlot(selection[0], { r, c });
+                            else blockToSlot(selection, { r, c });
+                          }
+                        }}
+                      >
+                        {id && <Tile id={id} selected={isSelected(id)} />}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="turn-btns">
+          <button
+            className={`primary end-btn ${endReady ? 'ready' : ''}`}
+            disabled={!endReady}
+            onClick={() => dispatch({ type: 'endTurn', compact: autoFit })}
+            data-testid="end-turn"
+            title={blockedReason ?? undefined}
+          >
+            {t('game.endTurn')}
+          </button>
+          <div className="btn-pair">
+            <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')}>
+              ↶ {t('game.undoMove')}
+            </button>
+            <button disabled={!canAct || !changed} onClick={() => dispatch({ type: 'undoTurn' })} data-testid="undo">
+              {t('game.undoTurn')}
+            </button>
+          </div>
+          {poolEmpty && playing && (
+            <button disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
+              {t('game.pass')}
+            </button>
+          )}
+        </div>
+        <div className="draw-col">
+          <div className="sort-stack" role="group" aria-label={t('game.sortLabel')}>
+            <button className="sort-btn" onClick={() => sort('color')} data-testid="sort-runs" title={t('game.sortRuns')}>
+              789
+            </button>
+            <button className="sort-btn" onClick={() => sort('number')} data-testid="sort-groups" title={t('game.sortGroups')}>
+              777
+            </button>
+          </div>
+          <button
+            className="draw-btn"
+            disabled={!canAct || poolEmpty}
+            onClick={() => dispatch({ type: 'draw' })}
+            data-testid="draw"
+            aria-label={t('game.draw', { count: view.poolCount })}
+            title={t('game.drawTitle', { count: view.poolCount })}
+          >
+            <span className="plus" aria-hidden>
+              +
+            </span>
+            <span className="draw-count" data-testid="pool">
+              {view.poolCount}
+            </span>
+          </button>
+        </div>
+      </footer>
+
+      {banner > 0 && (
+        <div key={banner} className="turn-banner" data-testid="turn-banner" aria-hidden>
+          {t('game.yourTurn')}
+        </div>
+      )}
+
+      {error && (
+        <div className="toast" role="alert" data-testid="toast">
+          {errorText(error, t)}
+        </div>
+      )}
+
+      {band && (
+        <div
+          className="band"
+          data-testid="band"
+          style={{ left: Math.min(band.x0, band.x1), top: Math.min(band.y0, band.y1), width: Math.abs(band.x1 - band.x0), height: Math.abs(band.y1 - band.y0) }}
+        />
+      )}
+
+      {ghost && (
+        <div className={`drag-ghost ${ghost.tiles.length > 1 ? 'set-ghost' : ''}`} style={{ left: ghost.x, top: ghost.y, '--grab': ghost.grab } as React.CSSProperties}>
+          {ghost.tiles.map((id) => (
+            <Tile key={id} id={id} />
+          ))}
+        </div>
+      )}
+
+      {logOpen && <LogPanel view={view} onClose={() => setLogOpen(false)} />}
+
+      {view.phase === 'finished' && view.result && showResults && props.results && props.results(() => setShowResults(false))}
+      {view.phase === 'finished' && !showResults && (
+        <button className="primary floating" onClick={() => setShowResults(true)}>
+          {t('game.showResults')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- game log ---------------- */
+
+/** The whole round's history, newest first. */
+function LogPanel({ view, onClose }: { view: PublicGame; onClose: () => void }) {
+  const { t } = useI18n();
+  // A stable listener: Board's own Escape handling can re-render mid-dispatch, which must not swap this one out.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close.current();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const entries = [...view.log].reverse();
+  return (
+    <aside className="log-panel" data-testid="log-panel" aria-label={t('log.title')}>
+      <header>
+        <h2>{t('log.title')}</h2>
+        <button className="ghost-btn tiny" onClick={onClose} data-testid="log-close">
+          {t('log.close')}
+        </button>
+      </header>
+      {entries.length === 0 ? (
+        <p className="log-empty">{t('log.empty')}</p>
+      ) : (
+        <ol>
+          {entries.map((e, i) => (
+            <li key={`${e.turn}-${entries.length - i}`} data-testid="log-entry" className={`k-${e.kind}`}>
+              <span className="log-turn">{t('log.turn', { turn: e.turn })}</span>
+              <span className="avatar-dot" style={{ '--hue': AVATAR_HUES[e.seat % AVATAR_HUES.length] } as React.CSSProperties} aria-hidden />
+              <span className="log-text">{logText(e, view, t)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </aside>
+  );
+}
+
+/* ---------------- drop highlight ---------------- */
+
+/** Highlight where a drag would land: one cell for a tile (with an insert marker over a tile), a set's footprint for a set. */
+function DropHint({
+  hover,
+  side,
+  setDrag,
+  block,
+  layout,
+  cw,
+  ch,
+}: {
+  hover: Cell;
+  side?: 'left' | 'right';
+  setDrag: { set: number; tiles: TileId[] } | null;
+  block: { len: number; grab: number } | null;
+  layout: TableLayout;
+  cw: number;
+  ch: number;
+}) {
+  if (block) {
+    const c = Math.max(0, hover.c - block.grab);
+    return <div className="drop-hint block-hint" data-testid="drop-hint" data-cell={`${hover.r}-${c}`} style={{ left: c * cw, top: hover.r * ch, width: block.len * cw, height: ch }} />;
+  }
+  if (setDrag) {
+    const ok = canMoveSet(layout, setDrag.set, hover);
+    return (
+      <div
+        className={`drop-hint set-hint ${ok ? 'ok' : 'bad'}`}
+        data-testid="drop-hint"
+        data-cell={`${hover.r}-${hover.c}`}
+        style={{ left: hover.c * cw, top: hover.r * ch, width: setDrag.tiles.length * cw, height: ch }}
+      />
+    );
+  }
+  if (!inGrid(hover)) return null;
+  const occupied = tileAt(layout, hover) !== null;
+  // In the one-cell gap between two sets the tile joins one of them: mark that side.
+  const join = isGapCell(layout, hover) ? (side ?? 'left') : undefined;
+  return (
+    <div
+      className={`drop-hint ${occupied ? 'insert' : ''}`}
+      data-testid="drop-hint"
+      data-cell={`${hover.r}-${hover.c}`}
+      data-join={join}
+      style={{ left: hover.c * cw, top: hover.r * ch, width: cw, height: ch }}
+    />
+  );
+}
+
+/* ---------------- player cards ---------------- */
+
+/** m:ss for a chess-clock bank. */
+export const fmtClock = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+const RING_R = 21;
+const RING_C = 2 * Math.PI * RING_R;
+
+/** An original generated avatar: the initial on a colour picked from the seat. */
+const AVATAR_HUES = [205, 160, 20, 280, 45, 330];
+
+function PlayerCard(p: {
+  seat: number;
+  name: string;
+  mine: boolean;
+  tiles: number;
+  playing: boolean;
+  melded: boolean;
+  active: boolean;
+  remaining: number | null;
+  limit: number;
+  extra?: ReactNode;
+  bubble?: { text: string; n: number };
+  /** Chess clock: this player's remaining bank (ms), counting down on their turn. */
+  bank?: number | null;
+  cue?: boolean;
+}) {
+  const { t } = useI18n();
+  const timed = p.active && p.remaining !== null && p.limit > 0;
+  const frac = timed ? Math.max(0, Math.min(1, p.remaining! / p.limit)) : 1;
+  const low = timed && p.remaining! <= 10;
+  // Close to going out: 3 or fewer tiles, a stronger state at the last tile.
+  const few = p.playing && p.tiles > 0 && p.tiles <= 3 ? (p.tiles === 1 ? 'last' : 'low') : null;
+  return (
+    <div
+      className={`pcard ${p.mine ? 'mine' : ''} ${p.active ? 'active' : ''} ${p.cue ? 'cue' : ''} ${few ? `few-${few}` : ''}`}
+      data-testid={p.mine ? 'me-card' : `opp-${p.seat}`}
+      data-few={few ?? undefined}
+      aria-current={p.active ? 'true' : undefined}
+    >
+      {p.bubble && (
+        <span key={p.bubble.n} className="bubble" data-testid={`bubble-${p.seat}`} role="status">
+          {p.bubble.text}
+        </span>
+      )}
+      <span className={`ring ${p.active ? 'on' : ''} ${low ? 'low' : ''}`} aria-hidden={!timed}>
+        <svg viewBox="0 0 48 48" aria-hidden>
+          <circle className="ring-track" cx="24" cy="24" r={RING_R} />
+          {p.active && <circle className="ring-prog" cx="24" cy="24" r={RING_R} strokeDasharray={RING_C} strokeDashoffset={RING_C * (1 - frac)} />}
+        </svg>
+        <span className="avatar" style={p.mine ? undefined : ({ '--hue': AVATAR_HUES[p.seat % AVATAR_HUES.length] } as React.CSSProperties)}>
+          {p.mine && timed && (p.bank === null || p.bank === undefined) ? (
+            <span className="ring-num" data-testid="my-countdown">
+              {p.remaining}
+            </span>
+          ) : (
+            p.name.slice(0, 1).toUpperCase()
+          )}
+        </span>
+      </span>
+      <span className="pcard-body">
+        <span className="pcard-name">
+          {p.name}
+          {p.mine && !isDefaultName(p.name) && <span className="you-tag"> {t('card.you')}</span>}
+        </span>
+        <span className="pcard-meta">
+          <span className="count" title={t('card.tiles')}>
+            <span className="mini-tile" aria-hidden /> {p.tiles}
+          </span>
+          {p.bank !== null && p.bank !== undefined ? (
+            <span className={`timer bank ${p.active ? 'running' : ''} ${low ? 'low' : ''}`} data-testid={`bank-${p.seat}`} title={t('card.bank')}>
+              {fmtClock(p.bank)}
+            </span>
+          ) : (
+            timed && !p.mine && <span className={`timer ${low ? 'low' : ''}`}>{p.remaining}s</span>
+          )}
+          {few && (
+            <span className={`badge few ${few}`} data-testid={`few-${p.seat}`}>
+              {few === 'last' ? t('card.last') : t('card.low', { count: p.tiles })}
+            </span>
+          )}
+          <span className={`badge ${p.melded ? 'in' : ''}`}>{p.melded ? t('card.inPlay') : t('card.notOpened')}</span>
+          {p.extra}
+        </span>
+      </span>
+    </div>
+  );
+}

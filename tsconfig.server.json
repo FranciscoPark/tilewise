@@ -1,0 +1,20 @@
+{
+  "//": "The Node host: server/ plus the DOM-free engine and wire protocol it shares with the client. Run directly by Node's type stripping.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
+    "types": ["node"]
+  },
+  "include": ["server", "src/net/protocol.ts"],
+  "exclude": ["server/__tests__"]
+}

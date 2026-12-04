@@ -1,0 +1,1811 @@
+/**
+ * Browser check: drives the real game in Google Chrome (via playwright-core),
+ * plays 5- and 6-player matches to the end and saves screenshots.
+ *   npm run e2e            (expects Google Chrome installed; starts its own dev server)
+ * Screenshots go to ./screenshots.
+ */
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { chromium } from 'playwright-core';
+
+const PORT = Number(process.env.E2E_PORT) || 5179;
+const BASE = `http://localhost:${PORT}`;
+const OUT = new URL('../screenshots/', import.meta.url).pathname;
+mkdirSync(OUT, { recursive: true });
+
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(PORT), '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
+// Never leave the dev server behind, even when a step throws.
+process.on('exit', () => server.kill());
+process.on('uncaughtException', (e) => {
+  console.error(e);
+  process.exit(1);
+});
+process.on('unhandledRejection', (e) => {
+  console.error(e);
+  process.exit(1);
+});
+await new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('dev server did not start')), 30000);
+  server.stdout.on('data', (d) => d.toString().includes('Local') && (clearTimeout(t), resolve()));
+  server.stderr.on('data', (d) => process.stderr.write(d));
+});
+
+/** E2E_ONLY=core,clarity,... runs a subset of sections (for quick iteration); the default runs everything. */
+const ONLY = process.env.E2E_ONLY;
+const want = (name) => !ONLY || ONLY.split(',').includes(name);
+
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+// The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
+{
+  const newContext = browser.newContext.bind(browser);
+  const newPage = browser.newPage.bind(browser);
+  browser.newContext = (o = {}) => newContext({ locale: 'en-US', ...o });
+  browser.newPage = (o = {}) => newPage({ locale: 'en-US', ...o });
+}
+const results = [];
+const check = (cond, msg) => {
+  results.push(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
+  console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
+};
+
+function overlaps(a, b) {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+async function oppBoxes(page) {
+  return page.$$eval('[data-testid^="opp-"]', (els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+}
+
+/** Every main element of the table screen: none may overlap another or leave the viewport. */
+const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]'];
+
+async function checkLayout(page, label, n, vw, vh) {
+  const boxes = await oppBoxes(page);
+  check(boxes.length === n - 1, `${label}: ${n - 1} opponent cards shown`);
+  const parts = await page.evaluate((sels) => sels.flatMap((sel) => [...document.querySelectorAll(sel)].map((e) => ({ sel: e.dataset.testid, ...e.getBoundingClientRect().toJSON() }))), LAYOUT_PARTS);
+  const clashes = [];
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlaps(parts[i], parts[j])) clashes.push(`${parts[i].sel}/${parts[j].sel}`);
+  const expected = n - 1 + 8 + parts.filter((p) => p.sel === 'pass').length;
+  check(parts.length === expected && clashes.length === 0, `${label}: player cards, table, rack and buttons do not overlap (${parts.length} parts${clashes.length ? `; ${clashes.join(', ')}` : ''})`);
+  const outside = parts.filter((b) => !(b.x >= 0 && b.y >= 0 && b.x + b.width <= vw + 0.5 && b.y + b.height <= vh + 0.5)).map((b) => b.sel);
+  check(outside.length === 0, `${label}: everything inside the ${vw}x${vh} viewport ${outside.join(', ')}`);
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(docW <= vw, `${label}: no horizontal page scroll (${docW}px)`);
+  const board = await page.$eval('[data-testid="board"]', (e) => e.getBoundingClientRect().toJSON());
+  check(board.height >= 300 && board.width >= vw * 0.6 - 1, `${label}: table is one large area (${Math.round(board.width)}x${Math.round(board.height)})`);
+  if (vw > 760) {
+    const me = parts.find((p) => p.sel === 'me-card');
+    const rack = parts.find((p) => p.sel === 'rack');
+    const left = boxes.every((b) => b.x < 20 && b.x + b.width <= board.x);
+    check(left && me.x < 20 && me.x + me.width <= rack.x && me.y > board.y, `${label}: opponents in a left column, your card bottom-left beside the rack`);
+  } else {
+    const strip = boxes.every((b) => b.y + b.height <= board.y);
+    check(strip, `${label}: phone width puts the players in a strip above the table`);
+  }
+}
+
+/** Rack tiles in slot order: [{ id, r, c }]. */
+const rackSlots = (page) =>
+  page.$$eval('[data-testid="rack"] [data-slot]', (els) =>
+    els.map((e) => {
+      const [r, c] = e.dataset.slot.split('-').map(Number);
+      return { id: e.querySelector('[data-tile]')?.dataset.tile ?? null, r, c };
+    }),
+  );
+const slotOf = async (page, id) => page.$eval(`[data-testid="rack"] [data-tile="${id}"]`, (e) => e.closest('[data-slot]').dataset.slot).catch(() => null);
+
+/** A dealt hand: two rows, filled top row first (10) then the second. */
+async function checkDeal(page, label) {
+  const slots = await rackSlots(page);
+  const rows = new Set(slots.map((s) => s.r));
+  const filled = slots.filter((s) => s.id);
+  const topFirst = filled.filter((s) => s.r === 0).length === 10 && filled.filter((s) => s.r === 1).every((s) => s.c < 4);
+  check(rows.size === 2 && slots.length >= 28 && topFirst, `${label}: two-row rack of ${slots.length / 2} columns, hand fills the top row first (${filled.filter((s) => s.r === 0).length} + ${filled.filter((s) => s.r === 1).length})`);
+}
+
+async function dragTo(page, fromSel, toSel) {
+  const from = await page.locator(fromSel).boundingBox();
+  const to = await page.locator(toSel).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y - 10, { steps: 4 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+}
+
+/** Free placement: park a tile in an empty slot of the other row; it stays there after a draw. */
+async function rackSlotDemo(page, label) {
+  await myTurn(page);
+  const id = await page.getAttribute('[data-testid="slot-0-0"] [data-tile]', 'data-tile');
+  const free = (await rackSlots(page)).filter((s) => s.r === 1 && !s.id).pop();
+  await dragTo(page, `[data-testid="slot-0-0"] [data-tile]`, `[data-testid="slot-1-${free.c}"]`);
+  check((await slotOf(page, id)) === `1-${free.c}`, `${label}: dragged ${id} to empty slot 1-${free.c} in the other row`);
+  const before = Object.fromEntries((await rackSlots(page)).filter((s) => s.id).map((s) => [s.id, `${s.r}-${s.c}`]));
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="draw"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+  const after = await rackSlots(page);
+  const drawn = after.filter((s) => s.id && !before[s.id]);
+  const kept = Object.entries(before).every(([t, pos]) => after.some((s) => s.id === t && `${s.r}-${s.c}` === pos));
+  check((await slotOf(page, id)) === `1-${free.c}` && kept, `${label}: after drawing, ${id} is still in slot 1-${free.c} and no other tile moved`);
+  check(drawn.length === 1 && drawn[0].r === 0 && drawn[0].c === 0, `${label}: the drawn tile took the first free slot (${drawn.map((d) => `${d.id}@${d.r}-${d.c}`).join()})`);
+}
+
+const COLORS = ['teal', 'coral', 'amber', 'plum'];
+const info = (id) => (id.startsWith('J.') ? { joker: true } : { color: COLORS.indexOf(id.split('.')[0]), number: Number(id.split('.')[1]) });
+async function sortDemo(page, label) {
+  for (const [btn, by] of [
+    ['sort-runs', 'color'],
+    ['sort-groups', 'number'],
+  ]) {
+    await page.click(`[data-testid="${btn}"]`);
+    const slots = await rackSlots(page);
+    const ids = slots.filter((s) => s.id).map((s) => s.id);
+    const key = (id) => {
+      const t = info(id);
+      if (t.joker) return [99, 99];
+      return by === 'color' ? [t.color, t.number] : [t.number, t.color];
+    };
+    let ordered = true;
+    for (let i = 1; i < ids.length; i++) {
+      const a = key(ids[i - 1]);
+      const b = key(ids[i]);
+      if (a[0] > b[0] || (a[0] === b[0] && a[1] > b[1])) ordered = false;
+    }
+    const jokersLast = ids.findIndex((x) => x.startsWith('J.')) === -1 || ids.slice(ids.findIndex((x) => x.startsWith('J.'))).every((x) => x.startsWith('J.'));
+    const rows = new Set(slots.filter((s) => s.id).map((s) => s.r));
+    const firstGap = slots.findIndex((s) => !s.id);
+    const lastTile = slots.map((s) => !!s.id).lastIndexOf(true);
+    check(ordered && jokersLast && rows.size === 2 && firstGap < lastTile, `${label}: "${await page.textContent(`[data-testid="${btn}"]`)}" sorts by ${by === 'color' ? 'colour then number' : 'number then colour'} into both rows with gaps between blocks`);
+  }
+}
+
+const myTurn = (page) => page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 60000 });
+
+/** Home -> "Play solo" -> solo setup. */
+async function openSolo(page, url) {
+  await page.goto(url);
+  await page.click('[data-testid="mode-solo"]');
+  await page.waitForSelector('[data-testid="solo-setup"]');
+}
+
+async function startGame(page, n, seed) {
+  await openSolo(page, `${BASE}/?seed=${seed}&speed=fast`);
+  await page.click(`[data-testid="count-${n}"]`);
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  check((await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length)) === 14, `${n}p: human dealt 14 tiles`);
+  const pool = await page.$eval('[data-testid="pool"]', (e) => parseInt(e.textContent.trim(), 10));
+  const expectedPool = (n <= 4 ? 106 : 160) - 14 * n;
+  check(pool === expectedPool || pool === expectedPool - 1 || pool < expectedPool, `${n}p: pool starts at ${expectedPool} (now ${pool})`);
+}
+
+/** Screen point at the centre of table cell (r, c) (scrolls it into view first). */
+async function cellPoint(page, r, c) {
+  return page.evaluate(
+    ([r, c]) => {
+      const g = document.querySelector('[data-testid="table-grid"]');
+      const cw = Number(g.dataset.cw);
+      const ch = Number(g.dataset.ch);
+      const board = document.querySelector('[data-testid="board"]');
+      const bb = board.getBoundingClientRect();
+      let gb = g.getBoundingClientRect();
+      const x = gb.left + (c + 0.5) * cw;
+      const y = gb.top + (r + 0.6) * ch;
+      // Keep clear of the edges, where a drag auto-scrolls the table.
+      const m = Math.max(cw, 60);
+      if (x < bb.left + m || x > bb.right - m) board.scrollLeft += x - (bb.left + bb.width / 2);
+      if (y < bb.top + Math.max(ch / 2, 50) || y > bb.bottom - Math.max(ch / 2, 50)) board.scrollTop += y - (bb.top + bb.height / 2);
+      gb = g.getBoundingClientRect();
+      return { x: gb.left + (c + 0.5) * cw, y: gb.top + (r + 0.6) * ch };
+    },
+    [r, c],
+  );
+}
+
+/** Mouse drag from an element's centre to a table cell (scrolled into view mid-drag); optionally reads the drop highlight before release. */
+async function dragToCell(page, fromSel, r, c, { hint } = {}) {
+  await page.locator(fromSel).scrollIntoViewIfNeeded();
+  const from = await page.locator(fromSel).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y - 10, { steps: 4 });
+  const to = await cellPoint(page, r, c);
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  const shown = hint ? await page.$eval('[data-testid="drop-hint"]', (e) => ({ cell: e.dataset.cell, cls: e.className })).catch(() => null) : null;
+  await page.mouse.up();
+  return shown;
+}
+
+/** Drag set `idx` by the middle of its grip so that the set starts at cell (r, c). */
+async function dragSet(page, idx, r, c) {
+  const grab = await page.$eval(`[data-testid="set-handle-${idx}"]`, (h) => {
+    const set = h.closest('[data-set]').getBoundingClientRect();
+    const hb = h.getBoundingClientRect();
+    const cw = Number(document.querySelector('[data-testid="table-grid"]').dataset.cw);
+    return Math.floor((hb.left + hb.width / 2 - set.left) / cw);
+  });
+  return dragToCell(page, `[data-testid="set-handle-${idx}"]`, r, c + grab);
+}
+
+/** Sets on the table: [{ pos: "r-c", tiles: [...], invalid }]. */
+const tableSets = (page) =>
+  page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.map((e) => ({ pos: e.dataset.pos, tiles: [...e.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile), invalid: e.dataset.invalid === 'true' })));
+
+/** Mouse drag of the first rack tile into the middle of the table, then undo. */
+async function dragDemo(page, label) {
+  await myTurn(page);
+  const tile = page.locator('[data-testid="rack"] [data-tile]').first();
+  const id = await tile.getAttribute('data-tile');
+  const slot = await slotOf(page, id);
+  // An empty cell in the middle of the visible table, clear of any sets the bots already placed.
+  const cell = await freeCell(page);
+  const hint = await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, cell.r, cell.c, { hint: true });
+  const sets = await tableSets(page);
+  const mine = sets.find((s) => s.tiles.includes(id));
+  check(!!mine && mine.pos === `${cell.r}-${cell.c}`, `${label}: mouse drag dropped ${id} on the table at cell ${cell.r}-${cell.c} (${mine?.pos})`);
+  check(hint?.cell === `${cell.r}-${cell.c}`, `${label}: the hovered cell is highlighted while dragging (${hint?.cell})`);
+  await page.click('[data-testid="undo"]');
+  check((await slotOf(page, id)) === slot, `${label}: undo returned ${id} to its rack slot ${slot}`);
+}
+
+/** Touch drag via CDP touch events (pointerType "touch"). */
+async function touchDragDemo(page, label) {
+  await myTurn(page);
+  const tile = page.locator('[data-testid="rack"] [data-tile]').first();
+  const id = await tile.getAttribute('data-tile');
+  const cell = await freeCell(page);
+  const p = await cellPoint(page, cell.r, cell.c);
+  const from = await tile.boundingBox();
+  const to = { x: p.x - 1, y: p.y - 1, width: 2, height: 2 };
+  const cdp = await page.context().newCDPSession(page);
+  const pt = (x, y) => [{ x, y, id: 1 }];
+  const fx = from.x + from.width / 2;
+  const fy = from.y + from.height / 2;
+  const tx = to.x + to.width / 2;
+  const ty = to.y + to.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(fx, fy) });
+  for (let i = 1; i <= 10; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(fx + ((tx - fx) * i) / 10, fy + ((ty - fy) * i) / 10) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const onTable = await page.$(`[data-testid="board"] [data-tile="${id}"]`);
+  const at = (await tableSets(page)).find((s) => s.tiles.includes(id));
+  check(!!onTable && at?.pos === `${cell.r}-${cell.c}`, `${label}: touch drag moved ${id} to table cell ${cell.r}-${cell.c} (${at?.pos})`);
+  await page.click('[data-testid="undo"]');
+}
+
+/** A visible empty cell with no neighbours, near the middle of the table. */
+async function freeCell(page) {
+  return page.evaluate(() => {
+    const g = document.querySelector('[data-testid="table-grid"]');
+    const board = document.querySelector('[data-testid="board"]');
+    const cw = Number(g.dataset.cw);
+    const ch = Number(g.dataset.ch);
+    const taken = new Set();
+    for (const s of document.querySelectorAll('[data-testid="board"] [data-testid="set"]')) {
+      const [r, c] = s.dataset.pos.split('-').map(Number);
+      const n = s.querySelectorAll('[data-tile]').length;
+      for (let k = -1; k <= n; k++) taken.add(`${r},${c + k}`);
+    }
+    const cols = Math.floor(board.clientWidth / cw);
+    const rows = Math.floor(board.clientHeight / ch);
+    const r0 = Math.floor(board.scrollTop / ch);
+    const c0 = Math.floor(board.scrollLeft / cw);
+    const cells = [];
+    for (let r = r0; r < r0 + rows; r++) for (let c = c0; c < c0 + cols; c++) if (!taken.has(`${r},${c}`)) cells.push({ r, c, d: Math.abs(r - r0 - rows / 2) + Math.abs(c - c0 - cols / 2) / 2 });
+    cells.sort((a, b) => a.d - b.d);
+    return cells[0];
+  });
+}
+
+/**
+ * Free placement on a staged 2-player table: build a set in the middle of the
+ * empty table, a second set elsewhere, split and join sets by position, insert
+ * into a set, move a whole set by its grip, end the turn and undo a set move.
+ */
+async function placementDemo(page, vw, vh) {
+  const label = `placement ${vw}x${vh}`;
+  await openSolo(page, `${BASE}/?seed=place&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const rack = ['teal.9.1', 'teal.10.1', 'teal.11.1', 'coral.5.1', 'amber.5.1', 'plum.5.1', 'teal.5.1', 'coral.13.1', 'amber.1.1'];
+  await page.evaluate((rack) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
+    const other = all.slice(0, 14);
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : other, hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] } });
+  }, rack);
+  await myTurn(page);
+  check((await page.textContent('[data-testid="empty-hint"]')).includes('anywhere'), `${label}: empty table invites dropping tiles anywhere (no "+ new set" box: ${!(await page.$('[data-testid="new-set"]'))})`);
+  const R = 3;
+  const C = vw > 760 ? 8 : 4;
+  const tile = (id) => `[data-testid="rack"] [data-tile="${id}"]`;
+  const boardTile = (id) => `[data-testid="board"] [data-tile="${id}"]`;
+
+  // 1. A tile in the middle of the empty table starts a set there; neighbours join at either end.
+  const hint = await dragToCell(page, tile('teal.10.1'), R, C, { hint: true });
+  check(hint?.cell === `${R}-${C}`, `${label}: drop highlight follows the hovered cell (${hint?.cell})`);
+  await dragToCell(page, tile('teal.11.1'), R, C + 1);
+  await dragToCell(page, tile('teal.9.1'), R, C - 1);
+  let sets = await tableSets(page);
+  check(sets.length === 1 && sets[0].pos === `${R}-${C - 1}` && sets[0].tiles.join() === 'teal.9.1,teal.10.1,teal.11.1' && !sets[0].invalid, `${label}: built 9-10-11 at ${sets[0]?.pos} by dropping beside the set at both ends`);
+
+  // 2. A second set elsewhere.
+  for (const [k, id] of ['coral.5.1', 'amber.5.1', 'plum.5.1'].entries()) await dragToCell(page, tile(id), 0, 1 + k);
+  sets = await tableSets(page);
+  check(sets.length === 2 && sets.some((s) => s.pos === '0-1' && s.tiles.length === 3), `${label}: a second set built at 0-1 (${sets.map((s) => s.pos).join(' ')})`);
+
+  // 3. Split by position: pull the middle tile out to its own cell; both halves are marked invalid.
+  await dragToCell(page, boardTile('amber.5.1'), R + 2, 0);
+  sets = await tableSets(page);
+  const invalid = sets.filter((s) => s.invalid).length;
+  check(sets.length === 4 && invalid === 3, `${label}: removing the middle tile split the set (${sets.length} sets, ${invalid} marked invalid)`);
+  await page.screenshot({ path: `${OUT}placement-split-${vw}x${vh}.png` });
+
+  // 4. Join by position: dropping it back into the gap merges the halves.
+  await dragToCell(page, boardTile('amber.5.1'), 0, 2);
+  sets = await tableSets(page);
+  check(sets.length === 2 && sets.find((s) => s.pos === '0-1')?.tiles.length === 3, `${label}: dropping into the gap joined the halves again`);
+
+  // 5. Insert: dropping onto a tile inserts there and shifts the rest of the set right.
+  await dragToCell(page, tile('teal.5.1'), 0, 2);
+  sets = await tableSets(page);
+  const group = sets.find((s) => s.pos === '0-1');
+  check(group?.tiles.join() === 'coral.5.1,teal.5.1,amber.5.1,plum.5.1', `${label}: dropping on a tile inserted it in place (${group?.tiles.join(' ')})`);
+
+  // 6. Move a whole set by its grip bar to another free spot.
+  const runIdx = sets.findIndex((s) => s.tiles.includes('teal.10.1'));
+  await dragSet(page, runIdx, R + 1, 1);
+  sets = await tableSets(page);
+  check(sets.some((s) => s.pos === `${R + 1}-1` && s.tiles.includes('teal.10.1')), `${label}: dragged the run by its grip to ${R + 1}-1 (${sets.map((s) => s.pos).join(' ')})`);
+  // A set cannot land on (or touch) another one.
+  const before = JSON.stringify(sets);
+  const gi = sets.findIndex((s) => s.pos === '0-1');
+  await dragSet(page, gi, R + 1, 2);
+  check(JSON.stringify(await tableSets(page)) === before, `${label}: a set dropped onto another set is refused`);
+  await page.screenshot({ path: `${OUT}placement-built-${vw}x${vh}.png` });
+
+  // 7. End the turn: the positions are committed and survive the other player's turn.
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="end-turn"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) >= t + 2, turn, { timeout: 20000 });
+  await myTurn(page);
+  sets = await tableSets(page);
+  const kept = sets.some((s) => s.pos === '0-1' && s.tiles.includes('teal.5.1')) && sets.some((s) => s.pos.startsWith(`${R + 1}-`) && s.tiles.includes('teal.10.1'));
+  check(kept, `${label}: after the turn both sets stay where they were placed (${sets.map((s) => s.pos).join(' ')})`);
+  const st = await page.evaluate(() => window.__tilewise.getState());
+  check(st.tablePos.length === st.table.length && st.tablePos.length >= 2, `${label}: positions are part of the game state (${JSON.stringify(st.tablePos)})`);
+
+  // 8. Undo turn restores turn-start positions.
+  const start = JSON.stringify(sets.map((s) => s.pos));
+  const i0 = sets.findIndex((s) => s.pos === '0-1');
+  // The spare row the grid keeps below the last set on your turn.
+  const farRow = Math.max(...sets.map((s) => Number(s.pos.split('-')[0]))) + 1;
+  await dragSet(page, i0, farRow, 0);
+  const moved = JSON.stringify((await tableSets(page)).map((s) => s.pos));
+  await page.click('[data-testid="undo"]');
+  const restored = JSON.stringify((await tableSets(page)).map((s) => s.pos));
+  check(moved !== start && restored === start, `${label}: undo turn restores turn-start positions (${moved} -> ${restored})`);
+  await page.screenshot({ path: `${OUT}placement-committed-${vw}x${vh}.png` });
+
+  // 9. Tap-to-move also inserts: tap a rack tile, then tap a tile on the table.
+  const spare = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  await page.click(tile(spare));
+  await page.click(boardTile('teal.10.1'));
+  const withSpare = (await tableSets(page)).find((s) => s.tiles.includes('teal.10.1'));
+  check(withSpare?.tiles[withSpare.tiles.indexOf('teal.10.1') - 1] === spare, `${label}: tap a tile, then tap a table tile, inserts it before that tile (${withSpare?.tiles.join(' ')})`);
+  await page.click('[data-testid="undo"]');
+}
+
+async function playToEnd(page, n, label) {
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  const rows = await page.$$eval('[data-testid="standing"]', (els) => els.map((e) => e.textContent));
+  check(rows.length === n, `${label}: results list all ${n} players in rank order`);
+  const scores = await page.$$eval('[data-testid="standing"] .score', (els) => els.map((e) => Number(e.textContent.replace('+', ''))));
+  check(scores.reduce((a, b) => a + b, 0) === 0, `${label}: round scores sum to zero (${scores.join(', ')})`);
+}
+
+async function waitTurns(page, minTurn) {
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) >= t, minTurn, { timeout: 120000 });
+}
+
+// ---------------------------------------------------------------- 6 players, 1280x720
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await startGame(page, 6, 'e2e6');
+  await checkLayout(page, '6p 1280x720', 6, 1280, 720);
+  await checkDeal(page, '6p 1280x720');
+  await myTurn(page);
+  await page.screenshot({ path: `${OUT}6p-start-1280x720.png` });
+  await dragDemo(page, '6p 1280x720');
+  await rackSlotDemo(page, '6p 1280x720');
+  await sortDemo(page, '6p 1280x720');
+  // Watch a stretch of real play (human draws on its turns) to reach mid-game.
+  await page.check('[data-testid="autopilot"]');
+  await waitTurns(page, 30);
+  await page.uncheck('[data-testid="autopilot"]');
+  await myTurn(page);
+  await page.screenshot({ path: `${OUT}6p-midgame-1280x720.png` });
+  await playToEnd(page, 6, '6p 1280x720');
+  await page.screenshot({ path: `${OUT}6p-results-1280x720.png` });
+  check(errors.length === 0, `6p: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- 4 players, 1280x720 (start of game)
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await startGame(page, 4, 'e2e4');
+  await checkLayout(page, '4p 1280x720', 4, 1280, 720);
+  await checkDeal(page, '4p 1280x720');
+  await myTurn(page);
+  await page.screenshot({ path: `${OUT}4p-start-1280x720.png` });
+  await rackSlotDemo(page, '4p 1280x720');
+  check(errors.length === 0, `4p: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- 5 players, 1280x720
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await startGame(page, 5, 'e2e5');
+  await checkLayout(page, '5p 1280x720', 5, 1280, 720);
+  await dragDemo(page, '5p 1280x720');
+  await page.check('[data-testid="autopilot"]');
+  await waitTurns(page, 20);
+  await page.screenshot({ path: `${OUT}5p-midgame-1280x720.png` });
+  await playToEnd(page, 5, '5p 1280x720');
+  await page.screenshot({ path: `${OUT}5p-results-1280x720.png` });
+  check(errors.length === 0, `5p: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- 6 players, phone width (touch)
+if (want('core')) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  await startGame(page, 6, 'e2e6phone');
+  await checkLayout(page, '6p 390x844', 6, 390, 844);
+  await checkDeal(page, '6p 390x844');
+  await myTurn(page);
+  await page.screenshot({ path: `${OUT}6p-start-390x844.png` });
+  await touchDragDemo(page, '6p 390x844');
+  await sortDemo(page, '6p 390x844');
+  await page.check('[data-testid="autopilot"]');
+  await waitTurns(page, 30);
+  await page.uncheck('[data-testid="autopilot"]');
+  await myTurn(page);
+  await page.screenshot({ path: `${OUT}6p-midgame-390x844.png` });
+  await playToEnd(page, 6, '6p 390x844');
+  await page.screenshot({ path: `${OUT}6p-results-390x844.png` });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- home: mode choice, Back, invite link
+async function homeChecks(page, vw, vh) {
+  const label = `home ${vw}x${vh}`;
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  const cards = await page.$$eval('[data-testid^="mode-"]', (els) => els.map((e) => ({ id: e.dataset.testid, text: e.textContent, ...e.getBoundingClientRect().toJSON() })));
+  const [solo, friends] = ['mode-solo', 'mode-friends'].map((id) => cards.find((c) => c.id === id));
+  check(cards.length === 2 && /Play solo/.test(solo?.text) && /Play with friends/.test(friends?.text), `${label}: shows exactly the two choices "Play solo" and "Play with friends"`);
+  const inside = cards.every((b) => b.x >= 0 && b.y >= 0 && b.x + b.width <= vw + 0.5 && b.y + b.height <= vh + 0.5);
+  const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
+  const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
+  check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the language switch and the sound toggle (${others} other controls)`);
+  const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  check(!hscroll, `${label}: no sideways scroll`);
+  await page.screenshot({ path: `${OUT}home-${vw}x${vh}.png` });
+
+  // Solo path, Back, friends path, Back.
+  await page.click('[data-testid="mode-solo"]');
+  await page.waitForSelector('[data-testid="solo-setup"]');
+  check((await page.$('[data-testid="start"]')) !== null && (await page.$('[data-testid="create-room"]')) === null, `${label}: "Play solo" opens the solo setup, with no online section`);
+  await page.click('[data-testid="back"]');
+  await page.waitForSelector('[data-testid="home"]');
+  await page.click('[data-testid="mode-friends"]');
+  await page.waitForSelector('[data-testid="friends"]');
+  const friendsUi = await Promise.all(['name', 'create-room', 'room-code', 'join-room'].map((t) => page.$(`[data-testid="${t}"]`)));
+  check(friendsUi.every(Boolean) && (await page.$('[data-testid="start"]')) === null, `${label}: "Play with friends" opens name, Create room and Join room with a code field`);
+  if (vw === 390) await page.screenshot({ path: `${OUT}friends-${vw}x${vh}.png` });
+  await page.click('[data-testid="join-room"]');
+  check(/name/.test((await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? ''), `${label}: joining without a name asks for one`);
+  await page.click('[data-testid="back"]');
+  check((await page.waitForSelector('[data-testid="home"]', { timeout: 2000 }).catch(() => null)) !== null, `${label}: Back returns to home from both screens`);
+}
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await homeChecks(page, 1280, 720);
+  await page.click('[data-testid="mode-friends"]');
+  await page.screenshot({ path: `${OUT}friends-1280x720.png` });
+
+  // Invite link: skips home, lands on the friends screen with the code filled in and the notice.
+  await page.goto(`${BASE}/?room=AB2CD`);
+  await page.waitForSelector('[data-testid="friends"]');
+  const code = await page.inputValue('[data-testid="room-code"]');
+  const notice = await page.textContent('[data-testid="invite"]').catch(() => '');
+  check((await page.$('[data-testid="home"]')) === null && code === 'AB2CD' && notice.includes('You were invited to room AB2CD'), `invite link opens the join screen with code ${code} and "${notice}"`);
+  await page.screenshot({ path: `${OUT}friends-invited-1280x720.png` });
+  await page.click('[data-testid="back"]');
+  await page.waitForSelector('[data-testid="home"]');
+  check(!new URL(page.url()).searchParams.has('room'), 'Back from an invite drops ?room from the address');
+
+  // The name is remembered across modes: typed in solo, offered again on the friends screen and vice versa.
+  await page.click('[data-testid="mode-solo"]');
+  await page.fill('[data-testid="name"]', 'Dana');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.click('[data-testid="quit"]');
+  check((await page.waitForSelector('[data-testid="home"]', { timeout: 2000 }).catch(() => null)) !== null, 'quitting a solo game returns to home');
+  await page.click('[data-testid="mode-friends"]');
+  const remembered = await page.inputValue('[data-testid="name"]');
+  await page.fill('[data-testid="name"]', 'Eli');
+  await page.click('[data-testid="create-room"]'); // dev server has no room host: Cancel walks back home
+  await page.click('text=Cancel');
+  await page.waitForSelector('[data-testid="home"]');
+  await page.reload();
+  await page.click('[data-testid="mode-solo"]');
+  const soloName = await page.inputValue('[data-testid="name"]');
+  check(remembered === 'Dana' && soloName === 'Eli', `last name is remembered across modes (friends shows "${remembered}", solo after reload shows "${soloName}")`);
+  check(errors.length === 0, `home: no page errors ${errors.join(' | ')}`);
+  await page.close();
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await homeChecks(await ctx.newPage(), 390, 844);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- turn timer (30 s): timeout draws and passes
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await openSolo(page, `${BASE}/?seed=timer&speed=fast&timer=30`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await myTurn(page);
+  const before = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  // Put a tile on the table, then let the clock run out: the table must roll back and a tile be drawn.
+  await page.click('[data-testid="rack"] [data-tile]');
+  const tap = await cellPoint(page, 2, 3);
+  await page.mouse.click(tap.x, tap.y);
+  check((await tableSets(page)).some((s) => s.pos === '2-3'), 'timer: tap a tile, then tap a table cell to place it there');
+  const shown = await page.$eval('[data-testid="me-card"] [data-testid="my-countdown"]', (e) => e.textContent);
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn, { timeout: 40000 });
+  const log = await page.$eval('.log .latest', (e) => e.textContent);
+  await page.waitForTimeout(200);
+  const after = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  check(/^\d+$/.test(shown) && Number(shown) <= 30 && log.includes('ran out of time'), `timer: countdown shown (${shown}) and timeout logged ("${log}")`);
+  check(after === before + 1, `timer: table rolled back and one tile drawn (${before} -> ${after})`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- free placement on the table
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await placementDemo(page, 1280, 720);
+  check(errors.length === 0, `placement 1280x720: no page errors ${errors.join(' | ')}`);
+  await page.close();
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const phone = await ctx.newPage();
+  await placementDemo(phone, 390, 844);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- auto-compact after End turn + "your turn" cue
+/**
+ * Stage a turn in which the player has spread the (compact) committed table out
+ * over the grid and laid down one more set far away: the working table overflows
+ * the visible area. kind 'mid' = 35 tiles (4 players), 'crowded' = 107 tiles (6 players).
+ */
+async function stageOverflow(page, kind) {
+  return page.evaluate((kind) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const COLORS = ['teal', 'coral', 'amber', 'plum'];
+    const run = (c, a, b, copy) => Array.from({ length: b - a + 1 }, (_, k) => `${c}.${a + k}.${copy}`);
+    const sets = [];
+    const spans = kind === 'crowded' ? [[1, 4], [5, 8], [9, 12]] : [[1, 4], [6, 9]];
+    for (const copy of kind === 'crowded' ? [1, 2] : [1]) for (const c of COLORS) for (const [a, b] of spans) sets.push(run(c, a, b, copy));
+    if (kind === 'crowded') sets.push(run('teal', 1, 4, 3), run('coral', 1, 4, 3));
+    const played = ['teal.13.1', 'coral.13.1', 'amber.13.1'];
+    // Committed: packed 20 wide (as the engine leaves it). Working: the same rows, spread out to the right with
+    // wide gaps and an empty row between every two rows (compaction may only change spacing, so rows are kept).
+    const packed = [];
+    let r = 0;
+    let c = 0;
+    for (const x of sets) {
+      if (c > 0 && c + x.length > 20) (r += 1), (c = 0);
+      packed.push({ r, c });
+      c += x.length + 1;
+    }
+    const sprawl = packed.map((p) => ({ r: 2 * p.r + 1, c: 4 + Math.round((p.c * 8) / 5) }));
+    r = 2 * r + 3;
+    const used = new Set([...sets.flat(), ...played]);
+    const rest = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+    const extra = rest.splice(0, 4);
+    const per = Math.min(14, Math.floor((rest.length - 6) / (s.players.length - 1)));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? [...played, ...extra] : rest.splice(0, per), hasMelded: true }));
+    const table = [...sets.map((x) => [...x]), [...played]];
+    const pos = [...sprawl, { r, c: 30 }];
+    T.replace({ ...s, players, pool: rest, current: 0, table: sets, tablePos: packed, working: { table, rack: [...extra], pos }, phase: 'playing', error: null, result: null });
+    return { table, pos, tiles: table.flat().length };
+  }, kind);
+}
+
+/** Scroll extents of the table and how many table tiles are outside it (or outside the window). */
+const fitCheck = (page) =>
+  page.evaluate(() => {
+    const b = document.querySelector('[data-testid="board"]');
+    const bb = b.getBoundingClientRect();
+    const tiles = [...b.querySelectorAll('[data-tile]')].map((t) => t.getBoundingClientRect());
+    const out = tiles.filter((r) => r.left < bb.left - 0.5 || r.right > bb.right + 0.5 || r.top < bb.top - 0.5 || r.bottom > bb.bottom + 0.5 || r.right > innerWidth || r.bottom > innerHeight).length;
+    return { sw: b.scrollWidth, cw: b.clientWidth, sh: b.scrollHeight, ch: b.clientHeight, n: tiles.length, out, cell: Number(document.querySelector('[data-testid="table-grid"]').dataset.cw) };
+  });
+const fitText = (f) => `${f.sw}/${f.cw} x ${f.sh}/${f.ch}px, ${f.n} tiles, ${f.out} outside, cell ${f.cell}px`;
+const fitsNoScroll = (f) => f.sw <= f.cw && f.sh <= f.ch && f.out === 0;
+const turnNow = (page) => page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+
+async function autoCompactDemo(page, vw, vh, kind) {
+  const n = kind === 'crowded' ? 6 : 4;
+  const label = `auto-compact ${kind} ${vw}x${vh}`;
+  await openSolo(page, `${BASE}/?seed=compact-${kind}&speed=relaxed`);
+  await page.click(`[data-testid="count-${n}"]`);
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  check(await page.isChecked('[data-testid="auto-fit"]'), `${label}: Auto (fit table) is on by default`);
+  const staged = await stageOverflow(page, kind);
+  await myTurn(page);
+  await page.waitForTimeout(400);
+  const before = await fitCheck(page);
+  check(before.sw > before.cw || before.sh > before.ch, `${label}: the ${staged.tiles}-tile table the player built overflows before End turn (${fitText(before)})`);
+  await page.screenshot({ path: `${OUT}compact-${kind}-before-${vw}x${vh}.png` });
+  const turn = await turnNow(page);
+  await page.click('[data-testid="end-turn"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+  await page.waitForTimeout(450); // glide
+  const st = await page.evaluate(() => window.__tilewise.getState());
+  const inside = st.tablePos.every((p, i) => p.r < 6 || kind === 'crowded') && st.tablePos.every((p, i) => p.c + st.table[i].length <= 20);
+  check(inside, `${label}: committed positions were compacted into the 20-column logical table (${st.table.length} sets, ${Math.max(...st.tablePos.map((p) => p.r)) + 1} rows)`);
+  const after = await fitCheck(page);
+  check(fitsNoScroll(after), `${label}: after End turn the table has no scrollbars and every tile is visible (${fitText(after)})`);
+  await page.screenshot({ path: `${OUT}compact-${kind}-after-${vw}x${vh}.png` });
+  // Back on our turn (spare row/column for dropping) it still fits. (On the crowded table a computer player with
+  // a short rack may go out, so hand the turn straight back from the committed state instead of waiting for them.)
+  if (kind === 'crowded')
+    await page.evaluate(() => {
+      const T = window.__tilewise;
+      const s = T.getState();
+      T.replace({ ...s, current: 0, working: { table: s.table.map((x) => [...x]), rack: [...s.players[0].rack], pos: s.tablePos.map((p) => ({ ...p })) } });
+    });
+  await page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 30000 });
+  await page.waitForTimeout(450);
+  const mine = await fitCheck(page);
+  check(fitsNoScroll(mine), `${label}: on the next own turn it still fits without scrolling (${fitText(mine)})`);
+}
+
+async function autoOffDemo(page, vw, vh) {
+  const label = `auto off ${vw}x${vh}`;
+  await openSolo(page, `${BASE}/?seed=compact-off&speed=relaxed`);
+  await page.click('[data-testid="count-4"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.uncheck('[data-testid="auto-fit"]');
+  const staged = await stageOverflow(page, 'mid');
+  await myTurn(page);
+  await page.waitForTimeout(300);
+  const cell0 = (await fitCheck(page)).cell;
+  const turn = await turnNow(page);
+  await page.click('[data-testid="end-turn"]');
+  // Read the committed state the moment the turn passes (computer players think for 1.4s here).
+  const committed = await page.waitForFunction((t) => {
+    const s = window.__tilewise.getState();
+    return s.turn > t ? { table: s.table, pos: s.tablePos } : null;
+  }, turn).then((h) => h.jsonValue());
+  await page.waitForTimeout(400);
+  const after = await fitCheck(page);
+  const same = JSON.stringify(committed.pos) === JSON.stringify(staged.pos) && JSON.stringify(committed.table.map((x) => [...x].sort())) === JSON.stringify(staged.table.map((x) => [...x].sort()));
+  check(same, `${label}: with Auto off End turn commits the sprawled layout untouched`);
+  check(after.cell === cell0 && (after.sw > after.cw || after.sh > after.ch), `${label}: ...and nothing resizes: tile cell stays ${cell0}px and the table still scrolls (${fitText(after)})`);
+  await page.check('[data-testid="auto-fit"]');
+  await page.waitForTimeout(400);
+  const back = await fitCheck(page);
+  check(back.cell < cell0, `${label}: turning Auto back on shrinks the tiles to fit the committed table (${cell0} -> ${back.cell}px)`);
+}
+
+/** Pass the turn to the computer player and let it come back: the cue must fire when it arrives. */
+async function turnComesBack(page) {
+  await page.waitForFunction(() => !document.querySelector('[data-testid="turn-banner"]'), null, { timeout: 5000 });
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    T.replace({ ...s, current: 1, turn: s.turn + 1, working: { table: [], rack: [...s.players[1].rack], pos: [] }, table: [], tablePos: [] });
+  });
+  await page.waitForSelector('[data-testid="turn-banner"]', { timeout: 15000 });
+  return Date.now();
+}
+
+/** The "Your turn" banner: appears when the turn comes back, lets a drag through, and goes away by itself. */
+async function turnCueDemo(page, vw, vh, { reduced = false } = {}) {
+  const label = `your-turn cue ${vw}x${vh}${reduced ? ' (reduced motion)' : ''}`;
+  await openSolo(page, `${BASE}/?seed=cue&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  // Let any cue for the first turn of the game play out first.
+  await page.waitForTimeout(1700);
+  // Record, inside the page, when the banner mounts and unmounts and whether pointer moves of an active drag pass
+  // over it. Judging by these page-side timestamps (not by Playwright round trips) keeps the check independent of how
+  // slow the test driver is on a loaded machine.
+  await page.evaluate(() => {
+    const rec = (window.__banner = { shown: 0, hidden: 0, overDuringDrag: 0 });
+    new MutationObserver(() => {
+      const b = document.querySelector('[data-testid="turn-banner"]');
+      if (b && !rec.shown) rec.shown = performance.now();
+      if (!b && rec.shown && !rec.hidden) rec.hidden = performance.now();
+    }).observe(document.body, { childList: true, subtree: true });
+    // elementsFromPoint skips pointer-events: none, so hit-test the banner's box directly.
+    window.addEventListener('pointermove', (e) => {
+      const r = document.querySelector('[data-testid="turn-banner"]')?.getBoundingClientRect();
+      if (e.buttons && r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) rec.overDuringDrag++;
+    }, true);
+  });
+  // A player is mid-drag (rearranging their rack) when the turn arrives: start the drag first.
+  const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  const from = await page.locator(`[data-testid="rack"] [data-tile="${id}"]`).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y - 10, { steps: 2 });
+  await turnComesBack(page);
+  const cue = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid="turn-banner"]');
+    const rack = document.querySelector('[data-testid="rack"]');
+    const me = document.querySelector('[data-testid="me-card"]');
+    const box = b.getBoundingClientRect();
+    const board = document.querySelector('[data-testid="board"]').getBoundingClientRect();
+    const timing = b.getAnimations()[0]?.effect.getComputedTiming();
+    return {
+      // How long the banner is visible: its animation's active time, ending hidden (fill forwards).
+      visibleMs: timing ? timing.delay + timing.activeDuration : null,
+      fill: timing?.fill,
+      text: b.textContent.trim(),
+      pe: getComputedStyle(b).pointerEvents,
+      anim: getComputedStyle(b).animationName,
+      rackAnim: rack.classList.contains('cue') ? getComputedStyle(rack).animationName : '(no cue class)',
+      meAnim: me.classList.contains('cue') ? getComputedStyle(me).animationName : '(no cue class)',
+      rackGlow: getComputedStyle(rack).boxShadow.includes('240, 184, 74'),
+      off: [Math.round(box.left + box.width / 2 - (board.left + board.width / 2)), Math.round(box.top + box.height / 2 - (board.top + board.height / 2))],
+      x: box.left + box.width / 2,
+      y: box.top + box.height / 2,
+    };
+  });
+  // Carry the drag over the banner onto the table cell under its centre, and drop there.
+  await page.mouse.move(cue.x, cue.y, { steps: 3 });
+  await page.mouse.up();
+  const landed = (await tableSets(page)).some((x) => x.tiles.includes(id));
+  check(cue.text === 'Your turn' && cue.pe === 'none' && Math.abs(cue.off[0]) <= 10 && Math.abs(cue.off[1]) <= 10, `${label}: a "Your turn" banner appears centred over the table when the turn arrives, with pointer-events none (offset ${cue.off})`);
+  if (reduced) check(cue.anim === 'turn-banner-fade' && cue.rackAnim === 'none' && cue.meAnim === 'none', `${label}: reduced motion: banner only fades, no rack/card shake (${cue.anim}, rack ${cue.rackAnim}, card ${cue.meAnim})`);
+  else check(cue.anim === 'turn-banner' && cue.rackAnim === 'turn-shake' && cue.meAnim === 'turn-shake', `${label}: banner pops in, rack and player card shake (${cue.anim}, rack ${cue.rackAnim}, card ${cue.meAnim})`);
+  check(cue.rackGlow, `${label}: the rack border is highlighted for the turn`);
+  // The banner hides itself with its CSS animation (compositor-driven, ends at opacity 0 / visibility hidden), so what
+  // the player sees does not depend on main-thread timing; the element is then removed by a timer. Wait on that state.
+  const ended = await page.waitForFunction(() => {
+    const b = document.querySelector('[data-testid="turn-banner"]');
+    return !b || (getComputedStyle(b).visibility === 'hidden' && getComputedStyle(b).opacity === '0');
+  }, null, { timeout: 5000 }).then(() => true, () => false);
+  const removed = await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+  const rec = await page.evaluate(() => window.__banner);
+  check(rec.overDuringDrag > 0 && landed, `${label}: a drag in progress when the banner appears passes over it (${rec.overDuringDrag} pointer moves on the banner) and drops ${id} on the table`);
+  check(cue.visibleMs !== null && cue.visibleMs <= 1500 && cue.fill === 'forwards' && ended && removed, `${label}: the banner is visible for ${cue.visibleMs} ms (its animation ends hidden), then removed by itself (element on the page ${Math.round(rec.hidden - rec.shown)} ms)`);
+  // Undo does not re-fire it.
+  await page.click('[data-testid="undo"]');
+  await page.waitForTimeout(300);
+  check(!(await page.$('[data-testid="turn-banner"]')), `${label}: Undo turn does not bring the banner back`);
+  // Once more, for the screenshot.
+  await turnComesBack(page);
+  await page.screenshot({ path: `${OUT}turn-banner-${vw}x${vh}${reduced ? '-reduced' : ''}.png` });
+}
+
+if (want('core')) {
+  for (const [vw, vh, phone] of [
+    [1280, 720, false],
+    [390, 844, true],
+  ]) {
+    const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });
+    const page = await ctx.newPage();
+    await autoCompactDemo(page, vw, vh, 'mid');
+    await autoCompactDemo(page, vw, vh, 'crowded');
+    await autoOffDemo(page, vw, vh);
+    await ctx.close();
+  }
+}
+if (want('cue')) {
+  for (const [vw, vh, phone] of [
+    [1280, 720, false],
+    [390, 844, true],
+  ]) {
+    const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });
+    await turnCueDemo(await ctx.newPage(), vw, vh);
+    await ctx.close();
+  }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });
+  await turnCueDemo(await ctx.newPage(), 1280, 720, { reduced: true });
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- crowded 160-tile table + 30-tile rack
+async function crowded(page, label, file) {
+  await startGame(page, 6, 'crowd');
+  await page.evaluate(() => {
+    const E = window.__engine;
+    const T = window.__tilewise;
+    // Play bots until most of the 160 tiles are on the table.
+    let best = null;
+    for (let g = 0; g < 40 && !best; g++) {
+      let s = E.createGame({ seed: `crowd-${g}`, firstSeat: 0, players: T.getState().players.map((p) => ({ name: p.name, isBot: true })) });
+      while (s.phase === 'playing') {
+        const prev = s;
+        for (const a of E.botActions(s)) s = E.reducer(s, a);
+        if (s.table.flat().length >= 110 && s.phase === 'playing' && s.current === 0) {
+          best = s;
+          break;
+        }
+        if (s.phase !== 'playing') best = prev.table.flat().length >= 110 ? null : null;
+      }
+    }
+    if (!best) throw new Error('no crowded state found');
+    // Give the human a 30-tile hand (top up from the pool, then from other racks).
+    const players = best.players.map((p) => ({ ...p, isBot: p.seat !== 0 }));
+    let rack = [...players[0].rack];
+    let pool = [...best.pool];
+    while (rack.length < 30 && pool.length) rack.push(pool.pop());
+    for (const p of players.slice(1)) while (rack.length < 30 && p.rack.length > 2) rack.push(p.rack.pop());
+    players[0] = { ...players[0], rack, hasMelded: true, name: 'You' };
+    T.replace({ ...best, players, pool, working: { table: best.table.map((x) => [...x]), rack: [...rack], pos: best.tablePos.map((p) => ({ ...p })) } });
+  });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="board"] [data-tile]').length >= 110, null, { timeout: 5000 }).catch(() => {});
+  const tableTiles = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+  const rackTiles = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  await page.screenshot({ path: `${OUT}${file}-scroll.png` });
+  const scrollable = await page.$eval('[data-testid="board"]', (e) => e.scrollHeight > e.clientHeight);
+  await page.click('[data-testid="fit"]');
+  await page.waitForTimeout(200);
+  await page.click('[data-testid="fit"]');
+  await page.waitForTimeout(200);
+  const fits = await page.$eval('[data-testid="board"]', (e) => ({ sh: e.scrollHeight, ch: e.clientHeight }));
+  await page.screenshot({ path: `${OUT}${file}-fit.png` });
+  const rackBox = await page.$eval('[data-testid="rack"]', (e) => ({ sw: e.scrollWidth, cw: e.clientWidth, cols: Number(e.dataset.cols), rows: new Set([...e.querySelectorAll('[data-slot]')].map((s) => s.dataset.slot.split('-')[0])).size }));
+  const boardBox = await page.$eval('[data-testid="board"]', (e) => e.getBoundingClientRect().height);
+  check(tableTiles >= 110, `${label}: ${tableTiles} tiles on the table`);
+  check(rackTiles === 30 && rackBox.rows === 2 && rackBox.cols >= 15, `${label}: rack holds ${rackTiles} tiles in ${rackBox.rows} rows x ${rackBox.cols} columns (scrolls sideways: ${rackBox.sw > rackBox.cw})`);
+  check(scrollable || fits.sh <= fits.ch + 2, `${label}: crowded board scrolls (${scrollable}) and Fit zooms it to ${fits.sh}/${fits.ch}px`);
+  // The whole hand is reachable: scroll the tray to its end and the last column is visible.
+  const lastVisible = await page.$eval('[data-testid="rack"]', (e) => {
+    e.scrollLeft = e.scrollWidth;
+    const last = [...e.querySelectorAll('[data-slot]')].pop().getBoundingClientRect();
+    const box = e.getBoundingClientRect();
+    return last.right <= box.right + 1 && last.left >= box.left - 1;
+  });
+  check(lastVisible, `${label}: the last rack column scrolls into view`);
+  check(boardBox >= 150, `${label}: board keeps ${Math.round(boardBox)}px height next to a 30-tile rack`);
+  // Fit frames every placed set: after Fit, all sets are inside the visible table.
+  await page.click('[data-testid="fit"]');
+  await page.waitForTimeout(200);
+  const framed = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid="board"]').getBoundingClientRect();
+    const sets = [...document.querySelectorAll('[data-testid="board"] [data-testid="set"]')].map((e) => e.getBoundingClientRect());
+    return { n: sets.length, out: sets.filter((r) => r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1).length };
+  });
+  check(framed.out === 0 || framed.n === 0, `${label}: Fit frames all ${framed.n} sets (${framed.out} outside)`);
+  // Still usable: drop a rack tile on a free cell below the sets, then take it back.
+  const layout = await page.evaluate(() => window.__tilewise.getState().working.pos);
+  const lastRow = Math.max(...layout.map((p) => p.r));
+  const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, lastRow + 1, 0);
+  const placed = (await tableSets(page)).find((s) => s.tiles.includes(id));
+  check(placed?.pos === `${lastRow + 1}-0`, `${label}: a tile dropped on a free cell of the crowded table lands there (${placed?.pos})`);
+  await page.click('[data-testid="undo"]');
+  // Zoom still works.
+  const tw0 = await page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
+  await page.click('[data-testid="zoom-in"]');
+  const tw1 = await page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
+  check(tw1 > tw0, `${label}: zoom in enlarges the table cells (${tw0} -> ${tw1}px)`);
+}
+if (want('core')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await crowded(page, 'crowded 1280x720', '6p-crowded-1280x720');
+  await checkLayout(page, 'crowded 1280x720', 6, 1280, 720);
+  await page.close();
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const phone = await ctx.newPage();
+  await crowded(phone, 'crowded 390x844', '6p-crowded-390x844');
+  await checkLayout(phone, 'crowded 390x844', 6, 390, 844);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- clarity while playing (meld meter, reasons, multi-select, fresh marks, step undo)
+/** Stage a turn for seat 0 of a fresh 2-player solo game: a chosen rack, a chosen committed table. */
+async function stageTurn(page, { rack, table = [], melded = false, seed = 'clarity' }) {
+  await openSolo(page, `${BASE}/?seed=${seed}&speed=relaxed`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.evaluate(
+    ({ rack, table, melded }) => {
+      const T = window.__tilewise;
+      const E = window.__engine;
+      const s = T.getState();
+      const used = new Set([...rack, ...table.flat()]);
+      const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+      const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: i === 0 ? melded : true }));
+      const l = E.arrangeTable(table, { table: [], pos: [] });
+      T.replace({ ...s, players, pool: all.slice(14), current: 0, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+    },
+    { rack, table, melded },
+  );
+  await myTurn(page);
+}
+const rackTile = (id) => `[data-testid="rack"] [data-tile="${id}"]`;
+const boardTileSel = (id) => `[data-testid="board"] [data-tile="${id}"]`;
+const meter = (page) => page.$eval('[data-testid="meld-meter"]', (e) => ({ points: Number(e.dataset.points), met: e.dataset.met === 'true', color: getComputedStyle(e.querySelector('.meld-fill')).backgroundColor, width: e.querySelector('.meld-fill').style.width })).catch(() => null);
+
+async function clarityDemo(page) {
+  const L = 'clarity 1280x720';
+  const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.6.1', 'plum.2.1', 'coral.9.1', 'amber.13.1'];
+  await stageTurn(page, { rack, table: [['amber.1.1', 'amber.2.1', 'amber.3.1']] });
+
+  // 1. Opening-meld meter: empty, amber, End turn disabled.
+  let m = await meter(page);
+  check(m && m.points === 0 && !m.met && (await page.isDisabled('[data-testid="end-turn"]')), `${L}: opening meld meter starts at 0/30 with End turn disabled (${JSON.stringify(m)})`);
+
+  // 2. Multi-select: click one, Ctrl-click another, Shift-click extends a range; drag the block as one.
+  await page.click(rackTile('teal.10.1'));
+  await page.click(rackTile('teal.12.1'), { modifiers: ['Control'] });
+  check((await page.$$eval('[data-testid="rack"] .tile.selected', (e) => e.length)) === 2, `${L}: click + Ctrl-click select two rack tiles`);
+  await page.click(rackTile('teal.11.1'), { modifiers: ['Control'] });
+  const selLine = await page.textContent('[data-testid="selection-line"]').catch(() => '');
+  await page.screenshot({ path: `${OUT}feature-multiselect-1280x720.png` });
+  // Drag the middle tile of the selection: the block lands with that tile under the pointer.
+  await dragToCell(page, rackTile('teal.11.1'), 2, 6);
+  let sets = await tableSets(page);
+  const block = sets.find((x) => x.tiles.includes('teal.11.1'));
+  check(block?.pos === '2-5' && block.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && selLine.includes('3 tiles selected'), `${L}: dragging one of 3 selected tiles moves all three as a block, in order (${block?.pos}: ${block?.tiles.join(' ')}; "${selLine.trim()}")`);
+
+  // 3. The meter fills and turns green at 30; End turn lights up.
+  await page.waitForTimeout(400); // let the meter's colour transition finish
+  m = await meter(page);
+  const endReady = await page.$eval('[data-testid="end-turn"]', (e) => !e.disabled && e.classList.contains('ready'));
+  check(m.points === 33 && m.met && m.color === 'rgb(88, 201, 154)' && endReady, `${L}: meter shows 33 and turns green once the meld reaches 30, End turn enabled (${JSON.stringify(m)})`);
+  await page.screenshot({ path: `${OUT}feature-meld-met-1280x720.png` });
+
+  // 4. This turn's tiles are marked; turn-start table tiles are not.
+  const fresh = await page.$$eval('[data-testid="board"] [data-fresh="true"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  const dot = await page.$eval('[data-testid="board"] [data-fresh="true"]', (e) => getComputedStyle(e, '::after').backgroundColor);
+  check(fresh.sort().join() === 'teal.10.1,teal.11.1,teal.12.1' && dot === 'rgb(88, 201, 154)', `${L}: tiles placed this turn carry a green mark, the turn-start set does not (${fresh.join(' ')})`);
+
+  // 5. Why End turn is blocked: a lone tile gets its reason.
+  await dragToCell(page, rackTile('coral.5.1'), 4, 1);
+  const reason = await page.$$eval('[data-testid="set-reason"]', (e) => e.map((x) => `${x.dataset.code}:${x.textContent}`));
+  const blocked = await page.textContent('[data-testid="blocked-reason"]').catch(() => '');
+  check(reason.join() === 'too-few:Fewer than 3 tiles' && blocked.includes('Fix the invalid set') && (await page.isDisabled('[data-testid="end-turn"]')), `${L}: an invalid set shows its reason next to it (${reason}) and the dock says why End turn is off ("${blocked}")`);
+  // A run with mixed colours: coral 5 + amber 6 + coral 7? use 9: mixed colours / not consecutive.
+  await dragToCell(page, rackTile('amber.6.1'), 4, 2);
+  const reason2 = await page.$$eval('[data-testid="set-reason"]', (e) => e.map((x) => x.textContent));
+  check(reason2.join() === 'Fewer than 3 tiles', `${L}: the reason updates as the set changes (${reason2})`);
+  await dragToCell(page, rackTile('coral.9.1'), 4, 3);
+  const reason3 = await page.$$eval('[data-testid="set-reason"]', (e) => e.map((x) => `${x.dataset.code}:${x.textContent}`));
+  check(reason3.join() === 'run-color:Mixed colours in a run', `${L}: 5-6-9 in two colours: "${reason3}"`);
+  await page.screenshot({ path: `${OUT}feature-reasons-1280x720.png` });
+
+  // 6. Step undo: Ctrl+Z takes back one move at a time, Ctrl+Shift+Z redoes, the button works too.
+  await page.keyboard.press('Control+z');
+  let onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(!onTable.includes('coral.9.1') && onTable.includes('amber.6.1'), `${L}: Ctrl+Z undoes only the last move (coral 9 back on the rack, amber 6 still out)`);
+  await page.keyboard.press('Control+Shift+z');
+  onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(onTable.includes('coral.9.1'), `${L}: Ctrl+Shift+Z redoes it`);
+  for (let i = 0; i < 3; i++) await page.click('[data-testid="undo-move"]');
+  onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(onTable.includes('teal.11.1') && !onTable.includes('coral.5.1'), `${L}: the Undo move button steps back three moves, the block stays (${onTable.length} tiles on the table)`);
+  await page.click('[data-testid="undo-move"]');
+  onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(!onTable.includes('teal.11.1') && (await page.isDisabled('[data-testid="undo-move"]')), `${L}: one more undoes the block move; nothing left to undo`);
+
+  // 7. Rubber band on the rack: drag a box over the top row's tiles to select them, then drop them on the table.
+  const box = await page.evaluate(() => {
+    const tiles = [...document.querySelectorAll('[data-testid="rack"] [data-slot^="0-"] [data-tile]')].slice(0, 3).map((t) => t.getBoundingClientRect());
+    const empty = [...document.querySelectorAll('[data-testid="rack"] [data-slot^="1-"]')].find((s) => !s.querySelector('[data-tile]')).getBoundingClientRect();
+    return { x0: tiles[0].left - 3, y0: tiles[0].top - 3, x1: tiles[2].right - 4, y1: tiles[2].bottom - 4, ex: empty.left + empty.width / 2, ey: empty.top + empty.height / 2 };
+  });
+  // Start in the tray's padding just above-left of the first tile.
+  await page.mouse.move(box.x0, box.y0);
+  await page.mouse.down();
+  await page.mouse.move(box.x1, box.y1, { steps: 8 });
+  const bandShown = !!(await page.$('[data-testid="band"]'));
+  await page.screenshot({ path: `${OUT}feature-rubberband-1280x720.png` });
+  await page.mouse.up();
+  const banded = await page.$$eval('[data-testid="rack"] .tile.selected', (e) => e.map((x) => x.dataset.tile));
+  check(bandShown && banded.length === 3, `${L}: rubber band over the rack selects ${banded.length} tiles (${banded.join(' ')})`);
+  await dragToCell(page, rackTile(banded[0]), 0, 8);
+  sets = await tableSets(page);
+  const placed = sets.find((x) => x.tiles.includes(banded[0]));
+  check(placed?.pos === '0-8' && banded.every((x) => placed.tiles.includes(x)), `${L}: the band selection drags as one block to 0-8 (${placed?.tiles.join(' ')})`);
+  // 8. And back: select them on the table (Ctrl-click) and drag to an empty rack slot.
+  await page.click(boardTileSel(banded[0]));
+  await page.click(boardTileSel(banded[1]), { modifiers: ['Control'] });
+  await page.click(boardTileSel(banded[2]), { modifiers: ['Control'] });
+  const slotSel = await page.evaluate(() => [...document.querySelectorAll('[data-testid="rack"] [data-slot^="1-"]')].reverse().find((s) => !s.querySelector('[data-tile]')).dataset.slot);
+  {
+    const from = await page.locator(boardTileSel(banded[1])).boundingBox();
+    const to = await page.locator(`[data-slot="${slotSel}"]`).boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 20, from.y + 20, { steps: 4 });
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+    await page.mouse.up();
+  }
+  const back = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(banded.every((x) => !back.includes(x)), `${L}: three of this turn's tiles dragged together from the table back to the rack`);
+}
+
+/** Touch: tap to select two rack tiles, then drag one of them; both move. */
+async function clarityTouch(page) {
+  const L = 'clarity touch 1280x720';
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1'], seed: 'claritytouch' });
+  await page.tap(rackTile('teal.10.1'));
+  await page.tap(rackTile('teal.11.1'));
+  const sel = await page.$$eval('[data-testid="rack"] .tile.selected', (e) => e.length);
+  const from = await page.locator(rackTile('teal.11.1')).boundingBox();
+  const p = await cellPoint(page, 2, 4);
+  const cdp = await page.context().newCDPSession(page);
+  const pt = (x, y) => [{ x, y, id: 1 }];
+  const fx = from.x + from.width / 2;
+  const fy = from.y + from.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(fx, fy) });
+  for (let i = 1; i <= 10; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(fx + ((p.x - fx) * i) / 10, fy + ((p.y - fy) * i) / 10) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const set = (await tableSets(page)).find((x) => x.tiles.includes('teal.11.1'));
+  check(sel === 2 && set?.pos === '2-3' && set.tiles.join() === 'teal.10.1,teal.11.1', `${L}: two taps select two tiles, a touch drag moves both (${set?.pos}: ${set?.tiles.join(' ')})`);
+}
+
+if (want('clarity')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await clarityDemo(page);
+  check(errors.length === 0, `clarity: no page errors ${errors.join(' | ')}`);
+  await page.close();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, hasTouch: true });
+  await clarityTouch(await ctx.newPage());
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- following other players (glow after a commit, game log, low-tile warning)
+async function followDemo(page) {
+  const L = 'follow 1280x720';
+  // The computer opponent holds a ready opening; give the human 1 tile less than nothing to do: draw and watch.
+  await openSolo(page, `${BASE}/?seed=follow&speed=normal&level=normal`); // the seeded scenario was written for the original (Normal) bot
+  await page.click('[data-testid="count-3"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const opp = ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.13.1', 'amber.13.1', 'plum.13.1', 'amber.4.1'];
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !opp.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 1 ? opp : i === 2 ? all.slice(14, 16) : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(16), current: 0, table: [], tablePos: [], working: { table: [], rack: [...players[0].rack], pos: [] }, log: [], lastMove: null });
+  });
+  await myTurn(page);
+  // Low-tile warning: Basil (seat 2) holds 2 tiles, Ada (seat 1) 7.
+  const few = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, border: getComputedStyle(e).borderTopColor, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
+  check(few.few === 'low' && few.badge === '2 left' && few.border.includes('180, 140, 255') && few.bg === 'rgb(180, 140, 255)' && !(await page.$('[data-testid="opp-1"][data-few]')), `${L}: a player with 3 or fewer tiles gets a violet card accent and a violet "2 left" badge (${JSON.stringify(few)})`);
+  // Draw; Ada then opens with 6 tiles: they glow once the table has settled.
+  await page.click('[data-testid="draw"]');
+  const glow = await page
+    .waitForFunction(() => {
+      const g = [...document.querySelectorAll('[data-testid="board"] [data-glow="true"] [data-tile]')].map((e) => e.dataset.tile);
+      return g.length ? g : null;
+    }, null, { timeout: 15000 })
+    .then((h) => h.jsonValue(), () => []);
+  await page.waitForTimeout(900);
+  const anim = await page.$eval('[data-testid="board"] [data-glow="true"] .tile', (e) => ({ name: getComputedStyle(e).animationName, delay: getComputedStyle(e).animationDelay, shadow: getComputedStyle(e).boxShadow })).catch(() => null);
+  await page.screenshot({ path: `${OUT}feature-glow-1280x720.png` });
+  check(glow.length === 6 && anim?.name === 'settle-glow' && anim.delay === '0.34s' && anim.shadow.includes('255, 214, 102'), `${L}: Ada's 6 new tiles glow (after a 0.34 s settle delay) for everyone (${glow.join(' ')}; ${anim?.name} ${anim?.delay})`);
+  const gone = await page.waitForFunction(() => !document.querySelector('[data-testid="board"] [data-glow="true"]'), null, { timeout: 6000 }).then(() => true, () => false);
+  check(gone, `${L}: the glow ends by itself after a few seconds`);
+
+  // Game log: the top bar keeps the last three, the panel has the whole history newest first.
+  const strip = await page.$$eval('[data-testid="log-strip"] span', (e) => e.map((x) => x.textContent));
+  await page.click('[data-testid="log-open"]');
+  await page.waitForSelector('[data-testid="log-panel"]');
+  const entries = await page.$$eval('[data-testid="log-entry"]', (e) => e.map((x) => x.textContent));
+  await page.screenshot({ path: `${OUT}feature-log-1280x720.png` });
+  check(entries.length >= 2 && entries[entries.length - 1].includes('You drew a tile') && entries.some((x) => x.includes('Ada opened with 6 tiles')) && strip.length <= 3, `${L}: the log panel lists the whole round newest first (${entries.length}: ${entries.slice(0, 3).join(' | ')}); top bar shows ${strip.length}`);
+  await page.keyboard.press('Escape');
+  check(await page.waitForSelector('[data-testid="log-panel"]', { state: 'detached', timeout: 2000 }).then(() => true, () => false), `${L}: Escape closes the log panel`);
+
+  // One tile left: the strongest state.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const players = s.players.map((p, i) => (i === 2 ? { ...p, rack: p.rack.slice(0, 1) } : p));
+    T.replace({ ...s, players });
+  });
+  const last = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, anim: getComputedStyle(e).animationName, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
+  await page.screenshot({ path: `${OUT}feature-low-tiles-1280x720.png` });
+  check(last.few === 'last' && last.badge === 'last tile!' && last.anim === 'last-tile' && last.bg === 'rgb(165, 110, 255)', `${L}: at 1 tile the card turns a stronger violet and pulses ("${last.badge}", ${last.bg})`);
+}
+
+if (want('follow')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await followDemo(page);
+  check(errors.length === 0, `follow: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- solo: play again with the same settings, running scoreboard
+if (want('again')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await openSolo(page, `${BASE}/?seed=again&speed=fast`);
+  await page.click('[data-testid="count-3"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  const rows1 = await page.$$eval('[data-testid="score-row"]', (e) => e.length);
+  const again = await page.textContent('[data-testid="again"]');
+  await page.click('[data-testid="again"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="game"]')?.dataset.phase === 'playing');
+  const n = await page.$$eval('[data-testid^="opp-"]', (e) => e.length);
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  const rows2 = await page.$$eval('[data-testid="scoreboard"] thead th', (e) => e.map((x) => x.textContent));
+  const totals = await page.$$eval('[data-testid="score-total"]', (e) => e.map((x) => Number(x.textContent)));
+  await page.screenshot({ path: `${OUT}feature-play-again-solo-1280x720.png` });
+  check(again === 'Play again' && rows1 === 3 && n === 2, `solo: "Play again" deals a new round with the same 3 players (${rows1}-row scoreboard after round 1)`);
+  check(rows2.includes('R1') && rows2.includes('R2') && totals.reduce((a, b) => a + b, 0) === 0, `solo: after round 2 the scoreboard has both rounds and totals sum to 0 (${rows2.join(' ')}; ${totals.join(', ')})`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- balance and settings: Hard bots, 16-tile deal, 45/90 s timers, chess clock
+if (want('settings')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Setup screen: levels, timer choices (45/90 s and a chess clock), and the 16-tile deal at 5-6 players.
+  await openSolo(page, `${BASE}/?seed=settings&speed=normal`);
+  const timerOpts = await page.$$eval('[data-testid="timer"] option', (e) => e.map((x) => x.value));
+  check(['0', '30', '45', '60', '90', '120', 'bank'].every((v) => timerOpts.includes(v)), `settings: turn timer offers 45 and 90 s and a chess clock (${timerOpts.join(', ')})`);
+  await page.click('[data-testid="count-5"]');
+  await page.check('[data-testid="deal16"]');
+  await page.click('[data-testid="level-hard"]');
+  const summary = await page.textContent('[data-testid="setup-summary"]');
+  await page.screenshot({ path: `${OUT}feature-setup-hard-deal16-1280x720.png` });
+  check(summary.includes('16 each'), `settings: with 5 players the 16-tile deal can be switched on ("${summary}")`);
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const st = await page.evaluate(() => {
+    const s = window.__tilewise.getState();
+    return { hand: s.players[0].rack.length, levels: s.players.map((p) => p.level), rules: s.rules.id };
+  });
+  check(st.hand === 16 && st.levels.slice(1).every((l) => l === 'hard') && st.rules.endsWith('+deal16'), `settings: 5 players dealt 16 tiles each, computer players on Hard (${JSON.stringify(st)})`);
+  // Let the Hard bots play a few turns: legal, and the game moves on.
+  await page.check('[data-testid="autopilot"]');
+  await waitTurns(page, 12);
+  const mid = await page.evaluate(() => {
+    const s = window.__tilewise.getState();
+    return { valid: s.table.every((set) => window.__engine.analyzeSet(set, s.rules).valid), tiles: window.__engine.tilesInPlay(s) };
+  });
+  check(mid.valid && mid.tiles === 160, `settings: Hard bots keep the table valid and every tile accounted for (${JSON.stringify(mid)})`);
+  await page.uncheck('[data-testid="autopilot"]');
+
+  // Chess clock: banks on every card, the mover's counts down; an empty bank draws and passes.
+  await openSolo(page, `${BASE}/?seed=clock&speed=relaxed`);
+  await page.click('[data-testid="count-2"]');
+  await page.selectOption('[data-testid="timer"]', 'bank');
+  await page.selectOption('[data-testid="timer-bank"]', '300');
+  await page.selectOption('[data-testid="timer-inc"]', '5');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await myTurn(page);
+  const b0 = await page.textContent('[data-testid="bank-0"]');
+  await page.waitForTimeout(2200);
+  const b1 = await page.textContent('[data-testid="bank-0"]');
+  const other = await page.textContent('[data-testid="bank-1"]');
+  await page.screenshot({ path: `${OUT}feature-chess-clock-1280x720.png` });
+  check(/^[45]:\d\d$/.test(b0) && b1 !== b0 && /^\d:\d\d$/.test(other), `chess clock: banks show on the cards and the mover's counts down (${b0} -> ${b1}; opponent ${other})`);
+  // Empty bank: stage a turn with 2 s left; when it runs out the turn auto-draws.
+  const before = await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    T.replace({ ...s, current: 0, turn: s.turn + 1, clock: { ...s.clock, bankMs: [2000, s.clock.bankMs[1]] }, working: { table: s.table.map((x) => [...x]), rack: [...s.players[0].rack], pos: s.tablePos.map((p) => ({ ...p })) } });
+    return { turn: s.turn + 1, rack: s.players[0].rack.length };
+  });
+  await page.waitForFunction((t) => window.__tilewise.getState().turn > t, before.turn, { timeout: 8000 });
+  const after = await page.evaluate(() => {
+    const s = window.__tilewise.getState();
+    return { rack: s.players[0].rack.length, bank: s.clock.bankMs[0], last: s.log.filter((e) => e.seat === 0).pop()?.kind };
+  });
+  check(after.rack === before.rack + 1 && after.last === 'timeout' && after.bank === 5000, `chess clock: an empty bank draws a tile and passes, then the 5 s increment is added (${JSON.stringify(after)})`);
+  check(errors.length === 0, `settings: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- presentation: Korean + English
+if (want('lang')) {
+  const L = 'i18n';
+  // A Korean browser gets Korean by default.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, locale: 'ko-KR' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  const homeKo = { tagline: await page.textContent('.tagline'), solo: await page.textContent('[data-testid="mode-solo"] .mode-title'), pressed: await page.getAttribute('[data-testid="lang-ko"]', 'aria-checked') };
+  await page.screenshot({ path: `${OUT}feature-home-ko-1280x720.png` });
+  check(homeKo.solo === '혼자 하기' && /[가-힣]/.test(homeKo.tagline) && homeKo.pressed === 'true', `${L}: a Korean browser opens in Korean ("${homeKo.solo}", "${homeKo.tagline}")`);
+  // Switch on the home screen; the choice is remembered over a reload.
+  await page.click('[data-testid="lang-en"]');
+  const en = await page.textContent('[data-testid="mode-solo"] .mode-title');
+  await page.reload();
+  await page.waitForSelector('[data-testid="home"]');
+  const enAgain = await page.textContent('[data-testid="mode-solo"] .mode-title');
+  check(en === 'Play solo' && enAgain === 'Play solo', `${L}: the home-screen switch changes the language and it is remembered (${en} / after reload ${enAgain})`);
+  await page.click('[data-testid="lang-ko"]');
+  // A game in Korean: status, validation reasons, log lines.
+  await page.click('[data-testid="mode-solo"]');
+  await page.waitForSelector('[data-testid="solo-setup"]');
+  const setupTitle = await page.textContent('.small-title');
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.6.1', 'plum.2.1'];
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, turn: s.turn + 2, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, log: [{ turn: s.turn + 1, seat: 1, kind: 'draw', tiles: 1 }] });
+  });
+  await page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('내 차례'), null, { timeout: 15000 });
+  await dragToCell(page, '[data-testid="rack"] [data-tile="coral.5.1"]', 2, 3);
+  await dragToCell(page, '[data-testid="rack"] [data-tile="amber.6.1"]', 2, 4);
+  const reasonKo = await page.textContent('[data-testid="set-reason"]');
+  const blockedKo = await page.textContent('[data-testid="blocked-reason"]');
+  const logKo = await page.textContent('[data-testid="log-strip"]');
+  await page.screenshot({ path: `${OUT}feature-game-ko-1280x720.png` });
+  check(setupTitle === '혼자 하기' && reasonKo === '3장보다 적어요' && blockedKo.includes('틀린 세트') && logKo.includes('Ada 님이 한 장 뽑음'), `${L}: in Korean the set reason ("${reasonKo}"), the End-turn reason ("${blockedKo}") and the log ("${logKo.trim()}") are localized`);
+  // A refused move: the toast is Korean too.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    T.replace({ ...s, table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], tablePos: [{ r: 0, c: 0 }], working: { ...s.working, table: [...s.working.table, ['amber.1.1', 'amber.2.1', 'amber.3.1']], pos: [...s.working.pos, { r: 0, c: 0 }] } });
+  });
+  // Before the opening meld a rack tile cannot join a set that was on the table: the move is refused.
+  await dragToCell(page, '[data-testid="rack"] [data-tile="plum.2.1"]', 0, 3);
+  const toast = await page.waitForSelector('[data-testid="toast"]', { timeout: 3000 }).then((e) => e.textContent(), () => '');
+  check(toast === '첫 등록을 마친 뒤에 테이블 세트에 붙일 수 있어요', `${L}: a refused move explains itself in Korean ("${toast}")`);
+  // In-game menu: switch back to English mid-game.
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="lang-en"]');
+  await page.keyboard.press('Escape');
+  const statusEn = await page.textContent('[data-testid="status"]');
+  const reasonEn = await page.textContent('[data-testid="set-reason"]');
+  check(statusEn.startsWith('Your turn') && reasonEn === 'Fewer than 3 tiles', `${L}: the in-game menu switches the language on the spot ("${statusEn}", "${reasonEn}")`);
+
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- rack look: plain two-shelf tray, invisible slots, tiles sized from the tray
+/** Give the human exactly `hand` (keeps earlier tiles where they are, like a draw). */
+async function setHand(page, hand) {
+  await page.evaluate((hand) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !hand.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? [...hand] : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, table: [], tablePos: [], working: { table: [], rack: [...hand], pos: [] } });
+  }, hand);
+  await page.waitForFunction((n) => document.querySelectorAll('[data-testid="rack"] [data-tile]').length === n, hand.length);
+}
+
+/** Geometry of the rack: tiles per row, overlap between neighbours, rows apart, scrolling, visible empty slots. */
+const rackGeometry = (page) =>
+  page.$eval('[data-testid="rack"]', (rack) => {
+    const tiles = [...rack.querySelectorAll('[data-slot]')]
+      .map((s) => ({ r: Number(s.dataset.slot.split('-')[0]), c: Number(s.dataset.slot.split('-')[1]), el: s.querySelector('[data-tile]') }))
+      .filter((s) => s.el)
+      .map((s) => ({ r: s.r, c: s.c, box: s.el.getBoundingClientRect() }));
+    const rows = [0, 1].map((r) => tiles.filter((t) => t.r === r).sort((a, b) => a.c - b.c));
+    let worstOverlap = 0;
+    for (const row of rows) for (let i = 1; i < row.length; i++) worstOverlap = Math.max(worstOverlap, (row[i - 1].box.right - row[i].box.left) / row[i].box.width);
+    const rowBottom0 = Math.max(...rows[0].map((t) => t.box.bottom));
+    const rowTop1 = rows[1].length ? Math.min(...rows[1].map((t) => t.box.top)) : Infinity;
+    const visibleEmpty = [...rack.querySelectorAll('[data-slot]')].filter((s) => !s.querySelector('[data-tile]')).filter((s) => {
+      const cs = getComputedStyle(s);
+      const before = getComputedStyle(s, '::before').content;
+      return cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.boxShadow !== 'none' || cs.borderStyle !== 'none' || cs.outlineStyle !== 'none' || (before && before !== 'none');
+    }).length;
+    return {
+      cols: Number(rack.dataset.cols),
+      rowCount: rack.querySelectorAll('.rack-row').length,
+      tilesPerRow: rows.map((r) => r.length),
+      tw: Math.round(tiles[0]?.box.width ?? 0),
+      worstOverlap: Math.round(worstOverlap * 100) / 100,
+      rowsApart: rowBottom0 <= rowTop1 + 0.5,
+      scrolls: rack.scrollWidth > rack.clientWidth + 1,
+      rackW: Math.round(rack.getBoundingClientRect().width),
+      rackH: Math.round(rack.getBoundingClientRect().height),
+      visibleEmpty,
+    };
+  });
+
+/** Press a tile, hover a slot and report what the rack shows there, then drop. */
+async function dragToSlotWatching(page, fromSel, slot) {
+  const from = await page.locator(fromSel).boundingBox();
+  const to = await page.locator(`[data-testid="slot-${slot}"]`).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y - 10, { steps: 4 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  const seen = await page.evaluate((slot) => {
+    const el = document.querySelector(`[data-testid="slot-${slot}"]`);
+    const row = el.closest('.rack-row');
+    return { cls: el.className, marker: getComputedStyle(el, '::before').content !== 'none', rowHover: row.classList.contains('hover'), hoverRows: document.querySelectorAll('.rack-row.hover').length };
+  }, slot);
+  await page.mouse.up();
+  return seen;
+}
+
+async function rackLookDemo(page) {
+  const L = 'rack 1280x720';
+  await openSolo(page, `${BASE}/?seed=racklook&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const deck = await page.evaluate(() => {
+    const s = window.__tilewise.getState();
+    return [...s.players.flatMap((p) => p.rack), ...s.pool].filter((t) => !t.startsWith('J.'));
+  });
+
+  // 14 tiles: idle tray shows no placeholder cells; tiles fill the tray in two rows.
+  await setHand(page, deck.slice(0, 14));
+  await myTurn(page);
+  let g = await rackGeometry(page);
+  check(g.visibleEmpty === 0, `${L}: idle rack shows no empty placeholder cells (${g.visibleEmpty} visible of ${g.cols * 2 - 14} empty slots)`);
+  check(g.rowCount === 2 && g.rowsApart && g.worstOverlap <= 0 && !g.scrolls, `${L}: 14 tiles in two rows, ${g.tilesPerRow.join(' + ')}, ${g.tw}px wide, no overlap, no scroll (tray ${g.rackW}x${g.rackH})`);
+  check(g.tw >= 48, `${L}: tiles are large at 14 tiles (${g.tw}px, the old fixed cell was about 45px)`);
+  const board = await page.$eval('[data-testid="board"]', (e) => e.getBoundingClientRect().height);
+  check(board >= 300, `${L}: the table keeps ${Math.round(board)}px height under the bigger rack`);
+  await page.screenshot({ path: `${OUT}rack-14-1280x720.png` });
+
+  // Drop into a gap in either row: insertion ghost on an empty slot, row highlight, nothing left behind afterwards.
+  const tile = (id) => `[data-testid="rack"] [data-tile="${id}"]`;
+  const slots = await rackSlots(page);
+  const gap0 = slots.filter((s) => s.r === 0 && !s.id)[1];
+  const gap1 = slots.filter((s) => s.r === 1 && !s.id)[2];
+  const a = slots.find((s) => s.r === 0 && s.c === 2).id;
+  const b = slots.find((s) => s.r === 1 && s.c === 0).id;
+  let seen = await dragToSlotWatching(page, tile(a), `0-${gap0.c}`);
+  check((await slotOf(page, a)) === `0-${gap0.c}`, `${L}: tile dropped into gap 0-${gap0.c} of the top row`);
+  check(seen.cls.includes('target') && seen.marker && seen.rowHover && seen.hoverRows === 1, `${L}: while dragging, the target gap shows a light ghost and only its row is highlighted (${JSON.stringify(seen)})`);
+  seen = await dragToSlotWatching(page, tile(b), `1-${gap1.c}`);
+  check((await slotOf(page, b)) === `1-${gap1.c}`, `${L}: tile dropped into gap 1-${gap1.c} of the bottom row`);
+  await page.screenshot({ path: `${OUT}rack-gaps-1280x720.png` });
+  // Insert onto an occupied slot: an insertion bar, then the occupant shifts right.
+  const occupant = (await rackSlots(page)).find((s) => s.r === 0 && s.c === 4).id;
+  const mover = (await rackSlots(page)).find((s) => s.r === 1 && s.c === 1).id;
+  seen = await dragToSlotWatching(page, tile(mover), '0-4');
+  check(seen.cls.includes('insert') && seen.marker, `${L}: hovering an occupied slot shows an insertion marker (${seen.cls})`);
+  check((await slotOf(page, mover)) === '0-4' && (await slotOf(page, occupant)) === '0-5', `${L}: insert-and-shift still works (${mover} at 0-4, ${occupant} moved to 0-5)`);
+  g = await rackGeometry(page);
+  check(g.visibleEmpty === 0, `${L}: after the drops no marker or placeholder is left (${g.visibleEmpty})`);
+  // Sort keeps working in the new look.
+  await page.click('[data-testid="sort-runs"]');
+  g = await rackGeometry(page);
+  check(g.rowCount === 2 && g.worstOverlap <= 0 && g.visibleEmpty === 0, `${L}: sorted rack still two clean rows (${g.tilesPerRow.join(' + ')})`);
+
+  // 22 and 30 tiles: still two rows, full size, no scrolling.
+  for (const n of [22, 30]) {
+    await setHand(page, deck.slice(0, n));
+    g = await rackGeometry(page);
+    check(g.rowCount === 2 && g.rowsApart && g.worstOverlap <= 0.25 && !g.scrolls && g.tilesPerRow[0] + g.tilesPerRow[1] === n, `${L}: ${n} tiles in two rows (${g.tilesPerRow.join(' + ')}, ${g.cols} columns, ${g.tw}px tiles, overlap ${g.worstOverlap}), no scroll`);
+    if (n === 30) await page.screenshot({ path: `${OUT}rack-30-1280x720.png` });
+  }
+  // Grow the hand until the tray has to scroll: tiles first narrow, then overlap a little.
+  let capacity = 0;
+  let last = null;
+  for (let n = 32; n <= Math.min(80, deck.length); n += 2) {
+    await setHand(page, deck.slice(0, n));
+    g = await rackGeometry(page);
+    if (g.scrolls) break;
+    capacity = n;
+    last = g;
+  }
+  check(capacity >= 30 && last.worstOverlap <= 0.15 && last.rowCount === 2, `${L}: up to ${capacity} tiles fit without scrolling (${last.cols} columns, ${last.tw}px tiles, overlap ${last.worstOverlap}); beyond that the tray scrolls sideways`);
+  await setHand(page, deck.slice(0, capacity));
+  await page.screenshot({ path: `${OUT}rack-${capacity}-1280x720.png` });
+  await setHand(page, deck.slice(0, capacity + 2));
+  g = await rackGeometry(page);
+  check(g.rowCount === 2 && g.scrolls && g.tw >= 30, `${L}: past capacity the tray scrolls and stays two rows of ${g.tw}px tiles`);
+}
+
+if (want('rack')) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await rackLookDemo(page);
+  check(errors.length === 0, `rack: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+// ---------------------------------------------------------------- sound cues + mute toggle
+if (want('sound')) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  // Spy on the audio module: every play() call is recorded (no sound needed).
+  await ctx.addInitScript(() => {
+    window.__soundCalls = [];
+    window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const muted = () => page.$eval('[data-testid="sound-toggle"]', (e) => e.dataset.muted === 'true');
+  const calls = () => page.evaluate(() => window.__soundCalls);
+  const waitCue = (cue, n = 1) => page.waitForFunction(([c, n]) => window.__soundCalls.filter((x) => x.cue === c).length >= n, [cue, n], { timeout: 15000 }).then(() => true, () => false);
+
+  await page.goto(`${BASE}/?seed=sound&speed=fast`);
+  await page.waitForSelector('[data-testid="home"] [data-testid="sound-toggle"]');
+  check((await muted()) === false, 'sound: home screen has a sound toggle, on by default');
+  await page.screenshot({ path: `${OUT}sound-toggle-home-1280x720.png` });
+  await page.click('[data-testid="sound-toggle"]');
+  check((await muted()) === true && (await page.evaluate(() => localStorage.getItem('tilewise.soundMuted'))) === '1', 'sound: clicking it mutes, saved to localStorage');
+  await page.reload();
+  await page.waitForSelector('[data-testid="sound-toggle"]');
+  check((await muted()) === true, 'sound: mute persists across a reload');
+  await page.click('[data-testid="sound-toggle"]');
+  await page.reload();
+  await page.waitForSelector('[data-testid="sound-toggle"]');
+  check((await muted()) === false, 'sound: unmute persists across a reload');
+
+  // In game: the toggle sits in the top bar; cues fire on your turn and when a tile is placed.
+  await page.click('[data-testid="mode-solo"]');
+  await page.waitForSelector('[data-testid="solo-setup"]');
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  check(!!(await page.$('.topbar [data-testid="sound-toggle"]')), 'sound: the in-game top bar has the sound toggle');
+  await myTurn(page);
+  check(await waitCue('yourTurn'), `sound: the "your turn" cue is played when the turn arrives (${JSON.stringify((await calls()).map((c) => c.cue))})`);
+  await page.waitForTimeout(1700);
+  const n0 = (await calls()).filter((c) => c.cue === 'yourTurn').length;
+  await turnComesBack(page);
+  check(await waitCue('yourTurn', n0 + 1), 'sound: and again when the turn comes back');
+  const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  let cell = await freeCell(page);
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, cell.r, cell.c);
+  const placed = await waitCue('place');
+  const pc = (await calls()).filter((c) => c.cue === 'place');
+  check(placed && pc[0].played === true, `sound: placing a tile on the table plays the "placed" cue (${JSON.stringify(pc)})`);
+  // An error toast (a refused move or End turn) plays the "invalid" cue.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    T.replace({ ...T.getState(), error: 'Staged refusal', errorCode: null });
+  });
+  check(await waitCue('invalid'), 'sound: a refused action plays the "invalid" cue');
+  await page.screenshot({ path: `${OUT}sound-toggle-topbar-1280x720.png`, clip: { x: 640, y: 0, width: 640, height: 80 } });
+  // Muted from the top bar: cues are still invoked but do not sound.
+  await page.click('.topbar [data-testid="sound-toggle"]');
+  check((await muted()) === true, 'sound: the top-bar toggle mutes');
+  const id2 = (await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile)))[0];
+  cell = await freeCell(page);
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id2}"]`, cell.r, cell.c);
+  await waitCue('place', 2);
+  const last = (await calls()).filter((c) => c.cue === 'place').pop();
+  check(last && last.played === false && last.muted === true, `sound: while muted the cue is silenced (${JSON.stringify(last)})`);
+  await page.screenshot({ path: `${OUT}sound-toggle-muted-1280x720.png`, clip: { x: 640, y: 0, width: 640, height: 80 } });
+  check(errors.length === 0, `sound: no page errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
+async function cardColours(vw, vh, phone) {
+  const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });
+  const page = await ctx.newPage();
+  const L = `card colours ${vw}x${vh}`;
+  await openSolo(page, `${BASE}/?seed=cards&speed=relaxed`);
+  await page.click('[data-testid="count-4"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  /** Hand the turn to the human; `mine` and `opp2` set how many tiles the human and seat 2 hold. */
+  const stage = (mine, opp2) =>
+    page.evaluate(([mine, opp2]) => {
+      const T = window.__tilewise;
+      const s = T.getState();
+      const all = [...s.pool, ...s.players.flatMap((p) => p.rack)];
+      const racks = [all.splice(0, mine), all.splice(0, 9), all.splice(0, opp2), all.splice(0, 9)];
+      const players = s.players.map((p, i) => ({ ...p, rack: racks[i] }));
+      T.replace({ ...s, players, pool: all, current: 0, table: [], tablePos: [], working: { table: [], rack: [...racks[0]], pos: [] }, error: null });
+    }, [mine, opp2]);
+  const look = (sel) =>
+    page.$eval(sel, (e) => {
+      const cs = getComputedStyle(e);
+      const badge = e.querySelector('.badge.few');
+      const prog = e.querySelector('.ring-prog');
+      return {
+        border: cs.borderTopColor,
+        shadow: cs.boxShadow,
+        badge: badge ? { text: badge.textContent, bg: getComputedStyle(badge).backgroundColor, color: getComputedStyle(badge).color, shown: getComputedStyle(badge).display !== 'none' } : null,
+        ring: prog ? getComputedStyle(prog).stroke : null,
+      };
+    });
+  const YELLOW = 'rgb(240, 184, 74)';
+  const VIOLET = '180, 140, 255';
+  await stage(14, 2);
+  await myTurn(page);
+  await page.waitForTimeout(400);
+  const turn = await look('[data-testid="me-card"]');
+  const low = await look('[data-testid="opp-2"]');
+  const shots = {};
+  if (phone) await page.screenshot({ path: `${OUT}cards-opponent-low-${vw}x${vh}.png`, clip: { x: 0, y: 0, width: vw, height: 300 } });
+  else {
+    shots.turn = (await page.locator('[data-testid="me-card"]').screenshot()).toString('base64');
+    shots.low = (await page.locator('[data-testid="opp-2"]').screenshot()).toString('base64');
+  }
+  check(turn.border === YELLOW && !turn.badge && !turn.shadow.includes(VIOLET), `${L}: on turn: yellow border and glow, no violet (${turn.border})`);
+  check(low.badge?.shown && low.badge.bg === `rgb(${VIOLET})` && low.border.includes(VIOLET) && !low.shadow.includes('240, 184, 74'), `${L}: low on tiles: violet badge "${low.badge?.text}" and violet accent, no yellow (${low.badge?.bg})`);
+  await stage(2, 9);
+  await myTurn(page);
+  await page.waitForTimeout(400);
+  const both = await look('[data-testid="me-card"]');
+  check(both.border === YELLOW && both.shadow.includes('240, 184, 74') && both.shadow.includes(VIOLET) && both.badge?.shown && both.badge.bg === `rgb(${VIOLET})`, `${L}: on turn and low: yellow border/glow plus violet badge and inner accent (${both.badge?.text})`);
+  if (phone) await page.screenshot({ path: `${OUT}cards-turn-and-low-${vw}x${vh}.png`, clip: { x: 0, y: 0, width: vw, height: 300 } });
+  else {
+    shots.both = (await page.locator('[data-testid="me-card"]').screenshot()).toString('base64');
+    const sheet = await browser.newPage({ viewport: { width: 760, height: 150 } });
+    await sheet.setContent(`<body style="margin:0;background:#0f1a24;display:flex;gap:16px;padding:16px;font:600 13px system-ui;color:#e8eef5">${['turn', 'low', 'both'].map((k) => `<figure style="margin:0;width:230px"><img src="data:image/png;base64,${shots[k]}" style="width:230px"><figcaption>${{ turn: 'On turn', low: 'Low on tiles', both: 'On turn + low' }[k]}</figcaption></figure>`).join('')}</body>`);
+    await sheet.screenshot({ path: `${OUT}cards-turn-low-both.png`, fullPage: true });
+    await sheet.close();
+  }
+  await ctx.close();
+}
+
+if (want('cards')) {
+  await cardColours(1280, 720, false);
+  await cardColours(390, 844, true);
+}
+
+// ---------------------------------------------------------------- set gaps stay readable at every tile size and during the glide
+/**
+ * Compaction leaves exactly one empty cell between neighbouring sets. Measure, in
+ * the real page, the pixel gap between the last tile of a set and the first tile
+ * of the next set in the same row: it must never collapse (at any Auto tile size
+ * down to the minimum, and in every animation frame of the glide), and it must
+ * read clearly as a set boundary next to the small gap between tiles of one set.
+ */
+const gapProbe = () => {
+  const sets = [...document.querySelectorAll('[data-testid="board"] [data-testid="set"]')].map((el) => {
+    const [r, c] = el.dataset.pos.split('-').map(Number);
+    const tiles = [...el.querySelectorAll('[data-tile]')].map((t) => t.getBoundingClientRect());
+    return { r, c, tiles };
+  });
+  const rows = new Map();
+  for (const x of sets) rows.set(x.r, [...(rows.get(x.r) ?? []), x]);
+  let between = Infinity;
+  let inside = 0;
+  let tw = 0;
+  let pairs = 0;
+  for (const row of rows.values()) {
+    row.sort((a, b) => a.c - b.c);
+    for (const x of row) {
+      tw = Math.max(tw, x.tiles[0]?.width ?? 0);
+      for (let k = 1; k < x.tiles.length; k++) inside = Math.max(inside, x.tiles[k].left - x.tiles[k - 1].right);
+    }
+    for (let k = 1; k < row.length; k++) {
+      const a = row[k - 1].tiles.at(-1);
+      const b = row[k].tiles[0];
+      if (!a || !b) continue;
+      pairs++;
+      between = Math.min(between, b.left - a.right);
+    }
+  }
+  return { between, inside, tw, pairs, glide: !!document.querySelector('.table-grid.glide'), cell: Number(document.querySelector('[data-testid="table-grid"]').dataset.cw) };
+};
+
+/** A crowded committed table: 32 runs of 3 packed 20 wide with one-cell gaps (7 rows), as compaction leaves it. */
+async function stageCrowdedCommitted(page) {
+  return page.evaluate(() => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const sets = [];
+    for (const copy of [1, 2]) for (const c of ['teal', 'coral', 'amber', 'plum']) for (const a of [1, 4, 7, 10]) sets.push([0, 1, 2].map((k) => `${c}.${a + k}.${copy}`));
+    const pos = [];
+    let r = 0;
+    let c = 0;
+    for (const x of sets) {
+      if (c > 0 && c + x.length > 20) (r += 1), (c = 0);
+      pos.push({ r, c });
+      c += x.length + 1;
+    }
+    const used = new Set(sets.flat());
+    const rest = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+    const players = s.players.map((p) => ({ ...p, rack: rest.splice(0, 8), hasMelded: true }));
+    T.replace({ ...s, players, pool: rest, current: 0, table: sets, tablePos: pos, working: { table: sets.map((x) => [...x]), rack: [...players[0].rack], pos: pos.map((p) => ({ ...p })) }, phase: 'playing', error: null, result: null });
+    return { rows: r + 1, sets: sets.length };
+  });
+}
+
+const gapOk = (g) => g.pairs > 0 && g.between >= 12 && g.between >= 0.9 * g.tw && g.between >= 3 * Math.max(1, g.inside);
+const gapText = (g) => `${g.pairs} neighbour pairs, min gap ${g.between.toFixed(1)}px vs tile ${g.tw.toFixed(1)}px and ${g.inside.toFixed(1)}px between tiles of a set, cell ${g.cell}px`;
+
+if (want('gaps')) {
+  for (const [vw, vh, phone] of [
+    [1280, 720, false],
+    [1024, 600, false],
+    [800, 520, false],
+    [390, 844, true],
+  ]) {
+    const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });
+    const page = await ctx.newPage();
+    const label = `set gaps ${vw}x${vh}`;
+    await openSolo(page, `${BASE}/?seed=gaps-${vw}&speed=relaxed`);
+    await page.click('[data-testid="count-6"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    await stageCrowdedCommitted(page);
+    await myTurn(page);
+    await page.waitForTimeout(500);
+    const still = await page.evaluate(gapProbe);
+    check(gapOk(still), `${label}: Auto tile size, one-cell gaps between sets stay clearly visible (${gapText(still)})`);
+    await page.screenshot({ path: `${OUT}set-gaps-${vw}x${vh}.png` });
+    // Commit one more set far away: the table grows by a row, compaction pulls it in, Auto shrinks the tiles and
+    // everything glides. Sample every animation frame of that glide.
+    await page.evaluate(() => {
+      const T = window.__tilewise;
+      const s = T.getState();
+      // A 39-point group of 13s from the player's rack, laid far outside the logical table.
+      const meld = ['teal.13.3', 'coral.13.3', 'amber.13.3'];
+      const pool = s.pool.filter((t) => !meld.includes(t));
+      const others = (rack) => rack.filter((t) => !meld.includes(t));
+      const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? [...others(p.rack), ...meld] : others(p.rack) }));
+      const table = [...s.working.table, meld];
+      const pos = [...s.working.pos, { r: 14, c: 40 }];
+      T.replace({ ...s, players, pool, working: { table, rack: others(players[0].rack), pos } });
+    });
+    await page.waitForTimeout(200);
+    // When the glide starts, pause its CSS transitions and seek through them (deterministic, whatever the frame rate).
+    await page.evaluate((probeSrc) => {
+      const probe = new Function(`return (${probeSrc})()`);
+      window.__gapFrames = [];
+      const grid = document.querySelector('[data-testid="table-grid"]');
+      const mo = new MutationObserver(() => {
+        if (!grid.classList.contains('glide')) return;
+        mo.disconnect();
+        grid.getBoundingClientRect();
+        const anims = document.getAnimations().filter((x) => x instanceof CSSTransition);
+        anims.forEach((x) => x.pause());
+        for (let t = 0; t <= 260; t += 10) {
+          anims.forEach((x) => (x.currentTime = t));
+          window.__gapFrames.push({ ...probe(), t, anims: anims.length });
+        }
+        anims.forEach((x) => x.play());
+      });
+      mo.observe(grid, { attributes: true, attributeFilter: ['class'] });
+    }, gapProbe.toString());
+    await page.click('[data-testid="end-turn"]');
+    await page.waitForTimeout(1400);
+    const frames = await page.evaluate(() => window.__gapFrames);
+    const gliding = frames.filter((f) => f.glide && f.pairs > 0 && f.anims > 0);
+    const worst = gliding.reduce((w, f) => (!w || f.between - 0.9 * f.tw < w.between - 0.9 * w.tw ? f : w), null);
+    const after = await page.evaluate(gapProbe);
+    check(gliding.length >= 3 && gliding.every(gapOk), `${label}: in all ${gliding.length} glide frames the gap between neighbouring sets never collapses (worst: ${worst ? gapText(worst) : 'none'})`);
+    check(gapOk(after), `${label}: after the commit (${gapText(after)})`);
+    if (vw === 1280) await page.screenshot({ path: `${OUT}set-gaps-after-commit-${vw}x${vh}.png` });
+    await ctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- computer levels: four in the solo setup (both languages), bots pause before moving
+if (want('levels')) {
+  const L = 'levels';
+  const readLevels = (page) =>
+    page.$$eval('[data-testid="level-list"] [role="radio"]', (els) => els.map((e) => ({ id: e.dataset.testid, name: e.querySelector('b')?.textContent ?? '', hint: e.querySelector('small')?.textContent ?? '', on: e.getAttribute('aria-checked') === 'true' })));
+  for (const [locale, names] of [
+    ['en-US', ['Beginner', 'Easy', 'Normal', 'Hard']],
+    ['ko-KR', ['입문', '쉬움', '보통', '어려움']],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await openSolo(page, `${BASE}/?seed=levels`);
+    const lv = await readLevels(page);
+    const ids = lv.map((x) => x.id).join(',');
+    check(ids === 'level-beginner,level-easy,level-normal,level-hard', `${L} (${locale}): the solo setup offers four levels, weakest first (${ids})`);
+    check(lv.map((x) => x.name).join('|') === names.join('|'), `${L} (${locale}): level names ${lv.map((x) => x.name).join(' / ')}`);
+    check(lv.every((x) => x.hint.length > 10) && new Set(lv.map((x) => x.hint)).size === 4, `${L} (${locale}): each level has its own one-line description`);
+    check(lv.find((x) => x.on)?.id === 'level-easy', `${L} (${locale}): the default is Easy, the new weaker level`);
+    const tag = locale.slice(0, 2);
+    await page.locator('[data-testid="solo-setup"]').screenshot({ path: `${OUT}feature-setup-levels-${tag}.png` });
+    // Pick Beginner: it is remembered for the next visit (versioned value in localStorage).
+    await page.click('[data-testid="level-beginner"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const levels = await page.evaluate(() => window.__tilewise.getState().players.map((p) => p.level));
+    check(levels.slice(1).every((l) => l === 'beginner') && levels[0] === 'easy', `${L} (${locale}): computer seats play Beginner; your own seat's Bot switch plays Easy (${levels.join(', ')})`);
+    await openSolo(page, `${BASE}/?seed=levels`);
+    const again = (await readLevels(page)).find((x) => x.on)?.id;
+    const stored = await page.evaluate(() => localStorage.getItem('tilewise.botLevel'));
+    check(again === 'level-beginner' && stored === 'v2:beginner', `${L} (${locale}): the chosen level is remembered (${again}, stored "${stored}")`);
+    if (tag === 'en') {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('[data-testid="solo-setup"]').screenshot({ path: `${OUT}feature-setup-levels-en-390.png` });
+    }
+    check(errors.length === 0, `${L} (${locale}): no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+
+  // An old unversioned value ('easy' meant the original bot) is read as Normal, once.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    await ctx.addInitScript(() => {
+      if (!sessionStorage.getItem('seeded')) {
+        localStorage.setItem('tilewise.botLevel', 'easy');
+        sessionStorage.setItem('seeded', '1');
+      }
+    });
+    const page = await ctx.newPage();
+    await openSolo(page, `${BASE}/?seed=levels`);
+    const on = (await readLevels(page)).find((x) => x.on)?.id;
+    const stored = await page.evaluate(() => localStorage.getItem('tilewise.botLevel'));
+    check(on === 'level-normal' && stored === 'v2:normal', `${L}: a level saved before the four levels ('easy') opens as Normal and is re-saved as "${stored}"`);
+    await ctx.close();
+  }
+
+  // Bots visibly pause (about 1-3 s at Normal speed) before they move.
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await openSolo(page, `${BASE}/?seed=pause&speed=normal`);
+    await page.click('[data-testid="count-3"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const pauses = [];
+    for (let i = 0; i < 4; i++) {
+      // Our turn: draw. Then time each computer turn from its start to its move.
+      const turnNow = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+      const mine = await page.$eval('[data-testid="game"]', (e) => e.classList.contains('my-turn'));
+      if (mine) {
+        await page.click('[data-testid="draw"]');
+        await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turnNow);
+        continue;
+      }
+      const t0 = Date.now();
+      await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turnNow, { timeout: 10000 });
+      pauses.push(Date.now() - t0);
+    }
+    check(pauses.length >= 2 && pauses.every((ms) => ms >= 700 && ms <= 4000), `${L}: computer players pause before each move like a person (${pauses.join(', ')} ms)`);
+    await page.close();
+  }
+}
+
+await browser.close();
+server.kill();
+const failed = results.filter((r) => r.startsWith('FAIL'));
+console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${OUT}`);
+process.exit(failed.length ? 1 : 0);

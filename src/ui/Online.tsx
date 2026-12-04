@@ -1,0 +1,614 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type Action, type BotLevel, type TileId, type UndoHistory, type Working, BOT_LEVELS, DEFAULT_BOT_LEVEL, STANDARD_RULES, SUBSTITUTE_LEVEL, checkTurn, handSizeFor, placeWorking, planTurn, reducer, thinkTimeMs, tileSetSize, tileSetSpec } from '../engine/index.ts';
+import { LEVEL_HINT_KEY, LEVEL_KEY, TimerFields, rulesFor } from './Setup.tsx';
+import { type ClientMsg, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
+import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.ts';
+import { Board, type UiError, engineErrorKey } from './Board.tsx';
+import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
+import { ReactionPicker, reactionLabel } from './Menu.tsx';
+import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
+import { Results } from './Results.tsx';
+
+export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string };
+
+/** A server error in the viewer's language (its code), falling back to the server's English text. */
+export function serverErrorText(msg: { message: string; code?: string; params?: Record<string, string | number> }): string {
+  const key = msg.code === 'illegal' && msg.params?.code ? null : `err.${msg.code}`;
+  if (msg.code === 'illegal' && typeof msg.params?.code === 'string') {
+    const k = engineErrorKey(msg.params.code);
+    if (k && hasKey(k)) return tr(k as MessageKey, msg.params);
+  }
+  return key && hasKey(key) ? tr(key as MessageKey, msg.params) : msg.message;
+}
+
+/* ================================================================== connection */
+
+interface Connection {
+  room: RoomView | null;
+  /** When `room` arrived (for turn clocks). */
+  receivedAt: number;
+  live: Extract<ServerMsg, { t: 'live' }> | null;
+  /** The latest reaction received. */
+  reaction: Extract<ServerMsg, { t: 'react' }> | null;
+  status: 'connecting' | 'open' | 'lost';
+  fatal: string | null;
+  error: { message: string; at: number } | null;
+  send: (msg: ClientMsg) => void;
+  stop: () => void;
+}
+
+function useRoomConnection(intent: OnlineIntent): Connection {
+  const [room, setRoom] = useState<{ room: RoomView; at: number } | null>(null);
+  const [live, setLive] = useState<Connection['live']>(null);
+  const [reaction, setReaction] = useState<Connection['reaction']>(null);
+  const [status, setStatus] = useState<Connection['status']>('connecting');
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [error, setError] = useState<Connection['error']>(null);
+  const ws = useRef<WebSocket | null>(null);
+  const code = useRef<string | null>(intent.kind === 'join' ? intent.code.toUpperCase() : null);
+  const stopped = useRef(false);
+  const joinedOnce = useRef(false);
+
+  useEffect(() => {
+    stopped.current = false;
+    let retry = 0;
+    let timer = 0;
+    const connect = () => {
+      const sock = new WebSocket(socketUrl());
+      ws.current = sock;
+      setStatus('connecting');
+      sock.onopen = () => {
+        retry = 0;
+        setStatus('open');
+        // A PIN (rejoining from another device) is only needed until this browser holds the seat token.
+        const token = code.current ? seatToken.load(code.current) : null;
+        const pin = !token && intent.kind === 'join' ? intent.pin : undefined;
+        if (code.current) sock.send(JSON.stringify({ t: 'join', room: code.current, name: intent.name, token: token ?? undefined, pin }));
+        else sock.send(JSON.stringify({ t: 'create', name: intent.name }));
+      };
+      sock.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.t === 'joined') {
+          joinedOnce.current = true;
+          code.current = msg.room;
+          seatToken.save(msg.room, msg.token);
+          const url = `/?room=${msg.room}`;
+          if (location.pathname + location.search !== url) history.replaceState(null, '', url);
+        } else if (msg.t === 'room') {
+          setRoom({ room: msg.room, at: Date.now() });
+        } else if (msg.t === 'live') {
+          setLive(msg);
+        } else if (msg.t === 'react') {
+          setReaction(msg);
+        } else if (msg.t === 'error') {
+          // Errors that mean "you have no seat here" end the session; the rest are toasts.
+          const beforeJoin = !joinedOnce.current && (msg.code === 'started' || msg.code === 'pin' || msg.code === 'rate-pin' || msg.code === 'rate-create');
+          const seatless = msg.code === 'no-room' || msg.code === 'replaced' || msg.code === 'removed' || msg.code === 'full' || beforeJoin;
+          if (seatless) {
+            if (code.current && msg.code === 'no-room') seatToken.clear(code.current);
+            stopped.current = true;
+            setFatal(serverErrorText(msg));
+            sock.close();
+          } else setError({ message: serverErrorText(msg), at: Date.now() });
+        }
+      };
+      sock.onclose = () => {
+        if (ws.current !== sock || stopped.current) return;
+        setStatus('lost');
+        retry += 1;
+        timer = window.setTimeout(connect, Math.min(8000, 500 * 2 ** Math.min(retry, 4)));
+      };
+    };
+    connect();
+    return () => {
+      stopped.current = true;
+      window.clearTimeout(timer);
+      ws.current?.close();
+    };
+    // The intent is fixed for the lifetime of this component.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const send = useCallback((msg: ClientMsg) => {
+    if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(msg));
+  }, []);
+  const stop = useCallback(() => {
+    stopped.current = true;
+    ws.current?.close();
+  }, []);
+
+  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, status, fatal, error, send, stop };
+}
+
+/* ================================================================== shell */
+
+export function Online({ intent, onExit }: { intent: OnlineIntent; onExit: () => void }) {
+  const { t } = useI18n();
+  const c = useRoomConnection(intent);
+  const leave = () => {
+    if (c.room) {
+      c.send({ t: 'leave' });
+      // Leaving the lobby frees the seat; mid-game the seat stays and this link still rejoins it.
+      if (c.room.phase === 'lobby') seatToken.clear(c.room.code);
+    }
+    c.stop();
+    history.replaceState(null, '', '/');
+    onExit();
+  };
+
+  if (c.fatal) {
+    return (
+      <main className="setup">
+        <div className="setup-card">
+          <h1 className="small-title">{t('online.cantJoin')}</h1>
+          <p className="notice" data-testid="fatal">
+            {c.fatal}
+          </p>
+          <button className="primary big" onClick={leave}>
+            {t('results.home')}
+          </button>
+        </div>
+      </main>
+    );
+  }
+  const banner = c.status !== 'open' && c.room && (
+    <div className="net-banner" role="status" data-testid="net-banner">
+      {t('online.lost')}
+    </div>
+  );
+  if (!c.room) {
+    return (
+      <main className="setup">
+        <div className="setup-card">
+          <p className="notice">{c.status === 'lost' ? t('online.cannotReach') : t('online.connecting')}</p>
+          <button className="ghost-btn" onClick={leave}>
+            {t('online.cancel')}
+          </button>
+        </div>
+      </main>
+    );
+  }
+  if (c.room.phase === 'lobby' || !c.room.game) {
+    return (
+      <>
+        {banner}
+        <Lobby room={c.room} send={c.send} onLeave={leave} error={c.error} />
+      </>
+    );
+  }
+  return (
+    <>
+      {banner}
+      <OnlineTable key={c.room.code} conn={c} room={c.room} onLeave={leave} />
+    </>
+  );
+}
+
+/* ================================================================== lobby */
+
+function copyText(text: string, input?: HTMLInputElement | null) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(() => true, () => false);
+  // Plain-http LAN pages are not a secure context, so fall back to selecting the field.
+  if (input) {
+    input.select();
+    try {
+      return Promise.resolve(document.execCommand('copy'));
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+  return Promise.resolve(false);
+}
+
+function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: ClientMsg) => void; onLeave: () => void; error: Connection['error'] }) {
+  const { t } = useI18n();
+  const rules = STANDARD_RULES;
+  const isHost = room.hostSeat === room.you;
+  const link = roomLink(room.code);
+  const linkRef = useRef<HTMLInputElement>(null);
+  const [copied, setCopied] = useState(false);
+  // Opened as localhost: that link is useless to friends, so also offer the LAN address the server found.
+  const [lanLink, setLanLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
+    fetch('/info')
+      .then((r) => r.json())
+      .then((info: { lan?: string[] }) => info.lan?.[0] && setLanLink(`${info.lan[0]}/?room=${room.code}`))
+      .catch(() => {});
+  }, [room.code]);
+  const humans = room.seats.filter((s) => s.kind === 'human').length;
+  const n = room.startingPlayers;
+  const dealRules = rulesFor(room.config);
+  const spec = tileSetSpec(dealRules, Math.max(2, n));
+  const host = room.seats[room.hostSeat];
+  const counts = Array.from({ length: rules.maxPlayers - rules.minPlayers + 1 }, (_, i) => rules.minPlayers + i);
+
+  return (
+    <main className="setup">
+      <div className="setup-card lobby" data-testid="lobby">
+        <header className="lobby-head">
+          <span className="eyebrow">{t('lobby.room')}</span>
+          <h1 className="room-code" data-testid="room-code-display">
+            {room.code}
+          </h1>
+        </header>
+
+        <div className="field">
+          <span>{t('lobby.invite')}</span>
+          <div className="link-row">
+            <input ref={linkRef} readOnly value={link} data-testid="room-link" onFocus={(e) => e.target.select()} />
+            <button onClick={() => copyText(link, linkRef.current).then((ok) => (setCopied(ok), window.setTimeout(() => setCopied(false), 1800)))}>
+              {copied ? t('lobby.copied') : t('lobby.copy')}
+            </button>
+          </div>
+          <small className="hint">{t('lobby.inviteHint', { code: room.code })}</small>
+          {lanLink && (
+            <small className="hint" data-testid="lan-link">
+              {t('lobby.lan', { link: lanLink })}
+            </small>
+          )}
+        </div>
+
+        <div className="pin-box">
+          <span>{t('menu.pin')}</span>
+          <b className="pin selectable" data-testid="my-pin">
+            {room.myPin}
+          </b>
+          <small className="hint">{t('menu.pinHelp')}</small>
+        </div>
+
+        <ol className="seat-list" data-testid="seats">
+          {room.seats.map((s) => (
+            <li key={s.seat} className={`seat-row ${s.kind}`} data-testid={`seat-${s.seat}`}>
+              <span className="avatar" aria-hidden>
+                {s.kind === 'open' ? '·' : s.name.slice(0, 1)}
+              </span>
+              <span className="seat-name">{s.kind === 'open' ? t('lobby.openSeat') : s.name}</span>
+              <span className="seat-tags">
+                {s.seat === room.you && <span className="chip you">{t('lobby.you')}</span>}
+                {s.seat === room.hostSeat && <span className="chip host">{t('lobby.host')}</span>}
+                {s.kind === 'bot' && <span className="chip">{t('lobby.computer')}</span>}
+                {s.kind === 'bot' && (
+                  <select
+                    className="level-select"
+                    aria-label={t('lobby.level')}
+                    disabled={!isHost}
+                    value={room.config.botLevels[s.seat] ?? DEFAULT_BOT_LEVEL}
+                    title={t(LEVEL_HINT_KEY[room.config.botLevels[s.seat] ?? DEFAULT_BOT_LEVEL])}
+                    data-testid={`bot-level-${s.seat}`}
+                    onChange={(e) => send({ t: 'config', config: { botLevels: room.config.botLevels.map((l, i) => (i === s.seat ? (e.target.value as BotLevel) : l)) } })}
+                  >
+                    {BOT_LEVELS.map((l) => (
+                      <option key={l} value={l}>
+                        {t(LEVEL_KEY[l])}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {s.kind === 'human' && !s.connected && <span className="chip warn">{t('lobby.away')}</span>}
+              </span>
+              {isHost && s.kind === 'human' && s.seat !== room.you && (
+                <button className="ghost-btn tiny" onClick={() => send({ t: 'removeSeat', seat: s.seat })} title={t('lobby.removeTitle', { name: s.name })}>
+                  {t('lobby.remove')}
+                </button>
+              )}
+            </li>
+          ))}
+        </ol>
+        <small className="hint" data-testid="substitute-note">
+          {t('level.substitute')}
+        </small>
+
+        <fieldset className="field" disabled={!isHost}>
+          <legend>{t('setup.players')}</legend>
+          <div className="seg" role="radiogroup">
+            {counts.map((c) => (
+              <button
+                key={c}
+                role="radio"
+                aria-checked={room.config.players === c}
+                data-testid={`lobby-count-${c}`}
+                className={room.config.players === c ? 'on' : ''}
+                disabled={!isHost || c < humans}
+                onClick={() => send({ t: 'config', config: { players: c } })}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="field-row">
+          <TimerFields disabled={!isHost} timer={room.config.timer} clock={room.config.clock} testid="lobby-timer" onChange={(timer, clock) => send({ t: 'config', config: { timer, clock } })} />
+          <label className="field check">
+            <span>{t('lobby.emptySeats')}</span>
+            <span className="check-row">
+              <input type="checkbox" disabled={!isHost} checked={room.config.fillBots} data-testid="lobby-bots" onChange={(e) => send({ t: 'config', config: { fillBots: e.target.checked } })} />
+              {t('lobby.fillBots')}
+            </span>
+          </label>
+        </div>
+        <label className="check-row deal-row">
+          <input type="checkbox" disabled={!isHost} checked={room.config.deal16} data-testid="lobby-deal16" onChange={(e) => send({ t: 'config', config: { deal16: e.target.checked } })} />
+          {t('setup.deal16')}
+        </label>
+        <small className="hint" data-testid="lobby-summary">
+          {t('lobby.summary', { players: n, tiles: tileSetSize(dealRules, Math.max(2, n)), copies: spec.copies, jokers: spec.jokers, hand: handSizeFor(dealRules, Math.max(2, n)) })}
+        </small>
+
+        {isHost ? (
+          <button className="primary big" data-testid="lobby-start" disabled={n < 2} onClick={() => send({ t: 'start' })}>
+            {n < 2 ? t('lobby.waitingPlayers') : t('lobby.start', { players: n })}
+          </button>
+        ) : (
+          <p className="notice" data-testid="lobby-wait">
+            {t('lobby.waitHost', { name: host?.name ?? t('lobby.theHost') })}
+          </p>
+        )}
+        {error && <p className="notice bad">{error.message}</p>}
+        <button className="ghost-btn" onClick={onLeave} data-testid="lobby-leave">
+          {t('lobby.leave')}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+/* ================================================================== game */
+
+/**
+ * Scale of the Auto switch's think time (1 = the human-like 1-3 s). Browser
+ * checks inject a small one through window.__TILEWISE_THINK_SCALE__ to keep
+ * their games short; players always get 1.
+ */
+function clientThinkScale(): number {
+  const v = (globalThis as { __TILEWISE_THINK_SCALE__?: unknown }).__TILEWISE_THINK_SCALE__;
+  return typeof v === 'number' && v >= 0 ? v : 1;
+}
+
+const cloneTable = (t: TileId[][]) => t.map((s) => [...s]);
+/** The committed table (with positions) plus the viewer's rack: a fresh turn's working copy. */
+const freshWorking = (view: { table: TileId[][]; tablePos: { r: number; c: number }[]; myRack: TileId[] }): Working => ({
+  table: cloneTable(view.table),
+  rack: [...view.myRack],
+  pos: view.tablePos.map((p) => ({ ...p })),
+});
+
+function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView; onLeave: () => void }) {
+  const base = room.game!;
+  const { send } = conn;
+  // Splice in the active player's live table between full updates.
+  const view = useMemo(
+    () => (conn.live && conn.live.turn === base.turn && base.current !== base.mySeat && base.phase === 'playing' ? { ...base, liveTable: conn.live.table, livePos: conn.live.pos } : base),
+    [base, conn.live],
+  );
+  const myTurn = view.phase === 'playing' && view.current === view.mySeat;
+  const isHost = room.hostSeat === room.you;
+  const mySeatView = room.seats[room.you];
+  /** The computer is playing my seat (the host handed it over while I was away). */
+  const botHasMySeat = !!mySeatView?.botControl;
+
+  const { t } = useI18n();
+  const [working, setWorking] = useState<Working | null>(null);
+  const [undo, setUndo] = useState<UndoHistory | undefined>(undefined);
+  const [pending, setPending] = useState(false);
+  const [autopilot, setAutopilot] = useState(false);
+  const [autoFit, setAutoFit] = usePref(AUTO_FIT_KEY, true);
+  const [error, setError] = useState<UiError | null>(null);
+  const [muted, setMuted] = usePref(MUTE_KEY, false);
+  const [bubbles, setBubbles] = useState<Record<number, { text: string; n: number }>>({});
+  // A reaction shows on the sender's card for a moment (unless this player muted them).
+  useEffect(() => {
+    const r = conn.reaction;
+    if (!r || muted) return;
+    setBubbles((b) => ({ ...b, [r.seat]: { text: reactionLabel(r.id, t), n: r.n } }));
+    const id = window.setTimeout(() => setBubbles((b) => (b[r.seat]?.n === r.n ? Object.fromEntries(Object.entries(b).filter(([k]) => Number(k) !== r.seat)) : b)), 2600);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn.reaction]);
+  useEffect(() => {
+    if (muted) setBubbles({});
+  }, [muted]);
+  const dirty = useRef(false);
+
+  // A new turn (or round) resets the local working copy from the server's committed state.
+  const turnKey = `${room.round}:${view.turn}:${myTurn}`;
+  useEffect(() => {
+    setWorking(myTurn ? freshWorking(view) : null);
+    setUndo(undefined);
+    setPending(false);
+    dirty.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnKey]);
+
+  // Server errors (illegal turn, not your turn, ...) become toasts and unlock the buttons.
+  useEffect(() => {
+    if (!conn.error) return;
+    setError({ text: conn.error.message });
+    setPending(false);
+  }, [conn.error]);
+
+  // Stream the rearrangement to the other players while it happens.
+  useEffect(() => {
+    if (!myTurn || !working || !dirty.current) return;
+    const id = window.setTimeout(() => send({ t: 'working', turn: view.turn, working }), 120);
+    return () => window.clearTimeout(id);
+  }, [working, myTurn, view.turn, send]);
+
+  // Auto: plan with the built-in computer player on what this client can see, then submit like a human.
+  // It always plays at the substitute level (Easy) and pauses like the server's computer players do.
+  useEffect(() => {
+    if (!myTurn || !autopilot || pending || botHasMySeat) return;
+    const state = localState(view);
+    const plan = planTurn(state, SUBSTITUTE_LEVEL, { poolCount: view.poolCount });
+    const actions: Action[] = plan ? [{ type: 'setWorking', working: plan }, { type: 'endTurn' }] : [{ type: 'draw' }];
+    // No timer: no limit. With a turn timer or a chess clock, an empty bank still caps the pause (0 would mean no limit).
+    const think = thinkTimeMs(state, actions, room.turnMsLeft === null ? 0 : Math.max(1, room.turnMsLeft)) * clientThinkScale();
+    const id = window.setTimeout(() => {
+      setPending(true);
+      // The planner thinks in sets; place them around the current table before submitting.
+      if (plan) send({ t: 'endTurn', turn: view.turn, working: placeWorking(plan, { table: view.table, pos: view.tablePos }), compact: autoFit });
+      else send({ t: 'draw', turn: view.turn });
+    }, think);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myTurn, autopilot, pending, view, send, autoFit]);
+
+  // Turn clock (runs on the server; this is only the display).
+  const [now, setNow] = useState(() => Date.now());
+  const deadline = room.turnMsLeft === null ? null : conn.receivedAt + room.turnMsLeft;
+  useEffect(() => {
+    if (deadline === null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [deadline]);
+  // `now` only advances on the interval, so it can be older than the message that set the deadline: never count from
+  // before that message (it would show one second more than the server sent, then jump back).
+  const remaining = deadline === null ? null : Math.max(0, Math.ceil((deadline - Math.max(now, conn.receivedAt)) / 1000));
+
+  const dispatch = useCallback(
+    (a: Action) => {
+      switch (a.type) {
+        case 'move':
+        case 'moveMany':
+        case 'moveSet':
+        case 'undoStep':
+        case 'redoStep':
+        case 'undoTurn': {
+          if (!working) return;
+          const next = reducer(localState(view, working, undo), a);
+          if (next.error) setError({ text: next.error, key: engineErrorKey(next.errorCode), params: next.errorParams });
+          else {
+            dirty.current = true;
+            setWorking(next.working);
+            setUndo(next.undo);
+          }
+          return;
+        }
+        case 'sortRack':
+          // Rack order is purely local now (slot layout in the Board); nothing to send.
+          return;
+        case 'draw':
+          setPending(true);
+          send({ t: 'draw', turn: view.turn });
+          return;
+        case 'endTurn':
+          if (!working) return;
+          setPending(true);
+          send({ t: 'endTurn', turn: view.turn, working, compact: a.compact !== false });
+          return;
+        case 'clearError':
+          setError(null);
+          return;
+        default:
+          return;
+      }
+    },
+    [working, undo, view, send],
+  );
+
+  const check = myTurn && working ? checkTurn(localState(view, working)) : null;
+  const hostName = room.seats[room.hostSeat]?.name ?? 'the host';
+
+  const seatExtra = (seat: number) => {
+    const s = room.seats[seat];
+    if (!s || s.kind !== 'human') return null;
+    if (s.botControl)
+      return (
+        <span className="badge warn" title={t('seat.computerTitle')} data-testid={`botctl-${seat}`} data-level={s.level}>
+          {t('seat.computer')}
+          {s.level ? ` · ${t(LEVEL_KEY[s.level])}` : ''}
+        </span>
+      );
+    if (s.connected) return null;
+    return (
+      <>
+        <span className="badge warn" data-testid={`away-${seat}`}>
+          {t('seat.away')}
+        </span>
+        {isHost && (
+          <button className="ghost-btn tiny" onClick={() => send({ t: 'botSeat', seat, on: true })} title={t('seat.botBtnTitle')} data-testid={`bot-seat-${seat}`}>
+            {t('seat.botBtn')}
+          </button>
+        )}
+      </>
+    );
+  };
+  const notice = botHasMySeat ? (
+    <span className="reclaim-bar">
+      {t('seat.botPlaying')}{' '}
+      {mySeatView.reclaim ? (
+        <b data-testid="reclaim-pending">{t('seat.reclaimPending')}</b>
+      ) : (
+        <button className="primary tiny" onClick={() => send({ t: 'reclaim' })} data-testid="reclaim">
+          {t('seat.reclaim')}
+        </button>
+      )}
+    </span>
+  ) : null;
+
+  return (
+    <Board
+      key={`${room.round}`}
+      view={view}
+      working={myTurn ? working : null}
+      idleRack={view.myRack}
+      rackKey={rackArrangement.key(room.code, view.mySeat)}
+      canAct={myTurn && !!working && !pending && !autopilot && !botHasMySeat}
+      autopilot={autopilot}
+      onAutopilot={setAutopilot}
+      autoFit={autoFit}
+      onAutoFit={setAutoFit}
+      round={room.round}
+      cueKey={`tilewise.cue.${room.code}.${view.mySeat}`}
+      remaining={remaining}
+      turnLimit={view.clock ? Math.max(1, Math.round(view.clock.bankMs[view.current] / 1000)) : undefined}
+      error={error}
+      check={check}
+      canUndoStep={!!working && (undo?.past.length ?? 0) > 0}
+      canRedoStep={!!working && (undo?.future.length ?? 0) > 0}
+      dispatch={dispatch}
+      onQuit={onLeave}
+      waitingText={(name) => t('game.othersTurn', { name })}
+      seatExtra={seatExtra}
+      bubbles={bubbles}
+      notice={notice}
+      menu={() => (
+        <>
+          <div className="menu-row">
+            <span>{t('menu.pin')}</span>
+            <b className="pin selectable" data-testid="menu-pin">
+              {room.myPin}
+            </b>
+          </div>
+          <small className="hint">{t('menu.pinHelp')}</small>
+          <label className="menu-row check-row">
+            <input type="checkbox" checked={muted} onChange={(e) => setMuted(e.target.checked)} data-testid="mute-reactions" />
+            {t('menu.mute')}
+          </label>
+        </>
+      )}
+      topExtra={
+        <>
+          <button className="room-chip" title={t('menu.copyLink')} data-testid="room-chip" onClick={() => copyText(roomLink(room.code))}>
+            {t('menu.room', { code: room.code })}
+          </button>
+          <ReactionPicker onPick={(id) => send({ t: 'react', id })} />
+        </>
+      }
+      results={(close) => (
+        <Results
+          view={view}
+          history={room.history}
+          ready={room.seats.map((s) => s.ready)}
+          onReady={isHost ? undefined : (on) => send({ t: 'ready', on })}
+          onAgain={isHost ? () => send({ t: 'nextRound' }) : undefined}
+          waitingText={t('results.waitHost', { name: hostName })}
+          onClose={close}
+          onQuit={onLeave}
+          quitLabel={t('results.leave')}
+        />
+      )}
+    />
+  );
+}

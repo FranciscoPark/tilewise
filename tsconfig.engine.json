@@ -1,0 +1,19 @@
+{
+  "//": "The rules engine must stay DOM-free: compile it with no DOM lib so any DOM reference fails the build.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
+    "types": []
+  },
+  "include": ["src/engine"],
+  "exclude": ["src/engine/__tests__"]
+}

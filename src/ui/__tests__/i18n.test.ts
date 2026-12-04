@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { REACTION_PHRASES, type ErrorCode } from '../../net/protocol.ts';
+import { translate } from '../i18n.ts';
+import { en } from '../i18n/en.ts';
+import { ko } from '../i18n/ko.ts';
+
+/* Every English string has a Korean one, with the same placeholders; every code the engine/server can send has text. */
+
+const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+
+describe('i18n', () => {
+  it('Korean has every key, and nothing extra', () => {
+    const missing = Object.keys(en).filter((k) => !(k in ko));
+    const extra = Object.keys(ko).filter((k) => !(k in en));
+    expect(missing).toEqual([]);
+    expect(extra).toEqual([]);
+  });
+
+  it('Korean strings are filled in, different from English where it matters, and keep the placeholders', () => {
+    for (const [k, v] of Object.entries(en)) {
+      const kv = (ko as Record<string, string>)[k];
+      expect(kv, k).toBeTruthy();
+      expect(placeholders(kv), k).toEqual(placeholders(v));
+    }
+    // Real translations, not copies: at least 95% of the strings contain Hangul.
+    const hangul = Object.values(ko).filter((v) => /[가-힣]/.test(v)).length;
+    expect(hangul / Object.keys(ko).length).toBeGreaterThan(0.95);
+  });
+
+  it('covers every code the engine and server produce', () => {
+    const setCodes = ['too-few', 'only-jokers', 'group-too-big', 'group-number', 'group-color', 'run-color', 'run-repeat', 'run-gap', 'run-range', 'run-too-long'];
+    const turnCodes = ['layout', 'tiles-mismatch', 'table-to-rack', 'invalid-set', 'no-rack-tile', 'touch-before-meld', 'meld-under'];
+    const moveCodes = ['tile-unavailable', 'meld-first-move', 'meld-first-add', 'off-table', 'no-set', 'no-room', 'not-your-tiles'];
+    const logKinds = ['play', 'meld', 'draw', 'pass', 'timeout', 'out', 'blocked'];
+    const errCodes: ErrorCode[] = ['no-room', 'full', 'started', 'replaced', 'removed', 'turn', 'illegal', 'host', 'bad', 'need-players', 'not-over', 'connected', 'bot-seat', 'no-game', 'pin', 'rate-pin', 'rate-create', 'rate-react'];
+    const keys = [...setCodes.map((c) => `set.${c}`), ...turnCodes.map((c) => `turn.${c}`), ...moveCodes.map((c) => `move.${c}`), ...logKinds.map((c) => `log.${c}`), ...errCodes.map((c) => `err.${c}`), ...REACTION_PHRASES.map((c) => `react.${c}`)];
+    for (const k of keys) {
+      expect(k in en, k).toBe(true);
+      expect(k in ko, k).toBe(true);
+    }
+  });
+
+  it('fills placeholders and picks the _one form', () => {
+    expect(translate('en', 'log.play', { name: 'Ada', tiles: 3, count: 3 })).toBe('Ada played 3 tiles');
+    expect(translate('en', 'log.play', { name: 'Ada', tiles: 1, count: 1 })).toBe('Ada played 1 tile');
+    expect(translate('ko', 'log.play', { name: 'Ada', tiles: 3, count: 3 })).toBe('Ada 님이 3장을 냄');
+    expect(translate('ko', 'turn.meld-under', { need: 30, have: 21 })).toBe('첫 등록은 30점 이상이어야 해요 (지금 21점)');
+    expect(translate('en', 'no.such.key')).toBe('no.such.key');
+  });
+});

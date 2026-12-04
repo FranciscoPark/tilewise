@@ -1,0 +1,103 @@
+import { useState } from 'react';
+import { DEFAULT_BOT_LEVEL, STANDARD_RULES, isBotLevel } from '../engine/index.ts';
+import { savedLevel, savedName, seatToken } from '../net/storage.ts';
+import { isDefaultName, tr } from './i18n.ts';
+import { Game } from './Game.tsx';
+import { Friends } from './Friends.tsx';
+import { Home } from './Home.tsx';
+import { Online, type OnlineIntent } from './Online.tsx';
+import { Setup, type Settings } from './Setup.tsx';
+
+function initialSettings(): Settings {
+  const q = new URLSearchParams(location.search);
+  const players = Number(q.get('players'));
+  const level = q.get('level');
+  return {
+    name: savedName.load() ?? tr('common.you'),
+    players: players >= 2 && players <= 6 ? players : STANDARD_RULES.defaultPlayers,
+    timeLimit: Number(q.get('timer') ?? 0) || 0,
+    clock: q.get('bank') ? { bankSec: Number(q.get('bank')), incrementSec: Number(q.get('inc') ?? 0) } : null,
+    speed: (q.get('speed') as Settings['speed']) ?? 'normal',
+    level: isBotLevel(level) ? level : (savedLevel.load() ?? DEFAULT_BOT_LEVEL),
+    deal16: q.get('deal16') === '1',
+    seed: q.get('seed') ?? undefined,
+  };
+}
+
+const roomParam = () => new URLSearchParams(location.search).get('room')?.trim().toUpperCase() || '';
+
+type Screen = { kind: 'home' } | { kind: 'solo' } | { kind: 'friends' } | { kind: 'game' } | { kind: 'online'; intent: OnlineIntent };
+
+/**
+ * A /?room=CODE link from a browser that already holds that room's seat token rejoins straight away;
+ * any other invite link opens the friends screen with the code filled in.
+ */
+function initialScreen(): Screen {
+  const code = roomParam();
+  if (code && seatToken.load(code)) return { kind: 'online', intent: { kind: 'join', code, name: savedName.load() ?? 'Player' } };
+  if (code) return { kind: 'friends' };
+  return { kind: 'home' };
+}
+
+/** Drop ?room=CODE so a later refresh does not reopen an invite the player walked away from. */
+const clearRoomParam = () => {
+  if (!roomParam()) return;
+  const q = new URLSearchParams(location.search);
+  q.delete('room');
+  const rest = q.toString();
+  history.replaceState(null, '', `${location.pathname}${rest ? `?${rest}` : ''}`);
+};
+
+export function App() {
+  const [settings, setSettings] = useState<Settings>(initialSettings);
+  const [screen, setScreen] = useState<Screen>(initialScreen);
+  const [gameKey, setGameKey] = useState(0);
+  const home = () => {
+    clearRoomParam();
+    setScreen({ kind: 'home' });
+  };
+  const rememberName = (name: string) => {
+    savedName.save(name);
+    setSettings((s) => ({ ...s, name }));
+  };
+
+  switch (screen.kind) {
+    case 'home':
+      return <Home onSolo={() => setScreen({ kind: 'solo' })} onFriends={() => setScreen({ kind: 'friends' })} />;
+    case 'solo':
+      return (
+        <Setup
+          initial={settings}
+          onBack={home}
+          onStart={(s) => {
+            const name = s.name.trim() || tr('common.you');
+            if (s.name.trim()) savedName.save(name);
+            savedLevel.save(s.level);
+            setSettings({ ...s, name });
+            setGameKey((k) => k + 1);
+            setScreen({ kind: 'game' });
+          }}
+        />
+      );
+    case 'friends': {
+      const goOnline = (intent: OnlineIntent) => {
+        rememberName(intent.name);
+        setGameKey((k) => k + 1);
+        setScreen({ kind: 'online', intent });
+      };
+      return (
+        <Friends
+          initialName={isDefaultName(settings.name) ? '' : settings.name}
+          initialCode={roomParam()}
+          onBack={home}
+          onCreateRoom={(name) => goOnline({ kind: 'create', name })}
+          onJoinRoom={(code, name, pin) => goOnline({ kind: 'join', code, name, pin })}
+        />
+      );
+    }
+    case 'online':
+      return <Online key={gameKey} intent={screen.intent} onExit={home} />;
+    case 'game':
+      return <Game key={gameKey} settings={settings} onQuit={home} />;
+  }
+}
