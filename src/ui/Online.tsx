@@ -26,6 +26,16 @@ export function serverErrorText(msg: { message: string; code?: string; params?: 
   return key && hasKey(key) ? tr(key as MessageKey, msg.params) : msg.message;
 }
 
+/** The translation key serverErrorText used, so a toast can follow a later language switch (undefined: the server's text). */
+function serverErrorKey(msg: { code?: string; params?: Record<string, string | number> }): string | undefined {
+  if (msg.code === 'illegal' && typeof msg.params?.code === 'string') {
+    const k = engineErrorKey(msg.params.code);
+    return k && hasKey(k) ? k : undefined;
+  }
+  const key = `err.${msg.code}`;
+  return msg.code && msg.code !== 'illegal' && hasKey(key) ? key : undefined;
+}
+
 /* ================================================================== connection */
 
 interface Connection {
@@ -45,7 +55,7 @@ interface Connection {
   session: number;
   fatal: string | null;
   fatalCode: string | null;
-  error: { message: string; at: number } | null;
+  error: { message: string; key?: string; params?: Record<string, string | number>; at: number } | null;
   send: (msg: ClientMsg) => void;
   stop: () => void;
   /** Try to reconnect now (after giving up, or to skip the wait). */
@@ -192,7 +202,7 @@ function useRoomConnection(intent: OnlineIntent): Connection {
             clearTimers();
             setFatal({ text: serverErrorText(msg), code: msg.code ?? null });
             sock.close();
-          } else setError({ message: serverErrorText(msg), at: Date.now() });
+          } else setError({ message: serverErrorText(msg), key: serverErrorKey(msg), params: msg.params, at: Date.now() });
         }
       };
       sock.onclose = () => lost(sock);
@@ -741,7 +751,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   // Server errors (illegal turn, not your turn, ...) become toasts and unlock the buttons.
   useEffect(() => {
     if (!conn.error) return;
-    setError({ text: conn.error.message });
+    setError({ text: conn.error.message, key: conn.error.key, params: conn.error.params });
     setPending(false);
     setHintAsked(null);
   }, [conn.error]);
@@ -1039,8 +1049,9 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
           <button className="room-chip" title={t('menu.copyLink')} data-testid="room-chip" onClick={() => copyText(roomLink(room.code))}>
             {t('menu.room', { code: room.code })}
           </button>
-          <WatchChip room={room} send={send} isHost={isHost} bubble={watchBubble} />
           <ReactionPicker onPick={(id) => send({ t: 'react', id })} disabled={!canReact} />
+          {/* Last before the log line: a spectator's reaction pops up over the chip and the log, never over a control. */}
+          <WatchChip room={room} send={send} isHost={isHost} bubble={watchBubble} />
         </>
       }
       results={(close) => (

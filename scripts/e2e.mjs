@@ -2691,7 +2691,8 @@ const paintAudit = (page, scopes, rings = []) =>
       for (const e of els) {
         const cs = getComputedStyle(e);
         const off = !!e.closest('button:disabled, input:disabled, fieldset:disabled, label:has(input:disabled)');
-        if ([...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) {
+        // Text hidden from assistive tech is decoration (an avatar's initial beside the name).
+        if (!e.closest('[aria-hidden="true"]') && [...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) {
           n.texts++;
           const r = worst(parse(cs.color), e);
           if (r < (off ? 3 : 4.5)) fails.push(`text "${e.textContent.trim().slice(0, 28)}" ${r.toFixed(2)}`);
@@ -2701,8 +2702,8 @@ const paintAudit = (page, scopes, rings = []) =>
           const r = worst(parse(cs.stroke && cs.stroke !== 'none' ? cs.stroke : cs.color), e.parentElement);
           if (r < 3) fails.push(`icon in ${name(e.parentElement)} ${r.toFixed(2)}`);
         }
-        // A text link (.link-btn) is its own label: no box, so only its text is judged.
-        if (e.matches('button:not(.link-btn), select, input:not([type="checkbox"]):not([type="radio"])') && !off) {
+        // A text link (.link-btn) and the log ticker are their own labels: no box, so only their text is judged.
+        if (e.matches('button:not(.link-btn):not(.log), select, input:not([type="checkbox"]):not([type="radio"])') && !off) {
           n.edges++;
           const border = parse(cs.borderTopColor);
           const fill = parse(cs.backgroundColor);

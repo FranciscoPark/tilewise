@@ -145,6 +145,190 @@ const tableSets = (page) => page.$$eval('[data-testid="board"] [data-testid="set
 const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.reduce((m, e) => Math.max(m, Number(e.dataset.pos.split('-')[0]) + 2), 1));
 
 /**
+ * What the player sees inside `scopes`, measured from the computed styles: every visible text 4.5:1 against what is
+ * painted behind it (a disabled control's label 3:1: its own fill and ink), every icon and every live control's edge
+ * (its border or its fill, whichever stands out more from what surrounds it) 3:1, the focus ring 3:1 against the
+ * surface it is drawn on, and each of `rings` (selection rings, the sketch frame: an outline) 3:1 too. A see-through
+ * layer is painted over what lies under it; a gradient counts at its worst stop. Classic's plain button edge is the
+ * shipped look, pinned in the unit test (CLASSIC_AS_IS), so a button wearing exactly --btn-edge is not judged there.
+ */
+const paintAudit = (page, scopes, rings = []) =>
+  page.evaluate(
+    ([scopes, rings]) => {
+      const parse = (c) => {
+        c = c.trim();
+        if (c.startsWith('#')) {
+          const h = c.length === 4 ? [...c.slice(1)].map((x) => x + x).join('') : c.slice(1);
+          return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1);
+        }
+        const m = /rgba?\(([^)]+)\)/.exec(c);
+        if (!m) return null;
+        const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+        return [r, g, b, a];
+      };
+      const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+      const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ratio = (a, b) => {
+        const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+        return (x + 0.05) / (y + 0.05);
+      };
+      const shown = (e) => {
+        if (!e.getClientRects().length) return false;
+        for (let n = e; n && n.nodeType === 1; n = n.parentElement) {
+          const cs = getComputedStyle(n);
+          if (cs.visibility === 'hidden' || Number(cs.opacity) < 0.05) return false;
+        }
+        return true;
+      };
+      /** The colours painted at `e` (its own background included), page first: one per gradient stop of a layer. */
+      const behind = (e) => {
+        const chain = [];
+        for (let n = e; n; n = n.parentElement) chain.unshift(n);
+        let bases = [[255, 255, 255, 1]];
+        for (const n of chain) {
+          const cs = getComputedStyle(n);
+          const fill = parse(cs.backgroundColor);
+          if (fill && fill[3] > 0) bases = bases.map((b) => over(fill, b));
+          // Gradient layers that cover the box (a repeating pattern or a thin sized strip, like the rack's ledge, does not).
+          const sizes = cs.backgroundSize.split(',').map((x) => x.trim());
+          const layers = cs.backgroundImage.split(/,(?![^(]*\))(?![^(]*\([^(]*\))/);
+          const stops = layers
+            .filter((l, i) => /gradient/.test(l) && !/repeating/.test(l) && /^(auto|cover|100% 100%|auto auto)$/.test(sizes[i % sizes.length] ?? 'auto'))
+            .flatMap((l) => [...l.matchAll(/rgba?\([^)]+\)/g)].map((m) => parse(m[0])))
+            .filter((c) => c[3] > 0.02);
+          if (stops.length) bases = bases.flatMap((b) => stops.map((st) => over(st, b))).slice(0, 16);
+        }
+        return bases;
+      };
+      const worst = (fg, at) => Math.min(...behind(at).map((b) => ratio(over(fg, b), b)));
+      const name = (e) => e.dataset?.testid || e.getAttribute('aria-label') || (typeof e.className === 'string' ? e.className : e.tagName).trim() || e.tagName;
+      const root = getComputedStyle(document.documentElement);
+      const theme = document.documentElement.dataset.theme;
+      const focus = parse(root.getPropertyValue('--focus'));
+      const btnEdge = parse(root.getPropertyValue('--btn-edge'));
+      const same = (a, b) => !!a && !!b && a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < 1);
+      const els = [...new Set(scopes.flatMap((s) => [...document.querySelectorAll(`${s}, ${s} *`)]))].filter((e) => !e.closest('.tile, .theme-swatch') && shown(e));
+      const fails = [];
+      const n = { texts: 0, edges: 0, icons: 0, rings: 0 };
+      for (const e of els) {
+        const cs = getComputedStyle(e);
+        const off = !!e.closest('button:disabled, input:disabled, fieldset:disabled, label:has(input:disabled)');
+        // Text hidden from assistive tech is decoration (an avatar's initial beside the name).
+        if (!e.closest('[aria-hidden="true"]') && [...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) {
+          n.texts++;
+          const r = worst(parse(cs.color), e);
+          if (r < (off ? 3 : 4.5)) fails.push(`text "${e.textContent.trim().slice(0, 28)}" ${r.toFixed(2)}`);
+        }
+        if (e.matches('svg.icon') && !off) {
+          n.icons++;
+          const r = worst(parse(cs.stroke && cs.stroke !== 'none' ? cs.stroke : cs.color), e.parentElement);
+          if (r < 3) fails.push(`icon in ${name(e.parentElement)} ${r.toFixed(2)}`);
+        }
+        // A text link (.link-btn) and the log ticker are their own labels: no box, so only their text is judged.
+        if (e.matches('button:not(.link-btn):not(.log), select, input:not([type="checkbox"]):not([type="radio"])') && !off) {
+          n.edges++;
+          const border = parse(cs.borderTopColor);
+          const fill = parse(cs.backgroundColor);
+          const edge = Math.max(parseFloat(cs.borderTopWidth) > 0 && border ? worst(border, e.parentElement) : 1, fill && fill[3] > 0 ? worst(fill, e.parentElement) : 1);
+          const pinned = theme === 'classic' && same(border, btnEdge);
+          if (edge < 3 && !pinned) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
+          const ring = worst(focus, e.parentElement);
+          if (ring < 3) fails.push(`focus ring ${name(e)} ${ring.toFixed(2)}`);
+        }
+      }
+      for (const e of rings.flatMap((s) => [...document.querySelectorAll(s)]).filter(shown)) {
+        n.rings++;
+        const cs = getComputedStyle(e);
+        const r = worst(parse(cs.outlineColor), parseFloat(cs.outlineOffset) < 0 ? e : e.parentElement);
+        if (r < 3) fails.push(`ring ${name(e)} ${r.toFixed(2)}`);
+      }
+      return { ...n, fails };
+    },
+    [scopes, rings],
+  );
+
+/** Every visible control and open popover inside the viewport, and no sideways scroll. */
+const onScreen = (page) =>
+  page.evaluate(() => {
+    const out = [...document.querySelectorAll('button, input, select, .popover')]
+      .filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden')
+      .filter((e) => {
+        const b = e.getBoundingClientRect();
+        return b.left < -0.5 || b.right > innerWidth + 0.5 || b.top < -0.5 || b.bottom > innerHeight + 0.5;
+      })
+      .map((e) => e.dataset.testid || e.className);
+    return { out, sw: document.documentElement.scrollWidth, vw: innerWidth };
+  });
+
+/** Rows of controls in the top bar (the log line under them not counted). */
+const barRows = (page) =>
+  page.evaluate(() => {
+    const items = [...document.querySelectorAll('.topbar :is(button, label.toggle)')].filter((e) => !e.closest('.popover') && !e.matches('.log') && e.getClientRects().length);
+    // Items of one row share their middle (the bar centres them); a new row starts a clear step further down.
+    const mids = items.map((e) => (e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2).sort((a, b) => a - b);
+    return mids.filter((m, i) => i === 0 || m - mids[i - 1] > 12).length;
+  });
+
+/**
+ * Reaction bubbles against what they must not cover: the reconnecting banner, the hint panel, the practice bar,
+ * the table, the rack, the turn controls and every top-bar control (the log ticker under a spectator's reaction and
+ * the watching chip it belongs to excepted: the bubble lets clicks through to both).
+ */
+const bubbleClash = (page) =>
+  page.evaluate(() => {
+    const r = (e) => e.getBoundingClientRect();
+    const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const bubbles = [...document.querySelectorAll('.bubble')].filter((e) => e.getClientRects().length);
+    const guarded = ['[data-testid="net-banner"]', '.coach', '[data-testid="practice-bar"]', '[data-testid="board"]', '[data-testid="rack"]', '.turn-btns', '.draw-col', '[data-testid="watch-dock"]', '.topbar button:not(.log):not([data-testid="watch-open"])']
+      .flatMap((s) => [...document.querySelectorAll(s)])
+      .filter((e) => e.getClientRects().length && !e.closest('.bubble'));
+    const clashes = bubbles.flatMap((b) => guarded.filter((g) => hit(r(b), r(g))).map((g) => `${b.dataset.testid}/${g.dataset.testid || g.className}`));
+    return { bubbles: bubbles.length, clashes };
+  });
+
+/** A touch long-press on `sel`, as the pointer events a finger sends (held 700 ms, past the 450 ms long-press). */
+const longPress = (page, sel) =>
+  page.evaluate(async (sel) => {
+    const e = document.querySelector(sel);
+    if (!e) return false;
+    const b = e.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, pointerType: 'touch', pointerId: 9, isPrimary: true, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2, button: 0, buttons: 1 };
+    e.dispatchEvent(new PointerEvent('pointerdown', at));
+    await new Promise((res) => setTimeout(res, 700));
+    e.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0 }));
+    return true;
+  }, sel);
+
+/** Three rack tiles that make a valid set, in table order: a run of one colour or a group of three colours (a joker may fill in), else null. */
+function findSet(ids) {
+  const tiles = ids.filter((t) => !t.startsWith('J')).map((t) => ({ id: t, c: t.split('.')[0], n: Number(t.split('.')[1]) }));
+  const joker = ids.find((t) => t.startsWith('J'));
+  for (const a of tiles) {
+    const b = tiles.find((x) => x.c === a.c && x.n === a.n + 1);
+    const c = b && tiles.find((x) => x.c === a.c && x.n === a.n + 2);
+    if (c) return [a.id, b.id, c.id];
+    const group = [a, ...tiles.filter((x) => x.n === a.n && x.c !== a.c)].filter((x, i, l) => l.findIndex((y) => y.c === x.c) === i);
+    if (group.length >= 3) return group.slice(0, 3).map((x) => x.id);
+    if (joker && b) return a.n + 1 === 13 ? [joker, a.id, b.id] : [a.id, b.id, joker];
+  }
+  return null;
+}
+
+/** Counts vibrations and sound cues in the page (installed before the app runs). */
+const feelSpy = () => {
+  window.__vibes = 0;
+  window.__sounds = [];
+  try {
+    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => ((window.__vibes += 1), true) });
+  } catch {
+    /* no vibrate on this browser */
+  }
+  window.__tilewiseSoundSpy = (cue, info) => window.__sounds.push({ cue, ...info });
+};
+
+
+/**
  * E2E_ONLY=hints,review,themes,reconnect (or a list with main) runs only those sections; "main" is the long game below.
  * The default runs everything. Sections after "main" are functions so they can also run on their own.
  */
@@ -385,19 +569,54 @@ async function practiceSection() {
   const [mine, theirs] = await Promise.all([tableSets(page), tableSets(other.page)]);
   check(shown && !(await sketching(page)) && (await has(page, 'rack', id)) && JSON.stringify(mine) === JSON.stringify(theirs) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${L}: a reconnect during practice returns ${mover.name} to the real turn (sketch gone, ${id} on the rack, same table as ${other.name})`);
 
-  // Keep this: now the move is real and streams to the other player like any other.
+  // A host restart in the middle of practice: the same, once the host is back with the saved room.
   await press(toggle);
   await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, row, 2);
+  const sketchedBefore = await sketching(page);
+  await stopHost(server);
+  const down = await page.waitForSelector('[data-testid="reconnecting"]', { timeout: 10000 }).then(() => true, () => false);
+  const leftWhileDown = !(await sketching(page));
+  await startServer();
+  await page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 20000 });
+  await other.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 20000 });
+  await waitMyTurn(page, 10000);
+  const [mine2, theirs2] = await Promise.all([tableSets(page), tableSets(other.page)]);
+  check(sketchedBefore && down && leftWhileDown && !(await sketching(page)) && (await has(page, 'rack', id)) && JSON.stringify(mine2) === JSON.stringify(theirs2) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${L}: a host restart during practice: the sketch goes as soon as the line drops, and once the host is back ${mover.name} is on the real turn (${id} on the rack, same table as ${other.name})`);
+
+  // A lone tile is not a legal turn so far: Keep this stays off and the bar says why.
+  await press(toggle);
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, row, 2);
+  const lone = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block }));
+  const why = await page.textContent('[data-testid="practice-why"]').catch(() => '');
+  check(lone.off && lone.block === 'invalid-set' && why.includes('Fix the invalid set'), `${L}: with ${id} alone on the sketch Keep this is off and says why ("${why.trim()}")`);
+  await press('[data-testid="practice-reset"]');
+
+  // Keep this: a valid set from the rack (both draw until the mover holds one) becomes real and streams like any move.
+  let set = null;
+  for (let round = 0; round < 8 && !(set = findSet(await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile)))); round++) {
+    await press(toggle);
+    const t = await turnOf(page);
+    await press('[data-testid="draw"]');
+    await other.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, t, { timeout: 10000 });
+    await waitMyTurn(other.page, 10000);
+    await (other === quinn ? other.page.tap('[data-testid="draw"]') : other.page.click('[data-testid="draw"]'));
+    await waitMyTurn(page, 10000);
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    if (await page.$(`${toggle}[aria-pressed="true"]`)) await press(toggle);
+    await press(toggle);
+  }
+  for (const [k, t] of set.entries()) await dragToCell(page, `[data-testid="rack"] [data-tile="${t}"]`, row, 2 + k);
+  const canKeep = !(await page.isDisabled('[data-testid="practice-keep"]'));
   await press('[data-testid="practice-keep"]');
-  const arrived = await other.page.waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id, { timeout: 5000 }).then(() => true, () => false);
-  check(!(await sketching(page)) && arrived, `${L}: after Keep this, ${other.name} sees ${id} on the table (the server got it)`);
+  const arrived = await other.page.waitForFunction((ids) => ids.every((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`)), set, { timeout: 5000 }).then(() => true, () => false);
+  check(canKeep && !(await sketching(page)) && arrived, `${L}: Keep this is on for a valid set (${set.join(' ')}); after keeping it ${other.name} sees it on the table (the server got it)`);
   // Undo turn and draw: the turn passes as usual.
   const turn = await turnOf(page);
   await press('[data-testid="undo"]');
-  await other.page.waitForFunction((id) => !document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id, { timeout: 5000 }).catch(() => {});
+  await other.page.waitForFunction((id) => !document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), set[0], { timeout: 5000 }).catch(() => {});
   await press('[data-testid="draw"]');
   await other.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 10000 });
-  check(!(await has(other.page, 'board', id)), `${L}: Undo turn and Draw still work after keeping a sketch; the turn passes`);
+  check(!(await has(other.page, 'board', set[0])), `${L}: Undo turn and Draw still work after keeping a sketch; the turn passes`);
   check(pia.errors.length === 0 && quinn.errors.length === 0, `${L}: no page errors ${[...pia.errors, ...quinn.errors].join(' | ')}`);
   await pia.ctx.close();
   await quinn.ctx.close();
@@ -657,6 +876,9 @@ async function spectateSection() {
     await sam.page.click('[data-testid="react"]');
     const koLabel = await sam.page.textContent('[data-testid="react-thanks"]');
     const koDock = await sam.page.textContent('[data-testid="watch-dock"]');
+    // A toast still up from before the switch (the "slow down" refusal) follows the language too.
+    const koToast = await sam.page.textContent('[data-testid="toast"]').catch(() => null);
+    check(koToast === null || (!/Slow down/.test(koToast) && /천천히/.test(koToast)), `${L}: a server refusal still on screen switches to Korean with the page ("${koToast}")`);
     await shots(sam, 'spectate-ko-sam');
     await sam.page.keyboard.press('Escape');
     check(koLabel.includes('고마워요') && /구경/.test(koDock), `${L}: in Korean the reactions and the spectator bar are translated ("${koLabel.trim()}", "${koDock.trim()}")`);
@@ -1466,6 +1688,173 @@ async function themesSection() {
   await uma.page.evaluate(() => (window.__hold = false));
   await uma.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 10000 });
   check(banner === 'rgb(244, 236, 223)' && (await look(uma.page)) === `daylight ${BG.daylight}`, `${L}: the reconnecting banner uses Daylight's panel colour (${banner}) and the theme survives the reconnect`);
+
+  // ---- A spectator, in every theme: the Watch or PIN choice, the spectator's table and the reaction popover (a
+  // player's too) at 1440, 390 and 320. Text 4.5:1; control edges, icons and focus rings 3:1; nothing off screen.
+  const THEME_IDS = ['classic', 'daylight', 'midnight', 'sorbet'];
+  const SIZES = [
+    [1440, 900],
+    [390, 844],
+    [320, 700],
+  ];
+  const vic = await player('Vic', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await vic.ctx.addInitScript(feelSpy);
+  vic.page.on('websocket', (ws) => ws.on('framesent', (f) => sent.push(String(f.payload))));
+  const audited = (a, fit) => `${a.texts} texts, ${a.edges} controls, ${a.icons} icons${a.fails.length ? `; ${a.fails.join(', ')}` : ''}${fit.out.length ? `; off screen: ${fit.out.join(', ')}` : ''}${fit.sw > fit.vw ? `; ${fit.sw}px wide` : ''}`;
+  const clean = (a, fit) => a.fails.length === 0 && fit.out.length === 0 && fit.sw <= fit.vw;
+  for (const id of THEME_IDS) {
+    await vic.page.goto(BASE);
+    await pickOnHome(vic.page, id);
+    await vic.page.goto(`${BASE}/?room=${code}`);
+    await vic.page.fill('[data-testid="name"]', 'Vic');
+    await vic.page.click('[data-testid="join-room"]');
+    await vic.page.waitForSelector('[data-testid="watch-instead"]');
+    for (const [w, h] of SIZES) {
+      await vic.page.setViewportSize({ width: w, height: h });
+      await vic.page.waitForTimeout(120);
+      const a = await paintAudit(vic.page, ['.setup-card']);
+      const fit = await onScreen(vic.page);
+      check(a.texts >= 3 && a.edges >= 3 && clean(a, fit) && (await look(vic.page)).startsWith(id), `${L} ${id} ${w}x${h}: the Watch or PIN choice reads and fits (${audited(a, fit)})`);
+      if (w === 390) await vic.page.screenshot({ path: `${OUT}online-themes-watch-choice-${id}-${w}x${h}.png` });
+    }
+    await vic.page.setViewportSize({ width: 390, height: 844 });
+  }
+  await vic.page.click('[data-testid="watch-instead"]');
+  await vic.page.waitForSelector('[data-testid="watch-dock"]');
+  await tia.page.waitForSelector('[data-testid="watching"][data-count="1"]');
+  // The spectator's own theme choice applies (from the in-game menu, like a player's), and only on Vic's screen.
+  for (const id of THEME_IDS) {
+    const otherLooks = [await look(tia.page), await look(uma.page)];
+    await vic.page.click('[data-testid="menu"]');
+    await vic.page.click(`[data-testid="theme-opt-${id}"]`);
+    await vic.page.keyboard.press('Escape');
+    await vic.page.waitForTimeout(300);
+    const st = await vic.page.evaluate(() => ({ theme: document.documentElement.dataset.theme, saved: localStorage.getItem('tilewise.theme'), bg: getComputedStyle(document.body).backgroundColor, bgToken: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() }));
+    check(st.theme === id && st.saved === id && JSON.stringify([await look(tia.page), await look(uma.page)]) === JSON.stringify(otherLooks), `${L}: spectator Vic picks ${id} from the menu: his page switches (${st.bg}) and is saved; Tia and Uma keep theirs`);
+    for (const [w, h] of SIZES) {
+      await vic.page.setViewportSize({ width: w, height: h });
+      await vic.page.waitForTimeout(150);
+      const a = await paintAudit(vic.page, ['.topbar', '[data-testid="watch-dock"]', '[data-testid="players"]']);
+      const fit = await onScreen(vic.page);
+      check(a.texts >= 6 && a.edges >= 6 && a.icons >= 2 && clean(a, fit), `${L} ${id} ${w}x${h}: the spectator's table: top bar, players, the watching dock and its note (${audited(a, fit)})`);
+      await vic.page.screenshot({ path: `${OUT}online-themes-spectator-${id}-${w}x${h}.png` });
+      await vic.page.click('[data-testid="react"]');
+      await vic.page.waitForSelector('[data-testid="react-panel"]');
+      const pa = await paintAudit(vic.page, ['[data-testid="react-panel"]']);
+      const pfit = await onScreen(vic.page);
+      check(pa.texts === 7 && pa.icons === 7 && pa.edges === 7 && clean(pa, pfit), `${L} ${id} ${w}x${h}: the spectator's reaction popover (${audited(pa, pfit)})`);
+      await vic.page.screenshot({ path: `${OUT}online-themes-react-${id}-${w}x${h}.png` });
+      await vic.page.keyboard.press('Escape');
+    }
+    await vic.page.setViewportSize({ width: 390, height: 844 });
+    // A player's popover in the same theme, at the player's own size (Uma also at 320), and the bubbles it sends.
+    for (const p of [tia, uma]) {
+      await p.page.click('[data-testid="menu"]');
+      await p.page.click(`[data-testid="theme-opt-${id}"]`);
+      await p.page.keyboard.press('Escape');
+    }
+    for (const [p, w, h] of [
+      [tia, 1440, 900],
+      [uma, 390, 844],
+      [uma, 320, 700],
+    ]) {
+      await p.page.setViewportSize({ width: w, height: h });
+      await p.page.waitForTimeout(150);
+      await p.page.click('[data-testid="react"]');
+      await p.page.waitForSelector('[data-testid="react-panel"]');
+      const pa = await paintAudit(p.page, ['[data-testid="react-panel"]']);
+      const pfit = await onScreen(p.page);
+      check(pa.texts === 7 && pa.icons === 7 && clean(pa, pfit), `${L} ${id} ${w}x${h}: ${p.name}'s reaction popover (${audited(pa, pfit)})`);
+      await p.page.keyboard.press('Escape');
+    }
+    await uma.page.setViewportSize({ width: 390, height: 844 });
+    await uma.page.click('[data-testid="react"]');
+    await uma.page.click('[data-testid="react-thanks"]');
+    await vic.page.click('[data-testid="react"]');
+    await vic.page.click('[data-testid="react-wow"]');
+    await vic.page.waitForSelector('.bubble');
+    await tia.page.waitForSelector('[data-testid="watch-bubble"]');
+    await tia.page.waitForTimeout(400); // past the pop-in
+    const bubbleLooks = await Promise.all(
+      [tia, uma, vic].map(async (p) => ({ name: p.name, a: await paintAudit(p.page, ['.bubble']), c: await bubbleClash(p.page) })),
+    );
+    check(bubbleLooks.every((b) => b.a.texts >= 1 && b.a.fails.length === 0 && b.c.clashes.length === 0), `${L} ${id}: reaction bubbles read and cover no control for Tia, Uma and Vic (${bubbleLooks.map((b) => `${b.name}: ${b.c.bubbles} bubble(s)${b.a.fails.length ? ` ${b.a.fails.join(', ')}` : ''}${b.c.clashes.length ? ` over ${b.c.clashes.join(', ')}` : ''}`).join('; ')})`);
+    await uma.page.screenshot({ path: `${OUT}online-themes-bubbles-${id}-390x844.png` });
+    await tia.page.waitForTimeout(2600); // let the bubbles go before the next theme (and stay under the rate limit)
+  }
+
+  // The phone top bar: the controls share the room chip's row, so online it keeps to two rows at 390 (three at 320),
+  // with every control on screen.
+  for (const [w, h] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    await uma.page.setViewportSize({ width: w, height: h });
+    await uma.page.waitForTimeout(150);
+    const rows = await barRows(uma.page);
+    const fit = await onScreen(uma.page);
+    check(rows <= (w >= 390 ? 2 : 3) && fit.out.length === 0 && fit.sw <= w, `${L} ${w}x${h}: Uma's top bar (room, reactions, watching, log, zoom, Auto, Bot, sound, menu, Quit) takes ${rows} rows, all on screen${fit.out.length ? ` (${fit.out.join(', ')})` : ''}`);
+    await uma.page.screenshot({ path: `${OUT}online-themes-topbar-${w}x${h}.png` });
+  }
+  await uma.page.setViewportSize({ width: 390, height: 844 });
+
+  // ---- Everything at once on Uma's turn: the hint panel and the practice bar open, a player's and a spectator's
+  // reaction arriving, then her line dropping: no bubble over the banner, the hint, the bar or a top-bar control.
+  await uma.page.evaluate(feelSpy);
+  await tia.page.check('[data-testid="autopilot"]');
+  await waitMyTurn(uma.page, 90000);
+  await tia.page.uncheck('[data-testid="autopilot"]');
+  await uma.page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  // A long-press on her rack while online does start a multi-selection (the gesture the next checks rely on).
+  const firstRack = await uma.page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  const vibes0 = await uma.page.evaluate(() => window.__vibes); // the "your turn" buzz may already be counted
+  await longPress(uma.page, `[data-testid="rack"] [data-tile="${firstRack}"]`);
+  const held = await uma.page.$eval('[data-testid="selection-line"]', (e) => e.dataset.mode).catch(() => null);
+  const heldVibes = (await uma.page.evaluate(() => window.__vibes)) - vibes0;
+  check(held === 'select' && heldVibes === 1, `${L}: a touch long-press on Uma's rack starts a multi-selection while she is online, with its tick (${held}, ${heldVibes} vibration)`);
+  await uma.page.keyboard.press('Escape');
+  await uma.page.tap('[data-testid="hint"]');
+  await uma.page.waitForSelector('[data-testid="hint-text"]');
+  await uma.page.tap('[data-testid="practice-toggle"]');
+  await tia.page.click('[data-testid="react"]');
+  await tia.page.click('[data-testid="react-nice"]');
+  await vic.page.click('[data-testid="react"]');
+  await vic.page.click('[data-testid="react-thanks"]');
+  await uma.page.waitForFunction(() => document.querySelectorAll('.bubble').length >= 2, null, { timeout: 5000 }).catch(() => {});
+  const busy = await bubbleClash(uma.page);
+  await uma.page.screenshot({ path: `${OUT}online-themes-busy-390x844.png` });
+  check(busy.bubbles >= 2 && busy.clashes.length === 0 && (await uma.page.isVisible('.coach')) && (await uma.page.isVisible('[data-testid="practice-bar"]')), `${L}: hint panel, practice bar and ${busy.bubbles} reaction bubbles on Uma's phone: nothing overlaps${busy.clashes.length ? ` (${busy.clashes.join(', ')})` : ''}`);
+  await uma.page.waitForTimeout(2700);
+  await uma.page.evaluate(() => ((window.__hold = true), window.__socks.at(-1).close()));
+  await uma.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 5000 });
+  await vic.page.click('[data-testid="react"]');
+  await vic.page.click('[data-testid="react-gg"]');
+  await tia.page.waitForSelector('[data-testid="watch-bubble"]');
+  // While she is offline: practice is left, a long-press does nothing, and nothing vibrates.
+  const vibesBefore = await uma.page.evaluate(() => window.__vibes);
+  await longPress(uma.page, `[data-testid="rack"] [data-tile="${firstRack}"]`);
+  // The release still counts as a tap (a tap picks a rack tile at any time); the long-press itself (its tick, the
+  // multi-select mode) does not happen.
+  const offline = await uma.page.evaluate(() => ({ selected: document.querySelectorAll('.tile.selected').length, sketch: document.querySelector('[data-testid="board"]')?.dataset.sketch ?? null, vibes: window.__vibes }));
+  const banner2 = await bubbleClash(uma.page);
+  await uma.page.screenshot({ path: `${OUT}online-themes-reconnecting-busy-390x844.png` });
+  check(offline.selected <= 1 && offline.sketch === null && offline.vibes === vibesBefore && banner2.clashes.length === 0, `${L}: reconnecting: practice is left, a long-press does not fire (${offline.vibes - vibesBefore} vibrations, ${offline.selected} tile picked by the release), and no bubble covers the banner${banner2.clashes.length ? ` (${banner2.clashes.join(', ')})` : ''}`);
+  await uma.page.keyboard.press('Escape');
+  await uma.page.evaluate(() => (window.__hold = false));
+  await uma.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 10000 });
+
+  // ---- The spectator: no play sounds or vibrations, only the emote cue; a long-press on the table does nothing.
+  // A quick burst of reactions ends in a refusal from the server (a toast, which a player hears and feels).
+  for (let i = 0; i < 5; i++) {
+    await vic.page.click('[data-testid="react"]');
+    await vic.page.click('[data-testid="react-nice"]');
+  }
+  await vic.page.waitForFunction(() => document.querySelector('[data-testid="toast"]')?.textContent.includes('Slow down'), null, { timeout: 5000 }).catch(() => {});
+  await longPress(vic.page, '[data-testid="board"] [data-tile]');
+  const vicFeel = await vic.page.evaluate(() => ({ vibes: window.__vibes, cues: [...new Set(window.__sounds.map((x) => x.cue))], selected: document.querySelectorAll('.tile.selected').length }));
+  check(vicFeel.vibes === 0 && vicFeel.cues.join() === 'emote' && vicFeel.selected === 0, `${L}: spectator Vic, through turns, reactions and refusals, heard only the emote cue (${vicFeel.cues.join(', ')}), felt ${vicFeel.vibes} vibrations, and a long-press on the table selected nothing`);
+  check(vic.errors.length === 0, `${L}: no page errors for Vic ${vic.errors.join(' | ')}`);
+  await vic.ctx.close();
 
   // Nothing about the theme travels: not in what either player sends, not in what they receive.
   const themeWords = /theme|classic|daylight|midnight|sorbet/i;

@@ -1339,7 +1339,8 @@ function PlayerCard(p: {
               {p.remaining}
             </span>
           ) : (
-            p.name.slice(0, 1).toUpperCase()
+            // The initial only repeats the name beside it.
+            <span aria-hidden>{p.name.slice(0, 1).toUpperCase()}</span>
           )}
         </span>
       </span>
