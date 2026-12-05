@@ -26,7 +26,7 @@ describe('colour-vision simulation', () => {
     expect(deltaE(simulate(red, 'tritanopia'), simulate(green, 'tritanopia'))).toBeGreaterThan(typical / 2);
   });
 
-  it('reports the tile colour pairs each theme leaves hard to tell apart (theme colours are not changed here)', () => {
+  it('reports the tile colour pairs each theme leaves hard to tell apart', () => {
     const report = confusedPairs(sheet, THEMES);
     // Printed for the record: which pairs a theme leaves to the shape marks.
     console.info(
@@ -35,7 +35,8 @@ describe('colour-vision simulation', () => {
     // With typical colour vision every theme keeps its four tile colours apart.
     expect(report.filter((p) => p.vision === 'typical')).toEqual([]);
     // The known pairs: coral and amber under red-green deficiencies. Pinned, so a theme change that adds or removes one
-    // shows up here (Classic's tile colours are as shipped: darkening them is a pending owner decision).
+    // shows up here. (Classic's numbers were darkened to 4.5:1; coral sits darker than amber so the pair stays as far
+    // apart for deuteranopia as before, deltaE 8.4 against 8.3.)
     expect(report.map((p) => `${p.theme} ${p.vision} ${p.pair.join('/')}`)).toEqual([
       'classic deuteranopia coral/amber',
       'daylight protanopia coral/amber',
@@ -43,8 +44,9 @@ describe('colour-vision simulation', () => {
       'sorbet protanopia coral/amber',
       'sorbet deuteranopia coral/amber',
     ]);
-    // Classic's tile inks are exactly the shipped ones.
-    expect(TILE_COLOURS.map((c) => colour(sheet, 'classic', `--c-${c}`).slice(0, 3).join(','))).toEqual(['13,138,140', '224,83,47', '185,128,10', '122,62,161']);
+    expect(report.find((p) => p.theme === 'classic' && p.vision === 'deuteranopia')!.deltaE).toBeGreaterThanOrEqual(8);
+    // Classic's tile inks, darkened from the shipped 13,138,140 / 224,83,47 / 185,128,10 (plum unchanged).
+    expect(TILE_COLOURS.map((c) => colour(sheet, 'classic', `--c-${c}`).slice(0, 3).join(','))).toEqual(['12,122,124', '165,53,25', '146,101,8', '122,62,161']);
   });
 
   it('every colour has its own shape, drawn twice (big and beside the number); a joker has its star instead', () => {

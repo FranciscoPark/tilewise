@@ -149,8 +149,7 @@ const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]
  * painted behind it (a disabled control's label 3:1: its own fill and ink), every icon and every live control's edge
  * (its border or its fill, whichever stands out more from what surrounds it) 3:1, the focus ring 3:1 against the
  * surface it is drawn on, and each of `rings` (selection rings, the sketch frame: an outline) 3:1 too. A see-through
- * layer is painted over what lies under it; a gradient counts at its worst stop. Classic's plain button edge is the
- * shipped look, pinned in the unit test (CLASSIC_AS_IS), so a button wearing exactly --btn-edge is not judged there.
+ * layer is painted over what lies under it; a gradient counts at its worst stop.
  */
 const paintAudit = (page, scopes, rings = []) =>
   page.evaluate(
@@ -203,10 +202,7 @@ const paintAudit = (page, scopes, rings = []) =>
       const worst = (fg, at) => Math.min(...behind(at).map((b) => ratio(over(fg, b), b)));
       const name = (e) => e.dataset?.testid || e.getAttribute('aria-label') || (typeof e.className === 'string' ? e.className : e.tagName).trim() || e.tagName;
       const root = getComputedStyle(document.documentElement);
-      const theme = document.documentElement.dataset.theme;
       const focus = parse(root.getPropertyValue('--focus'));
-      const btnEdge = parse(root.getPropertyValue('--btn-edge'));
-      const same = (a, b) => !!a && !!b && a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < 1);
       const els = [...new Set(scopes.flatMap((s) => [...document.querySelectorAll(`${s}, ${s} *`)]))].filter((e) => !e.closest('.tile, .theme-swatch') && shown(e));
       const fails = [];
       const n = { texts: 0, edges: 0, icons: 0, rings: 0 };
@@ -230,8 +226,7 @@ const paintAudit = (page, scopes, rings = []) =>
           const border = parse(cs.borderTopColor);
           const fill = parse(cs.backgroundColor);
           const edge = Math.max(parseFloat(cs.borderTopWidth) > 0 && border ? worst(border, e.parentElement) : 1, fill && fill[3] > 0 ? worst(fill, e.parentElement) : 1);
-          const pinned = theme === 'classic' && same(border, btnEdge);
-          if (edge < 3 && !pinned) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
+          if (edge < 3) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
           const ring = worst(focus, e.parentElement);
           if (ring < 3) fails.push(`focus ring ${name(e)} ${ring.toFixed(2)}`);
         }

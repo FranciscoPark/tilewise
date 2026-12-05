@@ -96,24 +96,6 @@ const ON_BACKING: [string, string, string, number][] = ['--felt-1', '--felt-2'].
   ['--focus', '--bg-a92', felt, 3], // focus rings on the bar's buttons
 ]);
 
-/**
- * Classic is the look the game shipped with and stays exactly as it is, so it is held to what it measures
- * today: these pairs sit under the bar, are pinned here so they cannot slip further, and every other pair passes.
- */
-const CLASSIC_AS_IS: Record<string, number> = {
-  '--on-felt/--felt-1': 3.13,
-  '--on-felt/--felt-2': 3.63,
-  '--btn-edge/--panel': 1.56,
-  '--btn-edge/--panel-2': 1.29,
-  '--btn-edge/--bg': 1.78,
-  '--c-teal/--face-teal': 3.74,
-  '--c-teal/--face-hi-teal': 4.11,
-  '--c-coral/--face-coral': 3.45,
-  '--c-coral/--face-hi-coral': 3.79,
-  '--c-amber/--face-amber': 3.06,
-  '--c-amber/--face-hi-amber': 3.36,
-};
-
 describe('theme token blocks', () => {
   it('has a block for every theme the picker offers', async () => {
     const { THEMES } = await import('../theme.ts');
@@ -159,8 +141,7 @@ describe('contrast in every theme', () => {
         for (const [fg, bg, under] of pairs as [string, string, string?][]) {
           const r = ratio(theme, fg, bg, under);
           const key = `${fg}/${bg}`;
-          if (theme === 'classic' && key in CLASSIC_AS_IS) expect(r, key).toBeGreaterThanOrEqual(CLASSIC_AS_IS[key] - 0.005);
-          else if (r < min) fails.push(`${key} ${r.toFixed(2)}`);
+          if (r < min) fails.push(`${key} ${r.toFixed(2)}`);
         }
       }
       expect(fails).toEqual([]);

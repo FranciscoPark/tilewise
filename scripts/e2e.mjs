@@ -2562,7 +2562,7 @@ if (want('tutorial')) {
 // ---------------------------------------------------------------- colour themes: picker, persistence, every screen, fit
 /** What each theme must paint: page background, the four tile numbers and the accent (turn, selection, primary action). */
 const THEME_LOOK = {
-  classic: { bg: 'rgb(15, 26, 36)', tiles: ['rgb(13, 138, 140)', 'rgb(224, 83, 47)', 'rgb(185, 128, 10)', 'rgb(122, 62, 161)'], accent: 'rgb(240, 184, 74)' },
+  classic: { bg: 'rgb(15, 26, 36)', tiles: ['rgb(12, 122, 124)', 'rgb(165, 53, 25)', 'rgb(146, 101, 8)', 'rgb(122, 62, 161)'], accent: 'rgb(240, 184, 74)' },
   daylight: { bg: 'rgb(239, 231, 217)', tiles: ['rgb(29, 90, 160)', 'rgb(181, 54, 27)', 'rgb(135, 88, 0)', 'rgb(35, 30, 26)'], accent: 'rgb(122, 43, 94)' },
   midnight: { bg: 'rgb(6, 8, 11)', tiles: ['rgb(63, 211, 255)', 'rgb(255, 115, 71)', 'rgb(255, 212, 59)', 'rgb(244, 246, 250)'], accent: 'rgb(200, 245, 60)' },
   sorbet: { bg: 'rgb(255, 243, 236)', tiles: ['rgb(0, 105, 92)', 'rgb(168, 50, 26)', 'rgb(122, 82, 0)', 'rgb(100, 56, 168)'], accent: 'rgb(194, 24, 91)' },
@@ -2627,8 +2627,7 @@ const controlsFit = (page, scope, { vertical = true } = {}) =>
  * painted behind it (a disabled control's label 3:1: its own fill and ink), every icon and every live control's edge
  * (its border or its fill, whichever stands out more from what surrounds it) 3:1, the focus ring 3:1 against the
  * surface it is drawn on, and each of `rings` (selection rings, the sketch frame: an outline) 3:1 too. A see-through
- * layer is painted over what lies under it; a gradient counts at its worst stop. Classic's plain button edge is the
- * shipped look, pinned in the unit test (CLASSIC_AS_IS), so a button wearing exactly --btn-edge is not judged there.
+ * layer is painted over what lies under it; a gradient counts at its worst stop.
  */
 const paintAudit = (page, scopes, rings = []) =>
   page.evaluate(
@@ -2681,10 +2680,7 @@ const paintAudit = (page, scopes, rings = []) =>
       const worst = (fg, at) => Math.min(...behind(at).map((b) => ratio(over(fg, b), b)));
       const name = (e) => e.dataset?.testid || e.getAttribute('aria-label') || (typeof e.className === 'string' ? e.className : e.tagName).trim() || e.tagName;
       const root = getComputedStyle(document.documentElement);
-      const theme = document.documentElement.dataset.theme;
       const focus = parse(root.getPropertyValue('--focus'));
-      const btnEdge = parse(root.getPropertyValue('--btn-edge'));
-      const same = (a, b) => !!a && !!b && a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < 1);
       const els = [...new Set(scopes.flatMap((s) => [...document.querySelectorAll(`${s}, ${s} *`)]))].filter((e) => !e.closest('.tile, .theme-swatch') && shown(e));
       const fails = [];
       const n = { texts: 0, edges: 0, icons: 0, rings: 0 };
@@ -2708,8 +2704,7 @@ const paintAudit = (page, scopes, rings = []) =>
           const border = parse(cs.borderTopColor);
           const fill = parse(cs.backgroundColor);
           const edge = Math.max(parseFloat(cs.borderTopWidth) > 0 && border ? worst(border, e.parentElement) : 1, fill && fill[3] > 0 ? worst(fill, e.parentElement) : 1);
-          const pinned = theme === 'classic' && same(border, btnEdge);
-          if (edge < 3 && !pinned) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
+          if (edge < 3) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
           const ring = worst(focus, e.parentElement);
           if (ring < 3) fails.push(`focus ring ${name(e)} ${ring.toFixed(2)}`);
         }

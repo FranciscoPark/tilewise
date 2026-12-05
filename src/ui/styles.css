@@ -55,9 +55,11 @@
   --note-ink: #ffe8b0;
   --bubble: #fff7e0;
   --bubble-ink: #2a1f14;
-  --c-teal: #0d8a8c;
-  --c-coral: #e0532f;
-  --c-amber: #b9800a;
+  /* Tile numbers: 4.5:1 or better on the tile face (teal, coral and amber darkened from #0d8a8c, #e0532f, #b9800a).
+   * Coral sits darker than amber so the two still differ in lightness for red-green colour blindness. */
+  --c-teal: #0c7a7c;
+  --c-coral: #a53519;
+  --c-amber: #926508;
   --c-plum: #7a3ea1;
   /* Translucent tints of the colours above (name-aN = N% opacity); a theme swaps them with their base. */
   --shade-a18: rgba(0, 0, 0, 0.18);
@@ -76,6 +78,7 @@
   --sheen-a12: rgba(255, 255, 255, 0.12);
   --sheen-a28: rgba(255, 255, 255, 0.28);
   --sheen-a42: rgba(255, 255, 255, 0.42);
+  --sheen-a60: rgba(255, 255, 255, 0.6);
   --sheen-a70: rgba(255, 255, 255, 0.7);
   --accent-a8: rgba(240, 184, 74, 0.08);
   --accent-a12: rgba(240, 184, 74, 0.12);
@@ -111,8 +114,9 @@
   --few-strong-a30: rgba(165, 110, 255, 0.3);
   --few-strong-a40: rgba(165, 110, 255, 0.4);
   --few-strong-a45: rgba(165, 110, 255, 0.45);
-  /* Roles a theme can repoint; in Classic each one is the colour it always was. */
-  --btn-edge: var(--line);
+  /* Roles a theme can repoint; in Classic each one is the colour it always was, except where noted. */
+  /* A button's edge: 3:1 on the page, the panels and the cards (Classic's was the faint --line). */
+  --btn-edge: #6a84a0;
   /* Emphasis that is not the turn, the primary action or the selection: icons, links, codes, places. */
   --mark: var(--accent);
   --mark-ink: var(--accent-ink);
@@ -124,7 +128,8 @@
   --felt-line: var(--sheen-a7);
   --board-rim: var(--sheen-a6);
   --board-depth: var(--shade-a35);
-  --on-felt: var(--sheen-a42);
+  /* Text on the felt (the empty table's line): 4.5:1 (Classic's was 42% white). */
+  --on-felt: var(--sheen-a60);
   --tray: var(--shade-a18);
   --handle: var(--sheen-a28);
   --handle-bg: var(--sheen-a7);
@@ -2738,6 +2743,7 @@ button.guided {
   --sheen-a12: color-mix(in srgb, var(--sheen) 12%, transparent);
   --sheen-a28: color-mix(in srgb, var(--sheen) 28%, transparent);
   --sheen-a42: color-mix(in srgb, var(--sheen) 42%, transparent);
+  --sheen-a60: color-mix(in srgb, var(--sheen) 60%, transparent);
   --sheen-a70: color-mix(in srgb, var(--sheen) 70%, transparent);
   --accent-a8: color-mix(in srgb, var(--accent) 8%, transparent);
   --accent-a12: color-mix(in srgb, var(--accent) 12%, transparent);
