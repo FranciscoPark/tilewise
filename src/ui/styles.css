@@ -1,8 +1,9 @@
 /* Hallmark · checked: 2026-12-05 · genre: playful (given) · shape: app screen
  * floor: 2 FAIL (10a, table glide: left/top/width set inline by the layout code) · fixed: 15 (4, 7a, 10a, 20, 26b, 30a, 34, 39a, 39b, 40, 48, 67, F3, F6, F23, F24) · structural: none
  * built: the project · redesign: polish · v2.0.0 */
-:root {
-  /* Every colour the game paints comes from this block; a theme swaps these values. */
+:root,
+[data-theme] {
+  /* Every colour the game paints comes from this block; a theme swaps these values (see "themes" at the end). */
   --bg: #0f1a24;
   --bg-glow: #1c3a4f;
   --panel: #182634;
@@ -110,9 +111,67 @@
   --few-strong-a30: rgba(165, 110, 255, 0.3);
   --few-strong-a40: rgba(165, 110, 255, 0.4);
   --few-strong-a45: rgba(165, 110, 255, 0.45);
+  /* Roles a theme can repoint; in Classic each one is the colour it always was. */
+  --btn-edge: var(--line);
+  /* Emphasis that is not the turn, the primary action or the selection: icons, links, codes, places. */
+  --mark: var(--accent);
+  --mark-ink: var(--accent-ink);
+  --back-face: var(--accent);
+  --recent: var(--accent-a85);
+  --ring-track: var(--sheen-a8);
+  --meter-track: var(--sheen-a12);
+  --felt-dot: var(--sheen-a5);
+  --felt-line: var(--sheen-a7);
+  --board-rim: var(--sheen-a6);
+  --board-depth: var(--shade-a35);
+  --on-felt: var(--sheen-a42);
+  --tray: var(--shade-a18);
+  --handle: var(--sheen-a28);
+  --handle-bg: var(--sheen-a7);
+  --note-bg: var(--shade-a55);
+  --rack-rim: var(--sheen-a6);
+  --ledge: var(--sheen-a7);
+  --ledge-shade: var(--shade-a28);
+  --hover-tint: var(--sheen-a4);
+  --stripe: var(--sheen-a2_5);
+  --tile-drop: var(--shade-a35);
+  --tile-rim: transparent;
+  /* Outline of the small tile icon beside a tile count: 3:1 on the card. */
+  --mini-rim: transparent;
+  /* Per-colour tile faces: plain faces unless a theme tints them. */
+  --face-teal: var(--face);
+  --face-hi-teal: var(--face-hi);
+  --face-edge-teal: var(--face-edge);
+  --face-coral: var(--face);
+  --face-hi-coral: var(--face-hi);
+  --face-edge-coral: var(--face-edge);
+  --face-amber: var(--face);
+  --face-hi-amber: var(--face-hi);
+  --face-edge-amber: var(--face-edge);
+  --face-plum: var(--face);
+  --face-hi-plum: var(--face-hi);
+  --face-edge-plum: var(--face-edge);
+  /* Avatar fills: hsl(player hue, saturation, lightness). */
+  --av-s: 42%;
+  --av-l: 34%;
+  --av-ink-s: 70%;
+  --av-ink-l: 90%;
+  --dot-s: 55%;
+  --dot-l: 55%;
+  /* Type and shape. */
+  --font: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-ui: var(--font);
+  --tile-font: var(--font);
+  --tile-weight: 800;
+  --tile-r: 0.16;
+  --tile-rim-w: 0px;
+  --tile-bar: 0.35;
+  --r-btn: 9px;
+  /* Corner scale for cards, panels, the table and the rack. */
+  --r-k: 1;
   --tw: 40px;
   --rtw: 42px;
-  font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font);
   color: var(--text);
   background: var(--bg);
   color-scheme: dark;
@@ -147,9 +206,9 @@ input {
 }
 button {
   cursor: pointer;
-  border: 1px solid var(--line);
+  border: 1px solid var(--btn-edge);
   background: var(--panel-2);
-  border-radius: 9px;
+  border-radius: var(--r-btn);
   padding: 7px 12px;
   white-space: nowrap;
 }
@@ -201,11 +260,12 @@ button.primary:disabled {
   width: var(--tw);
   height: var(--h);
   flex: none;
-  border-radius: calc(var(--tw) * 0.16);
+  border-radius: calc(var(--tw) * var(--tile-r));
   background: linear-gradient(180deg, var(--face-hi), var(--face));
   box-shadow:
     0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-    0 calc(var(--tw) * 0.1) calc(var(--tw) * 0.18) var(--shade-a35);
+    0 calc(var(--tw) * 0.1) calc(var(--tw) * 0.18) var(--tile-drop),
+    inset 0 0 0 var(--tile-rim-w) var(--tile-rim);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -216,7 +276,8 @@ button.primary:disabled {
   cursor: grab;
 }
 .tile .num {
-  font-weight: 800;
+  font-family: var(--tile-font);
+  font-weight: var(--tile-weight);
   font-variant-numeric: tabular-nums;
   font-size: calc(var(--tw) * 0.56);
   line-height: 1;
@@ -238,7 +299,7 @@ button.primary:disabled {
   height: 2px;
   border-radius: 2px;
   background: var(--tc);
-  opacity: 0.35;
+  opacity: var(--tile-bar);
 }
 .c-teal {
   --tc: var(--c-teal);
@@ -289,7 +350,7 @@ button.primary:disabled {
   width: min(460px, 100%);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: calc(18px * var(--r-k));
   padding: 24px;
   display: grid;
   gap: 16px;
@@ -345,8 +406,8 @@ h2 {
   gap: 8px;
   min-height: 190px;
   padding: 24px 18px;
-  border-radius: 16px;
-  border: 2px solid var(--line);
+  border-radius: calc(16px * var(--r-k));
+  border: 2px solid var(--btn-edge);
   background: var(--panel-2);
   white-space: normal;
   text-align: center;
@@ -354,7 +415,7 @@ h2 {
 }
 .mode-card:hover:not(:disabled),
 .mode-card:focus-visible {
-  border-color: var(--accent);
+  border-color: var(--mark);
   transform: translateY(-2px);
 }
 .mode-card:active:not(:disabled) {
@@ -363,7 +424,7 @@ h2 {
 .mode-icon {
   display: grid;
   line-height: 1;
-  color: var(--accent);
+  color: var(--mark);
 }
 .mode-icon .icon {
   width: 34px;
@@ -433,8 +494,8 @@ h2 {
 }
 .notice.invite {
   color: var(--text);
-  background: var(--accent-a14);
-  border: 1px solid var(--accent-a45);
+  background: color-mix(in srgb, var(--mark) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mark) 45%, transparent);
   border-radius: 9px;
   padding: 10px 12px;
 }
@@ -457,7 +518,7 @@ h2 {
 .field select {
   background: var(--bg);
   border: 1px solid var(--field-edge);
-  border-radius: 9px;
+  border-radius: var(--r-btn);
   padding: 9px 10px;
   width: 100%;
 }
@@ -561,10 +622,10 @@ h2 {
   padding: 5px 10px;
 }
 .zoom button:first-child {
-  border-radius: 9px 0 0 9px;
+  border-radius: var(--r-btn) 0 0 var(--r-btn);
 }
 .zoom button:last-child {
-  border-radius: 0 9px 9px 0;
+  border-radius: 0 var(--r-btn) var(--r-btn) 0;
 }
 .toggle {
   display: flex;
@@ -579,12 +640,14 @@ h2 {
   width: 10px;
   height: 14px;
   border-radius: 2px;
-  background: linear-gradient(135deg, var(--accent), var(--back-edge));
+  background: linear-gradient(135deg, var(--back-face), var(--back-edge));
   vertical-align: -2px;
 }
 .mini-tile {
   background: linear-gradient(180deg, var(--face-hi), var(--face));
-  box-shadow: 0 1.5px 0 var(--face-edge);
+  box-shadow:
+    inset 0 0 0 1px var(--mini-rim),
+    0 1.5px 0 var(--face-edge);
 }
 
 /* ---- players column ---- */
@@ -614,7 +677,7 @@ h2 {
   padding: 6px 10px 6px 6px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: calc(14px * var(--r-k));
   overflow: hidden;
   transition:
     border-color 0.2s,
@@ -650,7 +713,7 @@ h2 {
 }
 .ring-track {
   fill: none;
-  stroke: var(--sheen-a8);
+  stroke: var(--ring-track);
   stroke-width: 3;
 }
 .ring-prog {
@@ -683,12 +746,12 @@ h2 {
   height: calc(var(--ring) - 14px);
   font-size: calc(var(--ring) * 0.34);
   border: none;
-  background: hsl(var(--hue, 205) 42% 34%);
-  color: hsl(var(--hue, 205) 70% 90%);
+  background: hsl(var(--hue, 205) var(--av-s) var(--av-l));
+  color: hsl(var(--hue, 205) var(--av-ink-s) var(--av-ink-l));
 }
 .pcard.mine .ring .avatar {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--mark);
+  color: var(--mark-ink);
 }
 .ring-num {
   font-variant-numeric: tabular-nums;
@@ -754,11 +817,11 @@ h2 {
   min-height: 0;
   margin: 10px 10px 10px 0;
   overflow: auto;
-  border-radius: 16px;
+  border-radius: calc(16px * var(--r-k));
   background:
-    radial-gradient(circle at 1px 1px, var(--sheen-a5) 1px, transparent 0) 0 0 / 18px 18px,
+    radial-gradient(circle at 1px 1px, var(--felt-dot) 1px, transparent 0) 0 0 / 18px 18px,
     radial-gradient(ellipse at 50% 40%, var(--felt-1), var(--felt-2));
-  box-shadow: inset 0 0 0 1px var(--sheen-a6), inset 0 10px 40px var(--shade-a35);
+  box-shadow: inset 0 0 0 1px var(--board-rim), inset 0 10px 40px var(--board-depth);
 }
 .table-grid {
   /* A free placement surface: a grid of tile-sized cells (--cw x --ch). Sets are absolutely placed on it. */
@@ -768,8 +831,8 @@ h2 {
 }
 .table-grid.editing.dragging {
   background-image:
-    linear-gradient(90deg, var(--sheen-a7) 1px, transparent 1px),
-    linear-gradient(180deg, var(--sheen-a7) 1px, transparent 1px);
+    linear-gradient(90deg, var(--felt-line) 1px, transparent 1px),
+    linear-gradient(180deg, var(--felt-line) 1px, transparent 1px);
   background-size: var(--cw) var(--ch);
 }
 .set {
@@ -787,7 +850,7 @@ h2 {
   position: absolute;
   inset: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16) 1px 0 1px;
   border-radius: calc(var(--tw) * 0.2);
-  background: var(--shade-a18);
+  background: var(--tray);
   border: 1px dashed transparent;
   pointer-events: none;
 }
@@ -825,7 +888,7 @@ h2 {
   top: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16 - max(10px, var(--tw) * 0.26) - 2px);
   height: max(10px, var(--tw) * 0.26);
   border-radius: 6px;
-  background: repeating-linear-gradient(90deg, var(--sheen-a28) 0 2px, transparent 2px 5px) center / 60% 3px no-repeat, var(--sheen-a7);
+  background: repeating-linear-gradient(90deg, var(--handle) 0 2px, transparent 2px 5px) center / 60% 3px no-repeat, var(--handle-bg);
   cursor: grab;
   touch-action: none;
   opacity: 0.55;
@@ -866,7 +929,7 @@ h2 {
 .slot.recent .tile {
   box-shadow:
     0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-    0 0 0 2px var(--accent-a85);
+    0 0 0 2px var(--recent);
 }
 .slot.fresh .tile {
   box-shadow:
@@ -906,7 +969,7 @@ h2 {
   color: var(--bad-ink);
 }
 .set-note {
-  background: var(--shade-a55);
+  background: var(--note-bg);
   color: var(--note-ink);
   font-weight: 500;
 }
@@ -926,7 +989,7 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--sheen-a42);
+  color: var(--on-felt);
   padding: 30px;
   text-align: center;
   pointer-events: none;
@@ -980,7 +1043,7 @@ h2 {
   border: none;
   background: none;
   padding: 0 6px;
-  color: var(--accent);
+  color: var(--mark);
   text-decoration: underline;
   font-size: 13px;
 }
@@ -992,7 +1055,7 @@ h2 {
   width: 120px;
   height: 8px;
   border-radius: 99px;
-  background: var(--sheen-a12);
+  background: var(--meter-track);
   overflow: hidden;
 }
 .meld-fill {
@@ -1042,10 +1105,10 @@ h2 {
   overflow-x: auto;
   overflow-y: hidden;
   padding: 4px var(--pad) 6px;
-  border-radius: 14px;
+  border-radius: calc(14px * var(--r-k));
   background: linear-gradient(180deg, var(--rack-1), var(--rack-2));
   box-shadow:
-    inset 0 1px 0 var(--sheen-a6),
+    inset 0 1px 0 var(--rack-rim),
     inset 0 -2px 6px var(--shade-a35),
     0 2px 8px var(--shade-a30);
   scrollbar-width: thin;
@@ -1067,8 +1130,8 @@ h2 {
   padding: 4px 0 7px;
   border-radius: 8px;
   background:
-    linear-gradient(180deg, var(--sheen-a7), var(--sheen-a7)) bottom / 100% 1px no-repeat,
-    linear-gradient(180deg, transparent, var(--shade-a28)) bottom / 100% 7px no-repeat;
+    linear-gradient(180deg, var(--ledge), var(--ledge)) bottom / 100% 1px no-repeat,
+    linear-gradient(180deg, transparent, var(--ledge-shade)) bottom / 100% 7px no-repeat;
   transition: background-color 0.12s ease;
 }
 .rack-row.hover {
@@ -1090,7 +1153,7 @@ h2 {
   width: var(--tw);
   height: var(--row);
   transform: translateX(-50%);
-  border-radius: calc(var(--tw) * 0.16);
+  border-radius: calc(var(--tw) * var(--tile-r));
   border: 2px dashed var(--accent-a75);
   background: var(--accent-a14);
   pointer-events: none;
@@ -1174,7 +1237,7 @@ h2 {
   align-content: center;
   gap: 0;
   padding: 4px;
-  border-radius: 14px;
+  border-radius: calc(14px * var(--r-k));
   border: 2px solid var(--accent);
   background: linear-gradient(180deg, var(--accent-a24), var(--accent-a8));
   color: var(--accent);
@@ -1255,7 +1318,7 @@ h2 {
   overflow: auto;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: calc(18px * var(--r-k));
   padding: 22px;
 }
 .results h2 {
@@ -1282,7 +1345,7 @@ h2 {
   background: var(--panel-2);
 }
 .standings li.first {
-  background: linear-gradient(90deg, var(--accent-a28), var(--panel-2));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--mark) 28%, transparent), var(--panel-2));
 }
 .you-tag {
   font-weight: 400;
@@ -1290,7 +1353,7 @@ h2 {
 }
 .place {
   font-weight: 800;
-  color: var(--accent);
+  color: var(--mark);
 }
 .who {
   display: grid;
@@ -1373,7 +1436,7 @@ h2 {
   flex: none;
   gap: 5px;
   padding: 3px 6px 3px 3px;
-  border-radius: 10px;
+  border-radius: calc(10px * var(--r-k));
 }
 .game.compact .ring {
   --ring: 32px;
@@ -1465,7 +1528,7 @@ h2 {
   min-width: 64px;
   grid-auto-flow: column;
   gap: 4px;
-  border-radius: 10px;
+  border-radius: calc(10px * var(--r-k));
 }
 .game.compact .draw-btn .plus {
   font-size: 24px;
@@ -1496,7 +1559,7 @@ h2 {
 .link-row input {
   background: var(--bg);
   border: 1px solid var(--field-edge);
-  border-radius: 9px;
+  border-radius: var(--r-btn);
   padding: 7px 10px;
   min-width: 0;
   width: 100%;
@@ -1531,7 +1594,7 @@ h2 {
   font-size: 40px;
   letter-spacing: 0.18em;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
+  color: var(--mark);
 }
 .seat-list {
   list-style: none;
@@ -1578,8 +1641,8 @@ h2 {
   white-space: nowrap;
 }
 .chip.you {
-  color: var(--accent);
-  border-color: var(--accent-a50);
+  color: var(--mark);
+  border-color: color-mix(in srgb, var(--mark) 50%, transparent);
 }
 .chip.host {
   color: var(--good);
@@ -1609,7 +1672,7 @@ h2 {
   font-size: 13px;
   padding: 4px 9px;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--mark);
   background: transparent;
 }
 .board.live {
@@ -1627,7 +1690,7 @@ h2 {
   padding: 2px 10px;
   border-radius: 99px;
   background: var(--bg-a85);
-  color: var(--accent);
+  color: var(--mark);
 }
 .net-banner {
   position: fixed;
@@ -1821,7 +1884,7 @@ h2 {
   100% {
     box-shadow:
       0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-      0 0 0 2px var(--accent-a85);
+      0 0 0 2px var(--recent);
   }
 }
 button.log {
@@ -1835,7 +1898,7 @@ button.log {
   font-size: 13px;
 }
 button.log:hover {
-  background: var(--sheen-a4);
+  background: var(--hover-tint);
 }
 .log-btn {
   padding: 5px 10px;
@@ -1854,7 +1917,7 @@ button.log:hover {
   flex-direction: column;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: calc(14px * var(--r-k));
   box-shadow: 0 18px 50px var(--shade-a50);
 }
 .log-panel header {
@@ -1883,11 +1946,11 @@ button.log:hover {
   font-size: 14px;
 }
 .log-panel li:nth-child(odd) {
-  background: var(--sheen-a2_5);
+  background: var(--stripe);
 }
 .log-panel li.k-out,
 .log-panel li.k-blocked {
-  color: var(--accent);
+  color: var(--mark);
   font-weight: 700;
 }
 .log-panel li.k-draw,
@@ -1903,7 +1966,7 @@ button.log:hover {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: hsl(var(--hue, 205) 55% 55%);
+  background: hsl(var(--hue, 205) var(--dot-s) var(--dot-l));
 }
 .log-empty {
   padding: 14px;
@@ -1992,7 +2055,7 @@ button.log:hover {
   font-size: 22px;
   letter-spacing: 0.18em;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
+  color: var(--mark);
 }
 .pin-input {
   margin-top: 6px;
@@ -2012,7 +2075,7 @@ button.log:hover {
   z-index: 35;
   min-width: 240px;
   padding: 10px;
-  border-radius: 12px;
+  border-radius: calc(12px * var(--r-k));
   background: var(--panel);
   border: 1px solid var(--line);
   box-shadow: 0 14px 40px var(--shade-a50);
@@ -2099,7 +2162,7 @@ button.log:hover {
   padding: 8px 12px;
   border-radius: 12px;
   background: var(--bg-a92);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--mark);
   font-size: 14px;
   white-space: nowrap;
   height: max-content;
@@ -2154,7 +2217,7 @@ button.tiny,
   border-bottom: 1px solid var(--line);
 }
 .scoreboard tr.you th {
-  color: var(--accent);
+  color: var(--mark);
 }
 .scoreboard td.won {
   color: var(--good);
@@ -2164,7 +2227,7 @@ button.tiny,
   color: var(--bad);
 }
 .scoreboard tr.lead td.total {
-  color: var(--accent);
+  color: var(--mark);
   font-weight: 800;
 }
 /* Phone width: the notice wraps; the log button and menu shrink to icons. */
@@ -2292,8 +2355,8 @@ button.tiny,
   min-width: 20px;
   padding: 0 6px;
   border-radius: 99px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--mark);
+  color: var(--mark-ink);
   font-size: 12px;
   font-weight: 800;
   line-height: 18px;
@@ -2341,9 +2404,9 @@ button.tiny,
   max-height: 42dvh;
   overflow: auto;
   padding: 12px 16px;
-  border-radius: 14px;
+  border-radius: calc(14px * var(--r-k));
   background: var(--panel);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--mark);
   box-shadow: 0 8px 24px var(--shade-a45);
   font-size: 14px;
   line-height: 1.4;
@@ -2360,7 +2423,7 @@ button.tiny,
   gap: 8px;
   margin: 0;
   font-size: 15px;
-  color: var(--accent);
+  color: var(--mark);
 }
 .coach.miss .coach-title {
   color: var(--bad);
@@ -2508,8 +2571,8 @@ button.guided {
   gap: 4px 12px;
   width: 100%;
   padding: 12px 16px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
+  border-radius: calc(14px * var(--r-k));
+  border: 1px solid var(--btn-edge);
   background: var(--panel);
   text-align: left;
   transition: border-color 0.15s;
@@ -2517,7 +2580,7 @@ button.guided {
 .tutorial-entry .icon {
   width: 22px;
   height: 22px;
-  color: var(--accent);
+  color: var(--mark);
 }
 .tutorial-entry-title {
   font-size: 17px;
@@ -2531,7 +2594,7 @@ button.guided {
   white-space: normal;
 }
 .tutorial-entry:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--mark);
 }
 @media (max-width: 560px) {
   .tutorial-entry {
@@ -2581,14 +2644,14 @@ button.guided {
   border-bottom: 1px solid var(--line);
 }
 .net-banner.net-calm b {
-  color: var(--accent);
+  color: var(--mark);
 }
 .net-pulse {
   flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--mark);
   animation: net-pulse 1.4s ease-in-out infinite;
 }
 @keyframes net-pulse {
@@ -2638,4 +2701,450 @@ button.guided {
 /* While a seat is offline, that matters more than its meld status (and the card has no room for both). */
 .pcard:has(.seat-offline) .pcard-meta > .badge:not(.few) {
   display: none;
+}
+
+/* ------------------------------ themes ------------------------------ */
+/*
+ * A theme is one [data-theme] token block: it sets every colour token of the :root block (the unit test
+ * checks that) plus the type and shape tokens it changes. The page's theme sits on <html>; the picker's
+ * preview swatches carry their own data-theme, so each one shows its theme live, in any theme.
+ * Classic is the :root block itself.
+ */
+/* The see-through tints follow their base colour (Classic spells them out in :root). */
+[data-theme]:not([data-theme='classic']) {
+  --shade-a18: color-mix(in srgb, var(--shade) 18%, transparent);
+  --shade-a28: color-mix(in srgb, var(--shade) 28%, transparent);
+  --shade-a30: color-mix(in srgb, var(--shade) 30%, transparent);
+  --shade-a35: color-mix(in srgb, var(--shade) 35%, transparent);
+  --shade-a45: color-mix(in srgb, var(--shade) 45%, transparent);
+  --shade-a50: color-mix(in srgb, var(--shade) 50%, transparent);
+  --shade-a55: color-mix(in srgb, var(--shade) 55%, transparent);
+  --sheen-a2_5: color-mix(in srgb, var(--sheen) 2.5%, transparent);
+  --sheen-a4: color-mix(in srgb, var(--sheen) 4%, transparent);
+  --sheen-a5: color-mix(in srgb, var(--sheen) 5%, transparent);
+  --sheen-a6: color-mix(in srgb, var(--sheen) 6%, transparent);
+  --sheen-a7: color-mix(in srgb, var(--sheen) 7%, transparent);
+  --sheen-a8: color-mix(in srgb, var(--sheen) 8%, transparent);
+  --sheen-a12: color-mix(in srgb, var(--sheen) 12%, transparent);
+  --sheen-a28: color-mix(in srgb, var(--sheen) 28%, transparent);
+  --sheen-a42: color-mix(in srgb, var(--sheen) 42%, transparent);
+  --sheen-a70: color-mix(in srgb, var(--sheen) 70%, transparent);
+  --accent-a8: color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-a12: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-a14: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-a22: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-a24: color-mix(in srgb, var(--accent) 24%, transparent);
+  --accent-a25: color-mix(in srgb, var(--accent) 25%, transparent);
+  --accent-a28: color-mix(in srgb, var(--accent) 28%, transparent);
+  --accent-a30: color-mix(in srgb, var(--accent) 30%, transparent);
+  --accent-a35: color-mix(in srgb, var(--accent) 35%, transparent);
+  --accent-a45: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-a50: color-mix(in srgb, var(--accent) 50%, transparent);
+  --accent-a60: color-mix(in srgb, var(--accent) 60%, transparent);
+  --accent-a70: color-mix(in srgb, var(--accent) 70%, transparent);
+  --accent-a75: color-mix(in srgb, var(--accent) 75%, transparent);
+  --accent-a85: color-mix(in srgb, var(--accent) 85%, transparent);
+  --good-a40: color-mix(in srgb, var(--good) 40%, transparent);
+  --good-a45: color-mix(in srgb, var(--good) 45%, transparent);
+  --good-a55: color-mix(in srgb, var(--good) 55%, transparent);
+  --good-a95: color-mix(in srgb, var(--good) 95%, transparent);
+  --bad-a18: color-mix(in srgb, var(--bad) 18%, transparent);
+  --bad-a20: color-mix(in srgb, var(--bad) 20%, transparent);
+  --bad-a45: color-mix(in srgb, var(--bad) 45%, transparent);
+  --bad-a70: color-mix(in srgb, var(--bad) 70%, transparent);
+  --bg-a85: color-mix(in srgb, var(--bg) 85%, transparent);
+  --bg-a92: color-mix(in srgb, var(--bg) 92%, transparent);
+  --glow-a0: color-mix(in srgb, var(--glow) 0%, transparent);
+  --glow-a45: color-mix(in srgb, var(--glow) 45%, transparent);
+  --glow-a75: color-mix(in srgb, var(--glow) 75%, transparent);
+  --glow-a90: color-mix(in srgb, var(--glow) 90%, transparent);
+  --few-a16: color-mix(in srgb, var(--few) 16%, transparent);
+  --few-a70: color-mix(in srgb, var(--few) 70%, transparent);
+  --few-strong-a30: color-mix(in srgb, var(--few-strong) 30%, transparent);
+  --few-strong-a40: color-mix(in srgb, var(--few-strong) 40%, transparent);
+  --few-strong-a45: color-mix(in srgb, var(--few-strong) 45%, transparent);
+}
+
+/* Daylight: a card table by a window. Paper panels, a light oak table, ivory tiles printed in ink, serif type, small radii; an aubergine accent. */
+[data-theme='daylight'] {
+  --bg: #efe7d9;
+  --bg-glow: #f8f3ea;
+  --panel: #fbf7ef;
+  --panel-2: #f4ecdf;
+  --line: #ddd0bb;
+  --field-edge: #8f7c64;
+  --btn-edge: #8f7c64;
+  --text: #2a2119;
+  --muted: #65553f;
+  --accent: #7a2b5e;
+  --accent-hi: #69204f;
+  --accent-ink: #ffffff;
+  --focus: #2a2119;
+  --good: #2c6e49;
+  --good-ink: #ffffff;
+  --bad: #b3261e;
+  --bad-ink: #ffffff;
+  --bad-surface: #fbe9e6;
+  --bad-text: #7a1a14;
+  --off: #e8dfcf;
+  --off-ink: #7a6a55;
+  --few: #00706a;
+  --few-strong: #00544f;
+  --few-edge: #00544f;
+  --few-ink: #ffffff;
+  --sheen: #ffffff;
+  --shade: #3c2814;
+  --scrim: rgba(42, 33, 25, 0.45);
+  --glow: #fff4cf;
+  --felt-1: #e2c9a2;
+  --felt-2: #cfad7f;
+  --rack-1: #d2b083;
+  --rack-2: #c29c6c;
+  --face: #fffaf0;
+  --face-hi: #ffffff;
+  --face-edge: #c9b493;
+  --back-edge: #4a3220;
+  --joker-face-hi: #fff6dc;
+  --joker-face: #f3dfae;
+  --joker-face-edge: #e6c98a;
+  --joker-ink: #2a2119;
+  --joker-mark: #b5361b;
+  --joker-mark-edge: #5a1a0b;
+  --note-ink: #fbf7ef;
+  --bubble: #2a2119;
+  --bubble-ink: #fbf7ef;
+  --c-teal: #1d5aa0;
+  --c-coral: #b5361b;
+  --c-amber: #875800;
+  --c-plum: #231e1a;
+  --mark: #2a2119;
+  --mark-ink: #fbf7ef;
+  --back-face: #7a5534;
+  --mini-rim: #8f7c64;
+  --recent: #2a2119;
+  --ring-track: rgba(42, 33, 25, 0.14);
+  --meter-track: rgba(42, 33, 25, 0.14);
+  --felt-dot: rgba(90, 55, 20, 0.08);
+  --felt-line: rgba(90, 55, 20, 0.14);
+  --board-rim: rgba(90, 55, 20, 0.28);
+  --board-depth: rgba(90, 55, 20, 0.12);
+  --on-felt: #4f3416;
+  --tray: rgba(90, 55, 20, 0.12);
+  --handle: rgba(60, 35, 10, 0.5);
+  --handle-bg: rgba(90, 55, 20, 0.1);
+  --note-bg: #2a2119;
+  --rack-rim: rgba(255, 255, 255, 0.35);
+  --ledge: rgba(60, 35, 10, 0.35);
+  --ledge-shade: rgba(60, 35, 10, 0.18);
+  --hover-tint: rgba(42, 33, 25, 0.06);
+  --stripe: rgba(42, 33, 25, 0.035);
+  --tile-drop: rgba(70, 45, 15, 0.25);
+  --av-s: 38%;
+  --av-l: 84%;
+  --av-ink-s: 38%;
+  --av-ink-l: 24%;
+  --dot-s: 45%;
+  --dot-l: 45%;
+  --font: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, ui-serif, serif;
+  /* The serif runs wide: controls use the system sans, so the phone top bar still fits. */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tile-font: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, ui-serif, serif;
+  --tile-weight: 700;
+  --tile-r: 0.1;
+  --r-btn: 6px;
+  --r-k: 0.6;
+  color-scheme: light;
+}
+
+/* Midnight: high contrast after dark. Near-black slate, dark glass tiles with bright numbers, monospace numerals, square corners, flat 1px rims; a lime accent. */
+[data-theme='midnight'] {
+  --bg: #06080b;
+  --bg-glow: #111823;
+  --panel: #0f1319;
+  --panel-2: #171c24;
+  --line: #262d38;
+  --field-edge: #6c7789;
+  --btn-edge: #6c7789;
+  --text: #f2f5f9;
+  --muted: #a3adbc;
+  --accent: #c8f53c;
+  --accent-hi: #dcff6e;
+  --accent-ink: #141c00;
+  --focus: #f2f5f9;
+  --good: #3ddc97;
+  --good-ink: #03231a;
+  --bad: #ff5d6c;
+  --bad-ink: #2a0006;
+  --bad-surface: #2a0d12;
+  --bad-text: #ffd6da;
+  --off: #161b22;
+  --off-ink: #6f7a8b;
+  --few: #b69cff;
+  --few-strong: #9b78ff;
+  --few-edge: #dcd0ff;
+  --few-ink: #12062e;
+  --sheen: #ffffff;
+  --shade: #000000;
+  --scrim: rgba(0, 0, 0, 0.75);
+  --glow: #ffffff;
+  --felt-1: #121821;
+  --felt-2: #0b0f15;
+  --rack-1: #0b0e13;
+  --rack-2: #0b0e13;
+  --face: #1e2530;
+  --face-hi: #29313d;
+  --face-edge: #04060a;
+  --back-edge: #3a4250;
+  --joker-face-hi: #3a2f12;
+  --joker-face: #2a2109;
+  --joker-face-edge: #1f1806;
+  --joker-ink: #ffd43b;
+  --joker-mark: #ffd43b;
+  --joker-mark-edge: #ffd43b;
+  --note-ink: #06080b;
+  --bubble: #f2f5f9;
+  --bubble-ink: #06080b;
+  --c-teal: #3fd3ff;
+  --c-coral: #ff7347;
+  --c-amber: #ffd43b;
+  --c-plum: #f4f6fa;
+  --mark: #dbe3ee;
+  --mark-ink: #06080b;
+  --back-face: #6c7789;
+  --mini-rim: #6c7789;
+  --recent: #f2f5f9;
+  --ring-track: rgba(255, 255, 255, 0.12);
+  --meter-track: rgba(255, 255, 255, 0.14);
+  --felt-dot: rgba(255, 255, 255, 0.06);
+  --felt-line: rgba(255, 255, 255, 0.08);
+  --board-rim: #262d38;
+  --board-depth: transparent;
+  --on-felt: #a3adbc;
+  --tray: rgba(255, 255, 255, 0.05);
+  --handle: rgba(255, 255, 255, 0.4);
+  --handle-bg: rgba(255, 255, 255, 0.06);
+  --note-bg: #f2f5f9;
+  --rack-rim: #262d38;
+  --ledge: #262d38;
+  --ledge-shade: rgba(0, 0, 0, 0.4);
+  --hover-tint: rgba(255, 255, 255, 0.06);
+  --stripe: rgba(255, 255, 255, 0.03);
+  --tile-drop: transparent;
+  --tile-rim: rgba(255, 255, 255, 0.16);
+  --tile-rim-w: 1px;
+  --av-s: 70%;
+  --av-l: 68%;
+  --av-ink-s: 70%;
+  --av-ink-l: 10%;
+  --dot-s: 70%;
+  --dot-l: 65%;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tile-font: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --tile-weight: 700;
+  --tile-r: 0.08;
+  --r-btn: 3px;
+  --r-k: 0.25;
+  color-scheme: dark;
+}
+
+/* Sorbet: soft and playful. A peach-cream room, a pale mint table, candy tiles tinted all over with a deep number in the same hue, pill buttons, soft tinted shadows; a raspberry accent. */
+[data-theme='sorbet'] {
+  --bg: #fff3ec;
+  --bg-glow: #ffe6dc;
+  --panel: #ffffff;
+  --panel-2: #fff7f3;
+  --line: #f3dcd3;
+  --field-edge: #a5767e;
+  --btn-edge: #a5767e;
+  --text: #3b2530;
+  --muted: #76576a;
+  --accent: #c2185b;
+  --accent-hi: #a3134c;
+  --accent-ink: #ffffff;
+  --focus: #3b2530;
+  --good: #1d7a55;
+  --good-ink: #ffffff;
+  --bad: #b54708;
+  --bad-ink: #ffffff;
+  --bad-surface: #fff0e6;
+  --bad-text: #7a2e05;
+  --off: #f6e8e2;
+  --off-ink: #8c707c;
+  --few: #0060b0;
+  --few-strong: #004a8a;
+  --few-edge: #004a8a;
+  --few-ink: #ffffff;
+  --sheen: #ffffff;
+  --shade: #783c50;
+  --scrim: rgba(59, 37, 48, 0.35);
+  --glow: #ffffff;
+  --felt-1: #d9f3e9;
+  --felt-2: #bfe8d8;
+  --rack-1: #ffe3ea;
+  --rack-2: #ffdbe4;
+  --face: #fffdfb;
+  --face-hi: #ffffff;
+  --face-edge: #e9d3cc;
+  --back-edge: #6d3f51;
+  --joker-face-hi: #fff8d6;
+  --joker-face: #ffe9a8;
+  --joker-face-edge: #f5d77a;
+  --joker-ink: #3b2530;
+  --joker-mark: #9e1048;
+  --joker-mark-edge: #5c0a2b;
+  --note-ink: #ffffff;
+  --bubble: #3b2530;
+  --bubble-ink: #ffffff;
+  --c-teal: #00695c;
+  --c-coral: #a8321a;
+  --c-amber: #7a5200;
+  --c-plum: #6438a8;
+  --mark: #3b2530;
+  --mark-ink: #ffffff;
+  --back-face: #a5767e;
+  --mini-rim: #a5767e;
+  --recent: #3b2530;
+  --ring-track: rgba(59, 37, 48, 0.1);
+  --meter-track: rgba(59, 37, 48, 0.1);
+  --felt-dot: rgba(20, 110, 80, 0.1);
+  --felt-line: rgba(20, 110, 80, 0.14);
+  --board-rim: #ffffff;
+  --board-depth: rgba(60, 140, 110, 0.1);
+  --on-felt: #2f6a55;
+  --tray: rgba(255, 255, 255, 0.55);
+  --handle: rgba(30, 90, 70, 0.45);
+  --handle-bg: rgba(255, 255, 255, 0.5);
+  --note-bg: #3b2530;
+  --rack-rim: #ffffff;
+  --ledge: rgba(160, 60, 90, 0.18);
+  --ledge-shade: rgba(160, 60, 90, 0.06);
+  --hover-tint: rgba(59, 37, 48, 0.05);
+  --stripe: rgba(59, 37, 48, 0.03);
+  --tile-drop: rgba(120, 60, 80, 0.16);
+  /* Candy faces: each colour tints the whole tile; its number is the deep shade of the same hue. */
+  --face-teal: #d2f3ea;
+  --face-hi-teal: #e8fbf5;
+  --face-edge-teal: #9fd8c7;
+  --face-coral: #ffdcd2;
+  --face-hi-coral: #fff0eb;
+  --face-edge-coral: #f2b1a0;
+  --face-amber: #ffefb8;
+  --face-hi-amber: #fff8dc;
+  --face-edge-amber: #e9cf7c;
+  --face-plum: #ebdfff;
+  --face-hi-plum: #f5efff;
+  --face-edge-plum: #c8b2ef;
+  --av-s: 70%;
+  --av-l: 86%;
+  --av-ink-s: 45%;
+  --av-ink-l: 26%;
+  --dot-s: 60%;
+  --dot-l: 60%;
+  --tile-r: 0.24;
+  --tile-bar: 0;
+  --r-btn: 999px;
+  --r-k: 1.4;
+  color-scheme: light;
+}
+
+/* Theme hooks the rules above do not reach on their own. */
+button,
+select,
+input {
+  font-family: var(--font-ui);
+}
+.mode-card,
+.tutorial-entry {
+  font-family: var(--font);
+}
+.tile.c-teal {
+  --face: var(--face-teal);
+  --face-hi: var(--face-hi-teal);
+  --face-edge: var(--face-edge-teal);
+}
+.tile.c-coral {
+  --face: var(--face-coral);
+  --face-hi: var(--face-hi-coral);
+  --face-edge: var(--face-edge-coral);
+}
+.tile.c-amber {
+  --face: var(--face-amber);
+  --face-hi: var(--face-hi-amber);
+  --face-edge: var(--face-edge-amber);
+}
+.tile.c-plum {
+  --face: var(--face-plum);
+  --face-hi: var(--face-hi-plum);
+  --face-edge: var(--face-edge-plum);
+}
+
+/* ---- theme picker (home screen and in-game menu) ---- */
+.theme-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.theme-opt {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px;
+  border-radius: calc(10px * var(--r-k));
+  text-align: left;
+}
+.theme-opt.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* A mini table in the theme's own colours: one tile of each colour on its felt. */
+.theme-swatch {
+  display: flex;
+  gap: 3px;
+  padding: 5px 6px 6px;
+  border-radius: calc(6px * var(--r-k));
+  background: radial-gradient(ellipse at 50% 40%, var(--felt-1), var(--felt-2));
+  box-shadow: inset 0 0 0 1px var(--board-rim);
+  pointer-events: none;
+}
+.theme-swatch .tile {
+  cursor: inherit;
+}
+.theme-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.theme-name .icon {
+  width: 14px;
+  height: 14px;
+}
+.menu-theme {
+  display: grid;
+  gap: 6px;
+}
+.home-prefs .pop-btn {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+/* The narrowest phones: the home Theme button shows its icon only (the title stays its name). */
+@media (max-width: 379px) {
+  .home-prefs .theme-wrap .lbl {
+    display: none;
+  }
+}
+/* Phones: the in-game menu opens against the screen's right edge, so a wider panel never runs off the left side. */
+.game.compact .menu-wrap .popover {
+  position: fixed;
+  top: auto;
+  right: 6px;
+  margin-top: 6px;
+  max-width: calc(100vw - 12px);
 }

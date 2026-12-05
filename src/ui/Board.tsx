@@ -32,6 +32,7 @@ import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
 import { type SoundSnapshot, emitSoundCues, yourTurnSound } from './soundCues.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
+import { ThemeChoices } from './ThemePicker.tsx';
 
 /*
  * The table screen. It only knows the public view of the game (what any one
@@ -687,6 +688,10 @@ export function Board(props: BoardProps) {
                   <div className="menu-row">
                     <span>{t('menu.language')}</span>
                     <LanguageSwitch compact />
+                  </div>
+                  <div className="menu-theme">
+                    <span>{t('theme.label')}</span>
+                    <ThemeChoices />
                   </div>
                   {props.menu?.(close)}
                 </div>

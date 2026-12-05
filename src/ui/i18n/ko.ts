@@ -292,6 +292,11 @@ export const ko: Record<keyof typeof en, string> = {
   'menu.language': '언어',
   'sound.mute': '소리 끄기',
   'sound.unmute': '소리 켜기',
+  'theme.label': '테마',
+  'theme.classic': '클래식',
+  'theme.daylight': '한낮',
+  'theme.midnight': '한밤',
+  'theme.sorbet': '셔벗',
 
   /* ---- 컴퓨터 실력 ---- */
   'level.beginner': '입문',

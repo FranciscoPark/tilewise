@@ -21,6 +21,13 @@ const PATHS = {
   bulb: <path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z" />,
   /** A mortarboard: the tutorial. */
   cap: <path d="M2 9l10-5 10 5-10 5zM6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5M22 9v6" />,
+  /** A painter's palette: the colour theme. */
+  palette: (
+    <>
+      <path d="M12 3a9 9 0 0 0 0 18c1.4 0 2-1 2-2 0-1.3-1-1.7-1-3 0-1.1.9-2 2-2h2.5a3.5 3.5 0 0 0 3.5-3.5C21 6.4 17 3 12 3z" />
+      <path d="M7.5 11.5h.01M10 7.5h.01M15 7.5h.01" strokeWidth="3" />
+    </>
+  ),
   prev: <path d="M15 5l-7 7 7 7" />,
   next: <path d="M9 5l7 7-7 7" />,
 };
