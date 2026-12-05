@@ -126,12 +126,19 @@ export const ko: Record<keyof typeof en, string> = {
   'react.hurry': '차례예요!',
   'react.oops': '앗!',
   'react.wow': '와!',
+  'react.thanks': '고마워요!',
+  'react.off': '이 방은 리액션이 꺼져 있어요',
+  'react.from': '{name}: {text}',
 
   /* ---- 게임 메뉴 ---- */
   'menu.button': '메뉴',
   'menu.pin': '내 자리 PIN',
   'menu.pinHelp': '이름과 함께 입력하면 어느 기기에서든 이 자리로 돌아올 수 있어요.',
   'menu.mute': '리액션 숨기기',
+  'menu.hostRoom': '방 설정 (방장)',
+  'menu.allowWatch': '구경 허용',
+  'menu.emotes': '이 방의 리액션',
+  'menu.watchEmotes': '구경꾼도 리액션 가능',
   'menu.room': '방 {code}',
   'menu.copyLink': '초대 링크 복사',
 
@@ -146,6 +153,24 @@ export const ko: Record<keyof typeof en, string> = {
   'seat.botPlaying': '자리를 비운 사이 컴퓨터가 대신 두고 있어요.',
   'seat.reclaim': '내 자리 되찾기',
   'seat.reclaimPending': '다음 내 차례부터 직접 둘 수 있어요.',
+
+  /* ---- 구경 ---- */
+  'watch.count': '{count}명 구경 중',
+  'watch.title': '구경하는 사람',
+  'watch.you': '나',
+  'watch.remove': '내보내기',
+  'watch.removeTitle': '{name} 님 내보내기',
+  'watch.youWatch': '구경하는 중이에요.',
+  'watch.playing': '{name} 님 차례…',
+  'watch.sit': '빈자리에 앉기',
+  'watch.sitHint': '판이 끝나면 빈자리가 생길 수 있어요.',
+  'watch.pin': '내 자리가 있어요 (PIN)',
+  'watch.instead': '게임 구경하기',
+  'watch.startedTitle': '이미 시작한 게임이에요',
+  'watch.fullTitle': '방이 꽉 찼어요',
+  'watch.choiceHint': '자리 없이 실시간으로 구경하거나, PIN으로 내 자리를 되찾으세요.',
+  'watch.fullHint': '실시간으로 구경하다가 자리가 나면 앉을 수 있어요.',
+  'watch.lobbyNote': '이 방을 구경하는 중이에요. 빈자리에 앉으면 함께 게임해요.',
 
   /* ---- 결과 + 점수판 ---- */
   'results.youWin': '이번 라운드 승리!',
@@ -255,6 +280,8 @@ export const ko: Record<keyof typeof en, string> = {
   'friends.errCode': '초대받은 방 코드를 입력해 주세요.',
   'friends.errPin': '자리 PIN은 숫자 4자리예요.',
   'friends.pinHint': '다른 기기에서 내 자리를 되찾나요? 같은 이름과, 게임하던 기기의 메뉴에 나오는 PIN을 입력하세요.',
+  'friends.watch': '구경만 하기',
+  'friends.watchHint': '자리 없이 게임을 실시간으로 구경해요.',
   'friends.pinNeeded': '{code} 방의 게임은 이미 시작했어요. 그 게임에 자리가 있다면 같은 이름과 4자리 자리 PIN을 입력하세요.',
 
   /* ---- 온라인: 연결 + 대기실 ---- */
@@ -293,6 +320,10 @@ export const ko: Record<keyof typeof en, string> = {
   'lobby.waitHost': '{name} 님이 시작하길 기다리는 중…',
   'lobby.theHost': '방장',
   'lobby.leave': '방 나가기',
+  'lobby.watchers': '구경 중',
+  'lobby.spectators': '구경 허용',
+  'lobby.emotes': '리액션',
+  'lobby.watchEmotes': '구경꾼도 리액션 가능',
 
   /* ---- 타일 (스크린 리더) ---- */
   'tile.teal': '청록 {n}',
@@ -339,6 +370,11 @@ export const ko: Record<keyof typeof en, string> = {
   'hint.pass': '낼 수 있는 수가 없고 더미도 비었어요. 패스하세요.',
   'hint.hide': '숨기기',
   'err.no-hints': '이번 판에 남은 힌트가 없어요.',
+  'err.watching': '구경꾼은 구경과 리액션만 할 수 있어요.',
+  'err.watch-full': '이 방은 이미 {max}명이 구경 중이에요.',
+  'err.watch-off': '방장이 이 방의 구경을 껐어요.',
+  'err.emotes-off': '이 방은 리액션이 꺼져 있어요.',
+  'err.no-seat': '지금은 빈자리가 없어요. 컴퓨터 자리는 판과 판 사이에 앉을 수 있어요.',
 
   /* ---- 게임 돌아보기 ---- */
   'results.review': '게임 돌아보기',

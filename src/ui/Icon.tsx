@@ -32,6 +32,31 @@ const PATHS = {
   next: <path d="M9 5l7 7-7 7" />,
   /** A pencil: practice (a sketch of your turn). */
   pencil: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4" />,
+  /** Spectators. */
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  /* Emotes (one per id in REACTIONS). */
+  nice: <path d="M7 11v9H4v-9zM7 11l3.5-7a2 2 0 0 1 2.9 2.2L12.5 10H18a2 2 0 0 1 2 2.4l-1.3 6A2 2 0 0 1 16.7 20H7" />,
+  wow: <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" />,
+  oops: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 15.5c1.3-1 2.7-1 4 0s2.7 1 4 0M9 9.5v.5M15 9.5v.5" />
+    </>
+  ),
+  thinking: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.4v.3M12 16.8v.2" />
+    </>
+  ),
+  hurry: <path d="M7 3.5h10M7 20.5h10M8.5 3.5c0 4 7 5 7 8.5s-7 4.5-7 8.5M15.5 3.5c0 4-7 5-7 8.5s7 4.5 7 8.5" />,
+  thanks: <path d="M12 19.5s-7.5-4.5-7.5-10A4 4 0 0 1 12 7.3a4 4 0 0 1 7.5 2.2c0 5.5-7.5 10-7.5 10z" />,
+  gg: <path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5.5a3 3 0 0 0 2.8 4M16 6h2.5a3 3 0 0 1-2.8 4M12 13v4M8.5 20.5h7M10 17h4v3.5h-4z" />,
 };
 
 export type IconName = keyof typeof PATHS;

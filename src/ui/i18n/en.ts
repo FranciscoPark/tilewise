@@ -125,12 +125,19 @@ export const en = {
   'react.hurry': 'Your move!',
   'react.oops': 'Oops!',
   'react.wow': 'Wow!',
+  'react.thanks': 'Thanks!',
+  'react.off': 'Reactions are off in this room',
+  'react.from': '{name}: {text}',
 
   /* ---- in-game menu ---- */
   'menu.button': 'Menu',
   'menu.pin': 'Your seat PIN',
   'menu.pinHelp': 'With your name it gets you back into this seat from any device.',
   'menu.mute': 'Mute reactions',
+  'menu.hostRoom': 'Room settings (host)',
+  'menu.allowWatch': 'Let people watch',
+  'menu.emotes': 'Reactions in this room',
+  'menu.watchEmotes': 'Spectators can react',
   'menu.room': 'Room {code}',
   'menu.copyLink': 'Copy invite link',
 
@@ -145,6 +152,24 @@ export const en = {
   'seat.botPlaying': 'The computer is playing your seat while you were away.',
   'seat.reclaim': 'Take my seat back',
   'seat.reclaimPending': 'You take over at the start of your next turn.',
+
+  /* ---- spectators ---- */
+  'watch.count': '{count} watching',
+  'watch.title': 'Who is watching',
+  'watch.you': 'you',
+  'watch.remove': 'Remove',
+  'watch.removeTitle': 'Send {name} away',
+  'watch.youWatch': 'You are watching.',
+  'watch.playing': '{name} is playing…',
+  'watch.sit': 'Take a free seat',
+  'watch.sitHint': 'A free seat opens between rounds.',
+  'watch.pin': 'I have a seat (PIN)',
+  'watch.instead': 'Watch the game',
+  'watch.startedTitle': 'This game has started',
+  'watch.fullTitle': 'This room is full',
+  'watch.choiceHint': 'Watch the table live without a seat, or take your own seat back with its PIN.',
+  'watch.fullHint': 'Watch the table live; you can take a seat when one frees up.',
+  'watch.lobbyNote': 'You are watching this room. Take a free seat to play.',
 
   /* ---- results + scoreboard ---- */
   'results.youWin': 'You win the round!',
@@ -196,6 +221,11 @@ export const en = {
   'err.rate-pin': 'Too many PIN attempts. Wait a few minutes and try again.',
   'err.rate-create': 'Too many rooms opened from this address. Try again later.',
   'err.rate-react': 'Slow down a little.',
+  'err.watching': 'Spectators can only watch and react.',
+  'err.watch-full': 'This room already has {max} spectators.',
+  'err.watch-off': 'The host has turned watching off for this room.',
+  'err.emotes-off': 'Reactions are off in this room.',
+  'err.no-seat': 'No free seat right now. Computer seats can be taken between rounds.',
 
   /* ---- setup (solo + lobby) ---- */
   'home.solo': 'Play solo',
@@ -254,6 +284,8 @@ export const en = {
   'friends.errCode': 'Enter the room code from your invite.',
   'friends.errPin': 'A seat PIN has 4 digits.',
   'friends.pinHint': 'Taking your seat back on another device? Use the same name and the PIN shown in the game menu on the device you played on.',
+  'friends.watch': 'Just watch',
+  'friends.watchHint': 'Watch the table live without taking a seat.',
   'friends.pinNeeded': 'The game in room {code} has already started. If you have a seat in it, enter the same name and your 4-digit seat PIN.',
 
   /* ---- online: connection + lobby ---- */
@@ -292,6 +324,10 @@ export const en = {
   'lobby.waitHost': 'Waiting for {name} to start…',
   'lobby.theHost': 'the host',
   'lobby.leave': 'Leave room',
+  'lobby.watchers': 'Watching',
+  'lobby.spectators': 'Let people watch',
+  'lobby.emotes': 'Reactions',
+  'lobby.watchEmotes': 'Spectators can react',
 
   /* ---- tiles (screen readers) ---- */
   'tile.teal': 'teal {n}',

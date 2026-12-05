@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { RoundRecord } from '../engine/index.ts';
 import type { PublicGame } from '../net/protocol.ts';
 import { type MessageKey, isDefaultName, useI18n } from './i18n.ts';
@@ -17,6 +18,7 @@ export function Results({
   onReview,
   reviewBusy,
   reviewOff,
+  extra,
 }: {
   view: PublicGame;
   /** Start the next round with the same seats; when absent (online, not the host) `waitingText` is shown instead. */
@@ -34,6 +36,8 @@ export function Results({
   onReview?: () => void;
   reviewBusy?: boolean;
   reviewOff?: boolean;
+  /** One more action at the end of the buttons (online: a spectator takes a free seat). */
+  extra?: ReactNode;
 }) {
   const { t } = useI18n();
   const r = view.result!;
@@ -117,6 +121,7 @@ export function Results({
               </span>
             </>
           )}
+          {extra}
         </div>
       </div>
     </div>

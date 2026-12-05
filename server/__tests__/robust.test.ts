@@ -6,7 +6,7 @@ import { WebSocket } from 'ws';
 import { type GameState, type TileId, addRound, arrangeTable, roundRecord, scoreTotals } from '../../src/engine/index.ts';
 import type { ClientMsg, RoomView, ServerMsg } from '../../src/net/protocol.ts';
 import { type Host, type HostOptions, startHost } from '../app.ts';
-import { type Conn, DEFAULT_ROOM_OPTIONS, RESUME_GRACE_MS, Room, type RoomSnapshot } from '../room.ts';
+import { type Conn, DEFAULT_ROOM_OPTIONS, REACT_BURST, RESUME_GRACE_MS, Room, type RoomSnapshot } from '../room.ts';
 
 /* Batch C: rooms survive restarts, PIN rejoin, reactions, play again, leaver handling, rate limits. */
 
@@ -292,12 +292,15 @@ describe('reactions', () => {
   it('broadcasts presets to everyone, rejects unknown ones and floods', async () => {
     const h = await boot();
     const [a, b] = await room(h, ['Ana', 'Ben']);
-    a.send({ t: 'react', id: '👍' });
+    a.send({ t: 'react', id: 'nice' });
     const got = await b.waitFor(() => b.msgs.find((m): m is Extract<ServerMsg, { t: 'react' }> => m.t === 'react'));
-    expect(got).toMatchObject({ seat: 0, id: '👍' });
+    expect(got).toMatchObject({ seat: 0, id: 'nice' });
     await a.waitFor(() => a.msgs.some((m) => m.t === 'react'));
     a.send({ t: 'react', id: 'free text!' });
     expect((await a.nextError()).code).toBe('bad');
+    // A small burst is fine (REACT_BURST in all), the next one is a flood.
+    for (let i = 1; i < REACT_BURST; i++) a.send({ t: 'react', id: 'gg' });
+    await a.waitFor(() => a.msgs.filter((m) => m.t === 'react').length === REACT_BURST);
     a.send({ t: 'react', id: 'gg' });
     expect((await a.nextError()).code).toBe('rate-react');
   });

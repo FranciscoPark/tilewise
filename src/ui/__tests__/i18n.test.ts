@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REACTION_PHRASES, type ErrorCode } from '../../net/protocol.ts';
+import { REACTIONS, type ErrorCode } from '../../net/protocol.ts';
 import { translate } from '../i18n.ts';
 import { en } from '../i18n/en.ts';
 import { ko } from '../i18n/ko.ts';
@@ -32,8 +32,8 @@ describe('i18n', () => {
     const turnCodes = ['layout', 'tiles-mismatch', 'table-to-rack', 'invalid-set', 'no-rack-tile', 'touch-before-meld', 'meld-under'];
     const moveCodes = ['tile-unavailable', 'meld-first-move', 'meld-first-add', 'off-table', 'no-set', 'no-room', 'not-your-tiles'];
     const logKinds = ['play', 'meld', 'draw', 'pass', 'timeout', 'out', 'blocked'];
-    const errCodes: ErrorCode[] = ['no-room', 'full', 'started', 'replaced', 'removed', 'turn', 'illegal', 'host', 'bad', 'need-players', 'not-over', 'connected', 'bot-seat', 'no-game', 'pin', 'rate-pin', 'rate-create', 'rate-react', 'no-hints'];
-    const keys = [...setCodes.map((c) => `set.${c}`), ...turnCodes.map((c) => `turn.${c}`), ...moveCodes.map((c) => `move.${c}`), ...logKinds.map((c) => `log.${c}`), ...errCodes.map((c) => `err.${c}`), ...REACTION_PHRASES.map((c) => `react.${c}`)];
+    const errCodes: ErrorCode[] = ['no-room', 'full', 'started', 'replaced', 'removed', 'turn', 'illegal', 'host', 'bad', 'need-players', 'not-over', 'connected', 'bot-seat', 'no-game', 'pin', 'rate-pin', 'rate-create', 'rate-react', 'no-hints', 'watching', 'watch-full', 'watch-off', 'emotes-off', 'no-seat'];
+    const keys = [...setCodes.map((c) => `set.${c}`), ...turnCodes.map((c) => `turn.${c}`), ...moveCodes.map((c) => `move.${c}`), ...logKinds.map((c) => `log.${c}`), ...errCodes.map((c) => `err.${c}`), ...REACTIONS.map((c) => `react.${c}`)];
     for (const k of keys) {
       expect(k in en, k).toBe(true);
       expect(k in ko, k).toBe(true);

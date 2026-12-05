@@ -32,10 +32,12 @@ import {
   type SeatView,
   type ServerMsg,
   NAME_MAX,
-  REACTIONS,
   ROOM_CODE_ALPHABET,
+  WATCHERS_MAX,
   conservesTiles,
+  isReaction,
   publicView,
+  spectatorView,
   submittedLayoutIssue,
 } from '../src/net/protocol.ts';
 import { BOT_NAMES } from '../src/ui/seats.ts';
@@ -70,10 +72,12 @@ export const DEFAULT_ROOM_OPTIONS: RoomOptions = { timeScale: 1, awayTimeoutSec:
 
 /** After a restart the player on turn gets at least this long (ms, before timeScale) to reconnect and finish. */
 export const RESUME_GRACE_MS = 15000;
-/** Reactions: at least this long between two from one seat, and at most REACT_BURST per REACT_WINDOW_MS. */
-export const REACT_GAP_MS = 1200;
-export const REACT_BURST = 5;
-export const REACT_WINDOW_MS = 20000;
+/** Emotes: one per REACT_GAP_MS on average per person, with a burst of REACT_BURST (at most that many per REACT_WINDOW_MS). */
+export const REACT_GAP_MS = 3000;
+export const REACT_BURST = 3;
+export const REACT_WINDOW_MS = REACT_GAP_MS * REACT_BURST;
+/** A spectator who dropped keeps their place (and their count against WATCHERS_MAX) this long. */
+export const WATCH_GRACE_MS = 120000;
 /** A host who dropped (or a host restart) keeps the host role this long before a returning player takes it over. */
 export const HOST_GRACE_MS = 30000;
 
@@ -93,6 +97,17 @@ interface Seat {
   /** When the seat last lost its connection (ms), or null while connected. */
   awaySince: number | null;
   /** Recent reaction times (rate limit); not persisted. */
+  reacts?: number[];
+}
+
+/** Someone watching without a seat. Kept by token so a dropped spectator comes back as one. */
+interface Watcher {
+  id: number;
+  name: string;
+  token: string;
+  conn: Conn | null;
+  awaySince: number | null;
+  /** Recent emote times (rate limit); not persisted. */
   reacts?: number[];
 }
 
@@ -120,6 +135,8 @@ export interface RoomSnapshot {
   turnElapsedMs: number;
   /** Hints used this round (absent in rooms saved before hints existed). */
   hints?: HintLedger;
+  /** Spectators, so they can reconnect after a restart (absent in rooms saved before spectating existed). */
+  watchers?: { id: number; name: string; token: string }[];
 }
 
 /** Hints per seat for the current round: how many each seat used, and the hint each got on its latest hinted turn. */
@@ -140,13 +157,42 @@ function cleanName(raw: unknown, fallback: string): string {
 export const newPin = () => String(randomInt(0, 10000)).padStart(4, '0');
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export const DEFAULT_CONFIG: RoomConfig = { players: 4, timer: 0, fillBots: true, botLevels: Array.from({ length: STANDARD_RULES.maxPlayers }, () => DEFAULT_BOT_LEVEL), deal16: false, clock: null };
+/** Sliding-window emote limit for one person; records the emote when it is allowed. */
+function allowReact(who: { reacts?: number[] }, now = Date.now()): boolean {
+  const recent = (who.reacts ?? []).filter((t) => now - t < REACT_WINDOW_MS);
+  if (recent.length >= REACT_BURST) {
+    who.reacts = recent;
+    return false;
+  }
+  who.reacts = [...recent, now];
+  return true;
+}
+
+export const DEFAULT_CONFIG: RoomConfig = {
+  players: 4,
+  timer: 0,
+  fillBots: true,
+  botLevels: Array.from({ length: STANDARD_RULES.maxPlayers }, () => DEFAULT_BOT_LEVEL),
+  deal16: false,
+  clock: null,
+  spectators: true,
+  emotes: true,
+  spectatorEmotes: true,
+};
+
+/** Settings the host may change during a game too (they never touch the game itself). */
+const LIVE_CONFIG = ['spectators', 'emotes', 'spectatorEmotes'] as const;
 
 export class Room {
   readonly code: string;
   private opts: RoomOptions;
   private seats: Seat[] = [];
   private conns = new Map<Conn, Seat>();
+  private watchers: Watcher[] = [];
+  private watcherConns = new Map<Conn, Watcher>();
+  private watcherSeq = 0;
+  /** Tokens of spectators the host sent away (in memory only). */
+  private banned = new Set<string>();
   private host: Seat | null = null;
   config: RoomConfig = { ...DEFAULT_CONFIG };
   state: GameState | null = null;
@@ -211,6 +257,12 @@ export class Room {
   /** Seat a new player (lobby only) or re-attach a returning one by token. */
   join(conn: Conn, rawName: unknown, token?: unknown): void {
     this.lastActive = Date.now();
+    // A spectator taking a seat back with its PIN on the same connection stops watching.
+    const watching = this.watcherConns.get(conn);
+    if (watching) {
+      this.watcherConns.delete(conn);
+      this.watchers = this.watchers.filter((w) => w !== watching);
+    }
     if (this.connectedHumans() === 0) this.watchedSince = Date.now();
     const existing = typeof token === 'string' ? this.seats.find((s) => s.kind === 'human' && s.token === token) : undefined;
     if (existing) {
@@ -227,6 +279,10 @@ export class Room {
       this.log(`${existing.name} rejoined seat ${this.seats.indexOf(existing)}`);
       this.scheduleTurn();
       this.broadcast();
+      return;
+    }
+    if (typeof token === 'string' && (this.banned.has(token) || this.watchers.some((w) => w.token === token))) {
+      this.watch(conn, rawName, token);
       return;
     }
     if (this.state) {
@@ -258,6 +314,96 @@ export class Room {
     this.broadcast();
   }
 
+  /** Spectators with a live connection, or who dropped less than WATCH_GRACE_MS ago. */
+  private activeWatchers(now = Date.now()): Watcher[] {
+    return this.watchers.filter((w) => w.conn || now - (w.awaySince ?? 0) < WATCH_GRACE_MS);
+  }
+
+  /**
+   * Watch without a seat, or come back as the same spectator by token. Spectators
+   * get the public view only (see view()) and can only emote, take a free seat or leave.
+   */
+  watch(conn: Conn, rawName: unknown, token?: unknown): void {
+    this.lastActive = Date.now();
+    if (typeof token === 'string' && this.banned.has(token)) return this.fail(conn, 'removed', 'The host removed you from the room.');
+    if (!this.config.spectators) return this.fail(conn, 'watch-off', 'The host has turned watching off for this room.');
+    // Long-gone spectators make room for new ones.
+    const active = this.activeWatchers();
+    this.watchers = active;
+    let w = typeof token === 'string' ? active.find((x) => x.token === token) : undefined;
+    if (w) {
+      if (w.conn && w.conn !== conn) {
+        this.fail(w.conn, 'replaced', 'This seat was opened in another window or tab.');
+        this.watcherConns.delete(w.conn);
+      }
+    } else {
+      if (active.length >= WATCHERS_MAX) return this.fail(conn, 'watch-full', `This room already has ${WATCHERS_MAX} spectators.`, { max: WATCHERS_MAX });
+      w = { id: ++this.watcherSeq, name: cleanName(rawName, `Guest ${this.watcherSeq}`), token: randomUUID(), conn: null, awaySince: null };
+      this.watchers.push(w);
+    }
+    w.conn = conn;
+    w.awaySince = null;
+    this.watcherConns.set(conn, w);
+    conn.send({ t: 'joined', room: this.code, seat: -1, token: w.token, pin: '' });
+    this.log(`${w.name} is watching`);
+    this.broadcast();
+  }
+
+  /** Send a spectator away (`why`: the error they see). */
+  private dropWatcher(w: Watcher, code: ErrorCode, message: string) {
+    if (w.conn) {
+      this.fail(w.conn, code, message);
+      this.watcherConns.delete(w.conn);
+    }
+    this.watchers = this.watchers.filter((x) => x !== w);
+  }
+
+  /** A free seat for a spectator: a new seat in the lobby, or a computer seat between rounds (index), else -1. */
+  private freeSeat(): number {
+    if (!this.state) return this.seats.length < rules.maxPlayers ? this.seats.length : -1;
+    if (this.state.phase !== 'finished') return -1;
+    return this.seats.findIndex((s) => s.kind === 'bot');
+  }
+
+  /** A spectator takes a free seat. Between rounds a computer seat becomes theirs, with its score so far. */
+  private sit(conn: Conn, w: Watcher): void {
+    const index = this.freeSeat();
+    if (index < 0) return this.fail(conn, 'no-seat', this.state ? 'No free seat: a computer seat can be taken between rounds.' : 'The room is full.');
+    const seat: Seat = { kind: 'human', name: w.name, token: randomUUID(), pin: newPin(), conn, botControl: false, reclaim: false, ready: false, awaySince: null };
+    if (index === this.seats.length) this.seats.push(seat);
+    else this.seats[index] = seat;
+    this.watcherConns.delete(conn);
+    this.watchers = this.watchers.filter((x) => x !== w);
+    this.conns.set(conn, seat);
+    this.ensureHost(seat);
+    if (!this.state && this.seats.length > this.config.players) this.config = { ...this.config, players: this.seats.length };
+    conn.send({ t: 'joined', room: this.code, seat: index, token: seat.token, pin: seat.pin });
+    this.log(`${seat.name} took seat ${index}`);
+    this.broadcast();
+  }
+
+  /** Everything a spectator may do: emote, take a free seat, leave. Nothing touches the game. */
+  private handleWatcher(conn: Conn, w: Watcher, msg: ClientMsg): void {
+    this.lastActive = Date.now();
+    switch (msg.t) {
+      case 'react': {
+        if (!isReaction(msg.id)) return this.fail(conn, 'bad', 'Unknown reaction.');
+        if (!this.config.emotes || !this.config.spectatorEmotes) return this.fail(conn, 'emotes-off', 'Emotes are off in this room.');
+        if (!allowReact(w)) return this.fail(conn, 'rate-react', 'Slow down a little.');
+        this.reactSeq += 1;
+        return this.sendAll({ t: 'watchReact', watcher: w.id, name: w.name, id: msg.id, n: this.reactSeq });
+      }
+      case 'sit':
+        return this.sit(conn, w);
+      case 'leave':
+        this.watcherConns.delete(conn);
+        this.watchers = this.watchers.filter((x) => x !== w);
+        return this.broadcast();
+      default:
+        return this.fail(conn, 'watching', 'Spectators cannot do that.');
+    }
+  }
+
   /**
    * Keep a connected host. A host who is away only briefly (a dropped connection,
    * or everyone reconnecting after a server restart) keeps the role for
@@ -272,6 +418,14 @@ export class Room {
 
   /** Socket closed. The seat (and its token) stays so the player can come back. */
   disconnect(conn: Conn): void {
+    const watcher = this.watcherConns.get(conn);
+    if (watcher) {
+      this.watcherConns.delete(conn);
+      if (watcher.conn !== conn) return;
+      watcher.conn = null;
+      watcher.awaySince = Date.now();
+      return this.broadcast();
+    }
     const seat = this.conns.get(conn);
     this.conns.delete(conn);
     if (!seat || seat.conn !== conn) return;
@@ -286,6 +440,8 @@ export class Room {
 
   /** Explicit "leave": in the lobby the seat is freed; during a game it behaves like a disconnect. */
   leave(conn: Conn): void {
+    const watcher = this.watcherConns.get(conn);
+    if (watcher) return this.handleWatcher(conn, watcher, { t: 'leave' });
     const seat = this.conns.get(conn);
     if (!seat) return;
     if (!this.state) {
@@ -302,6 +458,8 @@ export class Room {
   /* ---------------------------------------------------------------- messages */
 
   handle(conn: Conn, msg: ClientMsg): void {
+    const watcher = this.watcherConns.get(conn);
+    if (watcher) return this.handleWatcher(conn, watcher, msg);
     const seat = this.conns.get(conn);
     if (!seat) return;
     this.lastActive = Date.now();
@@ -313,9 +471,17 @@ export class Room {
     switch (msg.t) {
       case 'config': {
         if (!isHost) return fail('Only the host can change the settings.', 'host');
-        if (this.state) return fail('The game has already started.', 'started');
         const c = msg.config ?? {};
         const next = { ...this.config };
+        // During a game only the spectator and emote switches change.
+        if (this.state && Object.keys(c).some((k) => !(LIVE_CONFIG as readonly string[]).includes(k))) return fail('The game has already started.', 'started');
+        for (const k of LIVE_CONFIG) if (typeof c[k] === 'boolean') next[k] = c[k];
+        // Watching turned off: the spectators there now are sent away too.
+        if (!next.spectators) for (const w of [...this.watchers]) this.dropWatcher(w, 'watch-off', 'The host has turned watching off for this room.');
+        if (this.state) {
+          this.config = next;
+          return this.broadcast();
+        }
         if (typeof c.players === 'number' && Number.isInteger(c.players)) {
           next.players = Math.max(rules.minPlayers, this.seats.length, Math.min(rules.maxPlayers, c.players));
         }
@@ -377,18 +543,24 @@ export class Room {
         return this.broadcast();
       }
       case 'react': {
-        if (typeof msg.id !== 'string' || !REACTIONS.includes(msg.id)) return fail('Unknown reaction.', 'bad');
-        const now = Date.now();
-        const recent = (seat.reacts ?? []).filter((t) => now - t < REACT_WINDOW_MS);
-        if ((recent.length && now - recent[recent.length - 1] < REACT_GAP_MS) || recent.length >= REACT_BURST) {
-          seat.reacts = recent;
-          return fail('Slow down a little.', 'rate-react');
-        }
-        seat.reacts = [...recent, now];
+        if (!isReaction(msg.id)) return fail('Unknown reaction.', 'bad');
+        if (!this.config.emotes) return fail('Emotes are off in this room.', 'emotes-off');
+        if (!allowReact(seat)) return fail('Slow down a little.', 'rate-react');
         this.reactSeq += 1;
-        for (const c of this.conns.keys()) c.send({ t: 'react', seat: seatIndex, id: msg.id, n: this.reactSeq });
-        return;
+        return this.sendAll({ t: 'react', seat: seatIndex, id: msg.id, n: this.reactSeq });
       }
+      case 'removeWatcher': {
+        if (!isHost) return fail('Only the host can do that.', 'host');
+        const target = this.watchers.find((w) => w.id === msg.id);
+        if (!target) return fail('No such spectator.', 'bad');
+        this.banned.add(target.token);
+        this.dropWatcher(target, 'removed', 'The host removed you from the room.');
+        this.log(`${target.name} was sent away`);
+        return this.broadcast();
+      }
+      case 'sit':
+      case 'watch':
+        return fail('You already have a seat.', 'bad');
       case 'working':
       case 'endTurn':
       case 'draw': {
@@ -598,6 +770,7 @@ export class Room {
       turnKey: this.turnKey,
       turnElapsedMs: this.state ? Math.max(0, now - this.turnStartedAt) : 0,
       hints: this.hints,
+      watchers: this.activeWatchers(now).map(({ id, name, token }) => ({ id, name, token })),
     };
   }
 
@@ -619,6 +792,9 @@ export class Room {
       used: Array.from({ length: seats }, (_, i) => Math.max(0, Number(snap.hints?.used?.[i]) || 0)),
       last: Array.from({ length: seats }, (_, i) => snap.hints?.last?.[i] ?? null),
     };
+    // Spectators come back by token like players; until then they count as away.
+    room.watchers = (snap.watchers ?? []).map((w) => ({ id: w.id, name: w.name, token: w.token, conn: null, awaySince: now }));
+    room.watcherSeq = Math.max(0, ...room.watchers.map((w) => w.id));
     const s = migrated.state;
     if (s && s.phase === 'playing') {
       const limit = (s.clock ? s.clock.bankMs[s.current] : s.turnTimeLimit * 1000) * opts.timeScale;
@@ -632,7 +808,8 @@ export class Room {
 
   /* ---------------------------------------------------------------- views */
 
-  view(forSeat: number): RoomView {
+  /** A room view for a seat, or (forSeat -1) for the spectator `watcher`. */
+  view(forSeat: number, watcher?: Watcher): RoomView {
     const n = this.state ? this.seats.length : this.config.players;
     const seats: SeatView[] = Array.from({ length: Math.max(n, this.seats.length) }, (_, i) => {
       const s = this.seats[i];
@@ -659,11 +836,14 @@ export class Room {
       config: { ...this.config },
       seats,
       startingPlayers: this.startingPlayers(),
-      game: this.state ? publicView(this.state, forSeat) : null,
+      // Spectators get a view built without any seat: no rack, no pool, no seed.
+      game: this.state ? (forSeat < 0 ? spectatorView(this.state) : publicView(this.state, forSeat)) : null,
       turnMsLeft: this.deadline && this.state?.turn === this.deadline.turn ? Math.max(0, this.deadline.at - Date.now()) : null,
       round: this.round,
       history: this.history,
-      hints: this.hintsFor(forSeat),
+      hints: forSeat < 0 ? { left: 0, hint: null } : this.hintsFor(forSeat),
+      watchers: this.watchers.filter((w) => w.conn).map((w) => ({ id: w.id, name: w.name, me: w === watcher })),
+      freeSeats: this.freeSeat() < 0 ? 0 : this.state ? this.seats.filter((s) => s.kind === 'bot').length : rules.maxPlayers - this.seats.length,
     };
   }
 
@@ -678,7 +858,14 @@ export class Room {
 
   private broadcast(): void {
     for (const [conn, seat] of this.conns) conn.send({ t: 'room', room: this.view(this.seats.indexOf(seat)) });
+    for (const [conn, w] of this.watcherConns) conn.send({ t: 'room', room: this.view(-1, w) });
     this.onChange?.();
+  }
+
+  /** The same message to every player and spectator. */
+  private sendAll(msg: ServerMsg): void {
+    for (const c of this.conns.keys()) c.send(msg);
+    for (const c of this.watcherConns.keys()) c.send(msg);
   }
 
   private broadcastLive(): void {
@@ -688,6 +875,7 @@ export class Room {
     for (const [conn, seat] of this.conns) {
       if (this.seats.indexOf(seat) !== s.current) conn.send({ t: 'live', turn: s.turn, seat: s.current, table, pos });
     }
+    for (const conn of this.watcherConns.keys()) conn.send({ t: 'live', turn: s.turn, seat: s.current, table, pos });
   }
 
   private log(line: string) {
@@ -876,6 +1064,16 @@ export class RoomManager {
       if (current && current !== room) current.leave(conn);
       this.cancelExpiry(room);
       room.join(conn, msg.name, token);
+      return room;
+    }
+    if (msg.t === 'watch') {
+      const room = typeof msg.room === 'string' ? this.get(msg.room) : undefined;
+      if (!room) {
+        conn.send({ t: 'error', message: 'No room with that code. Check the code or ask the host for a new link.', code: 'no-room' });
+        return current;
+      }
+      if (current && current !== room) current.leave(conn);
+      room.watch(conn, msg.name);
       return room;
     }
     if (!current) {

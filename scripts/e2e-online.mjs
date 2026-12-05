@@ -403,12 +403,355 @@ async function practiceSection() {
   await quinn.ctx.close();
 }
 
+// ------------------------------------------------------------------ spectators and reactions: two players and a spectator
+/**
+ * Its own host (bots fill one seat, so a seat frees up between rounds). The spectator reaches it through a small
+ * TCP proxy that can cut the line, like the reconnect checks. Runs alone with E2E_ONLY=spectate.
+ */
+async function spectateSection() {
+  const L = 'spectate';
+  const PORT5 = PORT + 5;
+  const B5 = `http://localhost:${PORT5}`;
+  const host5 = spawn(process.execPath, ['server/main.ts'], {
+    env: { ...process.env, PORT: String(PORT5), TILEWISE_BOT_DELAY_MS: '200', TILEWISE_DATA_DIR: 'off' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  host5.stderr.on('data', (d) => process.stderr.write(d));
+  process.on('exit', () => host5.kill());
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('spectate host did not start')), 15000);
+    let log = '';
+    host5.stdout.on('data', (d) => ((log += d), log.includes('Ctrl+C stops') && (clearTimeout(t), resolve())));
+  });
+  // The spectator's line: cut() closes the host's side and leaves the browser's side silent; heal() restores it.
+  const pairs = new Set();
+  let cutting = false;
+  const proxy = createNetServer((down) => {
+    if (cutting) return void pairs.add({ down, up: null });
+    const up = connectNet(PORT5, '127.0.0.1');
+    const pair = { down, up };
+    pairs.add(pair);
+    down.on('data', (d) => !cutting && up.write(d));
+    up.on('data', (d) => !cutting && down.write(d));
+    const end = () => (pairs.delete(pair), down.destroy(), up.destroy());
+    down.on('error', end).on('close', () => !cutting && end());
+    up.on('error', () => {}).on('close', () => !cutting && end());
+  });
+  await new Promise((r) => proxy.listen(PORT5 + 1, '127.0.0.1', r));
+  const line = {
+    base: `http://localhost:${PORT5 + 1}`,
+    cut() {
+      cutting = true;
+      for (const p of pairs) p.up?.destroy();
+    },
+    heal() {
+      cutting = false;
+      for (const p of pairs) p.down.destroy();
+      pairs.clear();
+    },
+  };
+  const quickNet = () => {
+    window.__TILEWISE_NET__ = { pingEvery: 1000, pongWithin: 1500, connectWithin: 2000, maxBackoff: 1000, giveUpAfter: 20000 };
+    const W = window.WebSocket;
+    window.__socks = [];
+    window.WebSocket = class extends W {
+      constructor(...a) {
+        super(...a);
+        window.__socks.push(this);
+      }
+    };
+  };
+  const shot = (p, what) => p.page.screenshot({ path: `${OUT}online-${what}-${p.page.viewportSize().width}x${p.page.viewportSize().height}.png` });
+  /** Screenshots of one state at the three checked widths (the page is resized and put back). */
+  const shots = async (p, what, sizes = [[1440, 900], [390, 844], [320, 700]]) => {
+    const was = p.page.viewportSize();
+    for (const [width, height] of sizes) {
+      await p.page.setViewportSize({ width, height });
+      await p.page.waitForTimeout(150);
+      await shot(p, what);
+    }
+    await p.page.setViewportSize(was);
+  };
+  const rect = (page, sel) => page.$eval(sel, (e) => e.getBoundingClientRect().toJSON()).catch(() => null);
+  const overlaps = (a, b) => !!a && !!b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  /** No reaction bubble over the table, the rack or the turn controls; every control of the bar on screen. */
+  const clearOfPlay = (page) =>
+    page.evaluate(() => {
+      const r = (e) => e.getBoundingClientRect();
+      const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const bubbles = [...document.querySelectorAll('.bubble')].map(r);
+      const play = ['[data-testid="board"]', '[data-testid="rack"]', '.turn-btns', '.draw-col', '[data-testid="watch-dock"]'].flatMap((s) => [...document.querySelectorAll(s)]).filter((e) => e.offsetParent).map(r);
+      const off = [...document.querySelectorAll('.topbar button, [data-testid="watch-dock"] button')].filter((b) => b.offsetParent && (r(b).right > innerWidth + 0.5 || r(b).left < -0.5)).length;
+      return { bubbles: bubbles.length, covered: bubbles.some((b) => play.some((p) => hit(b, p))), off, scroll: document.documentElement.scrollWidth > innerWidth };
+    });
+
+  const pia = await player('Pia', { width: 1440, height: 900 });
+  const quinn = await player('Quinn', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const sam = await player('Sam', { width: 320, height: 700 });
+  await sam.ctx.addInitScript(quickNet);
+  await pia.page.goto(B5);
+  await pia.page.click('[data-testid="mode-friends"]');
+  await pia.page.fill('[data-testid="name"]', 'Pia');
+  await pia.page.click('[data-testid="create-room"]');
+  await pia.page.waitForSelector('[data-testid="lobby"]');
+  const code5 = (await pia.page.textContent('[data-testid="room-code-display"]')).trim();
+  await quinn.page.goto(`${B5}/?room=${code5}`);
+  await quinn.page.fill('[data-testid="name"]', 'Quinn');
+  await quinn.page.click('[data-testid="join-room"]');
+  await quinn.page.waitForSelector('[data-testid="lobby"]');
+  await pia.page.click('[data-testid="lobby-count-3"]');
+  await pia.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('3 players'));
+  check(await pia.page.isChecked('[data-testid="lobby-spectators"]') && (await pia.page.isChecked('[data-testid="lobby-emotes"]')), `${L}: watching and reactions are on by default in the lobby`);
+
+  // --- The invite link offers "Just watch"; the spectator waits in the lobby without a seat or a PIN.
+  await sam.page.goto(`${line.base}/?room=${code5}`);
+  await sam.page.fill('[data-testid="name"]', 'Sam');
+  await shots(sam, 'spectate-friends-watch');
+  await sam.page.click('[data-testid="watch-room"]');
+  await sam.page.waitForSelector('[data-testid="lobby-watching"]');
+  const samPin = await sam.page.$('[data-testid="my-pin"]');
+  const samBoxes = await sam.page.$$eval('[data-testid="lobby"] input[type="checkbox"]', (e) => e.every((x) => x.disabled));
+  await pia.page.waitForSelector('[data-testid="lobby-watchers"] [data-testid^="watcher-"]');
+  const listed = await pia.page.textContent('[data-testid="lobby-watchers"]');
+  check(!samPin && samBoxes && listed.includes('Sam') && listed.includes('1 watching'), `${L}: Sam watches the lobby (no seat PIN, settings locked); Pia's lobby lists "${listed.trim()}"`);
+  await shots(sam, 'spectate-lobby-sam');
+  await shots(pia, 'spectate-lobby-host', [[1440, 900], [390, 844], [320, 700]]);
+
+  // --- The game starts: Sam sees the whole table live, every player's tile count, and no rack.
+  await pia.page.click('[data-testid="lobby-start"]');
+  for (const p of [pia, quinn, sam]) await p.page.waitForSelector('[data-testid="game"]', { timeout: 10000 });
+  const samSeat = await sam.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+  const cards = await sam.page.$$eval('[data-testid^="opp-"]', (e) => e.length);
+  const samRack = await sam.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const turnBtns = await sam.page.$('[data-testid="end-turn"]');
+  check(samSeat === -1 && cards === 3 && samRack === 0 && !turnBtns && (await sam.page.isVisible('[data-testid="watch-dock"]')), `${L}: Sam's table: all ${cards} players as cards, no rack, no turn buttons, a "You are watching" bar`);
+  const chip = await pia.page.waitForSelector('[data-testid="watching"][data-count="1"]', { timeout: 5000 }).then(() => true, () => false);
+  const chipQ = await quinn.page.waitForSelector('[data-testid="watching"][data-count="1"]', { timeout: 5000 }).then(() => true, () => false);
+  check(chip && chipQ && (await pia.page.textContent('[data-testid="watch-open"]')).includes('1 watching'), `${L}: Pia and Quinn see "1 watching" in the top bar`);
+  for (const p of [pia, quinn]) await p.page.check('[data-testid="autopilot"]');
+  const t0 = await turnOf(sam.page);
+  await sam.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) >= t + 4, t0, { timeout: 60000 });
+  for (const p of [pia, quinn]) await p.page.uncheck('[data-testid="autopilot"]');
+  // Let the table settle on a human's turn (autoplay off), then compare.
+  const waitHuman = async () => {
+    for (let i = 0; i < 200; i++) {
+      if ((await isMyTurn(pia.page)) || (await isMyTurn(quinn.page))) return;
+      await pia.page.waitForTimeout(100);
+    }
+  };
+  await waitHuman();
+  await sam.page.waitForTimeout(500);
+  const [tPia, tSam] = await Promise.all([tableSets(pia.page), tableSets(sam.page)]);
+  const counts = (p) => p.page.$$eval('[data-testid^="opp-"] .count, [data-testid="me-card"] .count', (e) => e.map((x) => Number(x.textContent.trim())).sort().join());
+  const [cPia, cSam] = await Promise.all([counts(pia), counts(sam)]);
+  const logSam = await sam.page.$$eval('[data-testid="log-strip"] span', (e) => e.length);
+  check(JSON.stringify(tPia) === JSON.stringify(tSam) && cPia === cSam && logSam > 0 && (await turnOf(sam.page)) >= t0 + 4, `${L}: watching live: Sam's table, tile counts (${cSam}) and log match the players' as turns go by`);
+  await shots(sam, 'spectate-table-sam');
+  await shots(pia, 'spectate-table-host', [[1440, 900]]);
+
+  // --- Nothing private reaches the spectator: no rack key, no pool/seed, no tile from a rack.
+  {
+    const racks = new Set([...(await pia.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile))), ...(await quinn.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile)))]);
+    let bad = 0;
+    let leaked = 0;
+    let myRack = 0;
+    for (const f of sam.frames) {
+      const m = JSON.parse(f);
+      if (m.t === 'joined') continue; // Sam's own spectator token (seat -1, empty PIN)
+      if (/"(pool|seed|rng|working|rack|pin)"\s*:/.test(f)) bad++;
+      if (m.t === 'room' && m.room.game?.myRack?.length) myRack++;
+      for (const id of f.match(TILE_RE) ?? []) if (racks.has(id)) leaked++;
+    }
+    check(racks.size >= 6 && bad === 0 && leaked === 0 && myRack === 0 && sam.frames.length > 5, `${L}: ${sam.frames.length} frames to Sam: no rack, pool, seed or PIN field and none of the ${racks.size} tiles on Pia's and Quinn's racks (${bad} fields, ${leaked} tiles, ${myRack} racks)`);
+  }
+
+  // --- A move sent by hand on the spectator's own socket is refused; the game does not change.
+  {
+    const before = await turnOf(pia.page);
+    const tableBefore = await tableSets(pia.page);
+    const refused = await sam.page.evaluate(
+      ([turn]) =>
+        new Promise((resolve) => {
+          const ws = window.__socks.filter((s) => s.readyState === 1).at(-1);
+          const codes = [];
+          const on = (ev) => {
+            const m = JSON.parse(ev.data);
+            if (m.t === 'error') codes.push(m.code);
+            if (codes.length === 4) ws.removeEventListener('message', on), resolve(codes);
+          };
+          ws.addEventListener('message', on);
+          ws.send(JSON.stringify({ t: 'draw', turn }));
+          ws.send(JSON.stringify({ t: 'endTurn', turn, working: { table: [], rack: [], pos: [] } }));
+          ws.send(JSON.stringify({ t: 'hint', turn }));
+          ws.send(JSON.stringify({ t: 'config', config: { spectators: false } }));
+          setTimeout(() => resolve(codes), 4000);
+        }),
+      [before],
+    );
+    await pia.page.waitForTimeout(400);
+    const toast = await sam.page.textContent('[data-testid="toast"]').catch(() => '');
+    check(refused.join() === 'watching,watching,watching,watching' && (await turnOf(pia.page)) === before && JSON.stringify(await tableSets(pia.page)) === JSON.stringify(tableBefore), `${L}: draw, end turn, hint and settings sent on Sam's raw socket are refused (${refused.join(', ')}); the turn and table are unchanged`);
+    check(toast.includes('Spectators can only watch'), `${L}: and Sam is told so ("${toast}")`);
+  }
+
+  // --- Reactions: keyboard and pointer; icons with labels; on the sender's card or the watching indicator.
+  {
+    await quinn.page.click('[data-testid="react"]');
+    await quinn.page.waitForSelector('[data-testid="react-panel"]');
+    const items = await quinn.page.$$eval('[data-testid="react-panel"] button', (e) => e.map((b) => ({ id: b.dataset.testid, label: b.textContent.trim(), icon: !!b.querySelector('svg.icon') })));
+    check(items.length === 7 && items.every((i) => i.icon && i.label && !/\p{Extended_Pictographic}/u.test(i.label)), `${L}: the picker offers 7 reactions, each an SVG icon with a text label (${items.map((i) => i.label).join(' / ')})`);
+    await shots(quinn, 'spectate-picker-quinn', [[390, 844], [320, 700]]);
+    await quinn.page.click('[data-testid="react-nice"]');
+    const quinnSeat = await quinn.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+    const seen = await Promise.all([pia, sam].map((p) => p.page.waitForFunction((s) => document.querySelector(`[data-testid="bubble-${s}"]`)?.textContent === 'Nice move!', quinnSeat, { timeout: 5000 }).then(() => true, () => false)));
+    const icon = await sam.page.$(`[data-testid="bubble-${quinnSeat}"] svg.icon`);
+    check(seen.every(Boolean) && !!icon, `${L}: Quinn's "Nice move!" shows with its icon on Quinn's card for Pia and for Sam`);
+    await sam.page.waitForTimeout(350); // past the pop-in
+    await shots(sam, 'spectate-bubble-sam', [[320, 700]]);
+    await shot(pia, 'spectate-bubble-host');
+    // Keyboard: open the picker, move with the arrows, pick with Enter.
+    await sam.page.focus('[data-testid="react"]');
+    await sam.page.keyboard.press('Enter');
+    await sam.page.waitForSelector('[data-testid="react-panel"]');
+    const firstFocus = await sam.page.evaluate(() => document.activeElement?.dataset.testid);
+    await sam.page.keyboard.press('ArrowRight');
+    const moved = await sam.page.evaluate(() => document.activeElement?.dataset.testid);
+    await shots(sam, 'spectate-picker-sam');
+    await sam.page.keyboard.press('Enter');
+    const back = await sam.page.evaluate(() => document.activeElement?.dataset.testid);
+    check(firstFocus === 'react-nice' && moved === 'react-wow' && back === 'react', `${L}: keyboard: the picker opens on the first reaction, arrows move (${firstFocus} -> ${moved}), Enter sends and focus returns to the button (${back})`);
+    const seenBy = await Promise.all([pia, quinn, sam].map((p) => p.page.waitForFunction(() => document.querySelector('[data-testid="watch-bubble"]')?.textContent, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null)));
+    // Placement, measured while the bubble is up at each page's width (1440, 390, 320): never over the table,
+    // the rack or the turn controls, and the top bar stays on screen.
+    const layouts = await Promise.all([pia, quinn, sam].map(async (p) => ({ w: p.page.viewportSize().width, ...(await clearOfPlay(p.page)) })));
+    await pia.page.waitForTimeout(350); // past the pop-in
+    await Promise.all([pia, quinn, sam].map((p) => shot(p, 'spectate-watch-bubble')));
+    check(seenBy.every((x) => x === 'Sam: Wow!'), `${L}: Sam's reaction shows on the watching indicator for everyone ("${seenBy.join('", "')}")`);
+    check(layouts.every((l) => l.bubbles >= 1 && !l.covered && l.off === 0 && !l.scroll), `${L}: reaction bubbles stay clear of the table, rack and turn controls; the top bar fits (${layouts.map((l) => `${l.w}px: ${l.bubbles} bubble(s)${l.covered ? ' COVERED' : ''}${l.off ? ` ${l.off} off-screen` : ''}`).join(', ')})`);
+    // Rate limit: a short burst passes, then the server says to slow down.
+    for (let i = 0; i < 4; i++) {
+      await sam.page.click('[data-testid="react"]');
+      await sam.page.click('[data-testid="react-thanks"]');
+    }
+    const slow = await sam.page.waitForFunction(() => document.querySelector('[data-testid="toast"]')?.textContent.includes('Slow down'), null, { timeout: 5000 }).then(() => true, () => false);
+    const errs = sam.frames.map((f) => JSON.parse(f)).filter((m) => m.t === 'error' && m.code === 'rate-react').length;
+    check(slow && errs >= 1, `${L}: a quick burst of reactions ends in "Slow down a little." from the server (${errs} refused)`);
+    // Mute: Pia hides reactions (remembered in this browser); Sam still sees Quinn's.
+    await pia.page.click('[data-testid="menu"]');
+    await pia.page.check('[data-testid="mute-reactions"]');
+    await pia.page.keyboard.press('Escape');
+    await quinn.page.click('[data-testid="react"]');
+    await quinn.page.click('[data-testid="react-gg"]');
+    const samSees = await sam.page.waitForFunction((s) => document.querySelector(`[data-testid="bubble-${s}"]`)?.textContent === 'Good game!', quinnSeat, { timeout: 5000 }).then(() => true, () => false);
+    await pia.page.waitForTimeout(300);
+    const piaSees = await pia.page.$('.bubble');
+    const stored = await pia.page.evaluate(() => localStorage.getItem('tilewise.muteReactions'));
+    check(samSees && !piaSees && stored === '1', `${L}: Pia mutes reactions (saved in her browser): Quinn's "Good game!" reaches Sam, Pia sees nothing`);
+    await pia.page.click('[data-testid="menu"]');
+    await pia.page.uncheck('[data-testid="mute-reactions"]');
+    await pia.page.keyboard.press('Escape');
+    // Korean: the picker and the spectator bar.
+    await sam.page.click('[data-testid="menu"]');
+    await sam.page.click('[data-testid="lang-ko"]');
+    await sam.page.keyboard.press('Escape');
+    await sam.page.click('[data-testid="react"]');
+    const koLabel = await sam.page.textContent('[data-testid="react-thanks"]');
+    const koDock = await sam.page.textContent('[data-testid="watch-dock"]');
+    await shots(sam, 'spectate-ko-sam');
+    await sam.page.keyboard.press('Escape');
+    check(koLabel.includes('고마워요') && /구경/.test(koDock), `${L}: in Korean the reactions and the spectator bar are translated ("${koLabel.trim()}", "${koDock.trim()}")`);
+    await sam.page.click('[data-testid="menu"]');
+    await sam.page.click('[data-testid="lang-en"]');
+    await sam.page.keyboard.press('Escape');
+  }
+
+  // --- The spectator's line drops: "Reconnecting", then back as a spectator by itself.
+  {
+    line.cut();
+    const lost = await sam.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 10000 }).then(() => true, () => false);
+    const gone = await pia.page.waitForSelector('[data-testid="watching"]', { state: 'detached', timeout: 10000 }).then(() => true, () => false);
+    await shots(sam, 'spectate-reconnecting-sam', [[320, 700]]);
+    line.heal();
+    const back = await sam.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 15000 }).then(() => true, () => false);
+    const again = await pia.page.waitForSelector('[data-testid="watching"][data-count="1"]', { timeout: 10000 }).then(() => true, () => false);
+    const seatAfter = await sam.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat)).catch(() => null);
+    check(lost && gone && back && again && seatAfter === -1 && (await sam.page.isVisible('[data-testid="watch-dock"]')), `${L}: Sam's line is cut: "Reconnecting", the count drops for Pia; healed, Sam is back as a spectator and counted again`);
+  }
+
+  // --- Between rounds the computer seat is free: Sam takes it from the results, and plays the next round.
+  {
+    for (const p of [pia, quinn]) await p.page.check('[data-testid="autopilot"]');
+    await sam.page.waitForSelector('[data-testid="results"]', { timeout: 300000 });
+    const sit = await sam.page.waitForSelector('[data-testid="results-sit"]', { timeout: 5000 }).then(() => true, () => false);
+    const noReady = !(await sam.page.$('[data-testid="ready"]')) && !(await sam.page.$('[data-testid="again"]')) && !(await sam.page.$('[data-testid="review"]'));
+    await shots(sam, 'spectate-results-sam');
+    check(sit && noReady, `${L}: Sam sees the results with "Take a free seat" (no ready, deal or review buttons)`);
+    await sam.page.click('[data-testid="results-sit"]');
+    await sam.page.waitForFunction(() => Number(document.querySelector('[data-testid="game"]')?.dataset.seat) === 2, null, { timeout: 5000 });
+    const gone = await pia.page.waitForSelector('[data-testid="watching"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+    await pia.page.click('[data-testid="again"]');
+    await sam.page.waitForFunction(() => document.querySelector('[data-testid="game"]')?.dataset.phase === 'playing', null, { timeout: 15000 });
+    const rack = await sam.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+    const named = await pia.page.waitForFunction(() => document.querySelector('[data-testid="opp-2"]')?.textContent.includes('Sam') && document.querySelector('[data-testid="opp-2"]').textContent, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+    const seated = await sam.page.evaluate(() => document.querySelector('[data-testid="watch-dock"]') === null);
+    check(gone && rack >= 13 && named.includes('Sam') && seated, `${L}: Sam takes seat 2 between rounds: round 2 deals Sam ${rack} tiles and Pia sees Sam in that seat (${gone}, ${rack}, "${named}", ${seated})`);
+    await shot(sam, 'spectate-seated-sam');
+  }
+
+  // --- A late arrival is offered a choice (watch, or a seat PIN); then the host turns reactions and watching off.
+  {
+    const tom = await player('Tom', { width: 390, height: 844 });
+    await tom.page.goto(`${B5}/?room=${code5}`);
+    await tom.page.fill('[data-testid="name"]', 'Tom');
+    await tom.page.click('[data-testid="join-room"]');
+    await tom.page.waitForSelector('[data-testid="watch-instead"]', { timeout: 5000 });
+    const both = (await tom.page.isVisible('[data-testid="pin-retry"]')) && (await tom.page.textContent('h1')).includes('started');
+    await shots(tom, 'spectate-choice-tom');
+    await tom.page.click('[data-testid="watch-instead"]');
+    await tom.page.waitForSelector('[data-testid="watch-dock"]', { timeout: 10000 });
+    check(both, `${L}: a late arrival sees "This game has started" with Watch the game and Enter my seat PIN; Watch takes Tom to the table`);
+    // Korean choice screen.
+    const kim = await player('Kim', { width: 320, height: 700 }, { locale: 'ko-KR' });
+    await kim.page.goto(`${B5}/?room=${code5}`);
+    await kim.page.fill('[data-testid="name"]', '김');
+    await kim.page.click('[data-testid="join-room"]');
+    await kim.page.waitForSelector('[data-testid="watch-instead"]', { timeout: 5000 });
+    const koChoice = await kim.page.textContent('[data-testid="watch-instead"]');
+    await shot(kim, 'spectate-choice-ko');
+    check(/구경/.test(koChoice), `${L}: the choice reads in Korean too ("${koChoice.trim()}")`);
+    await kim.ctx.close();
+    // Reactions off: the smiley is disabled for players and the spectator.
+    await pia.page.click('[data-testid="menu"]');
+    await shots(pia, 'spectate-host-menu', [[1440, 900], [390, 844], [320, 700]]);
+    await setLobbyBox(pia.page, '[data-testid="host-emotes"]', false);
+    await pia.page.keyboard.press('Escape');
+    const off = await Promise.all([sam, tom].map((p) => p.page.waitForSelector('[data-testid="react"]:disabled', { timeout: 5000 }).then(() => true, () => false)));
+    check(off.every(Boolean), `${L}: the host turns reactions off: the reaction button is disabled for Sam and for spectator Tom`);
+    await shot(tom, 'spectate-emotes-off-tom');
+    // Watching off: Tom is sent away and told why; the indicator goes.
+    await pia.page.click('[data-testid="menu"]');
+    await setLobbyBox(pia.page, '[data-testid="host-spectators"]', false);
+    await pia.page.keyboard.press('Escape');
+    const told = await tom.page.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then((e) => e.textContent(), () => '');
+    const chipGone = await pia.page.waitForSelector('[data-testid="watching"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+    check(told.includes('turned watching off') && chipGone, `${L}: the host turns watching off: Tom is told "${told}" and the indicator goes`);
+    await shot(tom, 'spectate-watch-off-tom');
+    check(tom.errors.length === 0, `${L}: no page errors for Tom ${tom.errors.join(' | ')}`);
+    await tom.ctx.close();
+  }
+  check([pia, quinn, sam].every((p) => p.errors.length === 0), `${L}: no page errors ${[pia, quinn, sam].flatMap((p) => p.errors).join(' | ')}`);
+  for (const p of [pia, quinn, sam]) await p.ctx.close();
+  proxy.close();
+  await stopHost(host5);
+}
+
 if (!want('main')) {
   if (want('hints')) await hintsSection();
   if (want('review')) await reviewSection();
   if (want('themes')) await themesSection();
   if (want('practice')) await practiceSection();
   if (want('reconnect')) await reconnectChecks();
+  if (want('spectate')) await spectateSection();
   await finish();
 }
 
@@ -669,10 +1012,10 @@ await ana.page.waitForFunction(() => Number(document.querySelector('[data-testid
 {
   const anaSeat = seats[0];
   await ana.page.click('[data-testid="react"]');
-  await ana.page.click('[data-testid="react-👍"]');
+  await ana.page.click('[data-testid="react-nice"]');
   const bubble = await ben.page.waitForSelector(`[data-testid="bubble-${anaSeat}"]`, { timeout: 5000 }).then((e) => e.textContent(), () => null);
   await ben.page.screenshot({ path: `${OUT}online-reaction-ben-1280x720.png` });
-  check(bubble === '👍', `Ana's 👍 pops up on her card for Ben (${bubble})`);
+  check(bubble === 'Nice move!', `Ana's "Nice move!" pops up on her card for Ben (${bubble})`);
   // Ben mutes reactions; Cy still sees them.
   await ben.page.click('[data-testid="menu"]');
   await ben.page.check('[data-testid="mute-reactions"]');
@@ -680,7 +1023,7 @@ await ana.page.waitForFunction(() => Number(document.querySelector('[data-testid
   await ana.page.waitForTimeout(1400);
   await ana.page.click('[data-testid="react"]');
   await ana.page.click('[data-testid="react-gg"]');
-  // Wait for the new phrase itself: Ana's 👍 can still be on Cy's screen (a bubble lasts 2.6 s), and waiting for any
+  // Wait for the new phrase itself: Ana's "Nice move!" can still be on Cy's screen (a bubble lasts 2.6 s), and waiting for any
   // bubble returned that old one on a slow run.
   const cySees = await cy.page
     .waitForFunction((seat) => document.querySelector(`[data-testid="bubble-${seat}"]`)?.textContent === 'Good game!', anaSeat, { timeout: 5000 })
@@ -1140,6 +1483,7 @@ if (want('themes')) await themesSection();
 if (want('practice')) await practiceSection();
 // ------------------------------------------------------------------ dropped connections
 if (want('reconnect')) await reconnectChecks();
+if (want('spectate')) await spectateSection();
 await finish();
 
 /**
