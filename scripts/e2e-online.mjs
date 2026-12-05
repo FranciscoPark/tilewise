@@ -175,7 +175,7 @@ await cy.page.waitForSelector('[data-testid="lobby"]');
 
 await ana.page.click('[data-testid="lobby-count-6"]');
 await ana.page.waitForFunction(() => document.querySelectorAll('[data-testid="seats"] li').length === 6 && document.body.textContent.includes('Cy'));
-await ben.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('6 players · 160 tiles'));
+await ben.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('6 players, 160 tiles'));
 const seatNames = await ana.page.$$eval('[data-testid="seats"] li .seat-name', (els) => els.map((e) => e.textContent));
 check(seatNames.slice(0, 3).join() === 'Ana,Ben,Cy', `lobby seats: ${seatNames.join(', ')}`);
 check((await ben.page.$('[data-testid="lobby-wait"]')) !== null && (await ben.page.$('[data-testid="lobby-start"]')) === null, 'only the host gets the Start button');

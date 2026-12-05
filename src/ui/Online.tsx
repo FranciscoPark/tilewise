@@ -227,7 +227,7 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
     <main className="setup">
       <div className="setup-card lobby" data-testid="lobby">
         <header className="lobby-head">
-          <span className="eyebrow">{t('lobby.room')}</span>
+          <span className="room-label">{t('lobby.room')}</span>
           <h1 className="room-code" data-testid="room-code-display">
             {room.code}
           </h1>
@@ -517,7 +517,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       return (
         <span className="badge warn" title={t('seat.computerTitle')} data-testid={`botctl-${seat}`} data-level={s.level}>
           {t('seat.computer')}
-          {s.level ? ` · ${t(LEVEL_KEY[s.level])}` : ''}
+          {s.level ? `, ${t(LEVEL_KEY[s.level])}` : ''}
         </span>
       );
     if (s.connected) return null;

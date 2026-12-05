@@ -106,6 +106,7 @@ export function Friends({
             data-testid="room-pin"
             onChange={(e) => (setPin(e.target.value.replace(/\D/g, '')), setNetError(null))}
           />
+          <small className="hint">{t('friends.pinHint')}</small>
         </form>
 
         {netError && (
