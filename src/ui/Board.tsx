@@ -30,6 +30,7 @@ import { useRackLayout } from './useRackLayout.ts';
 import { type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
 import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
 import { type SoundSnapshot, emitSoundCues, yourTurnSound } from './soundCues.ts';
+import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
 
 /*
@@ -594,7 +595,7 @@ export function Board(props: BoardProps) {
         : autopilot
           ? t('game.autoPlaying')
           : !me.hasMelded
-            ? `${t('game.yourTurn')} · ${t('game.meld').toLowerCase()} ${meldPoints}/${need}`
+            ? `${t('game.yourTurn')}, ${t('game.meld').toLowerCase()} ${meldPoints}/${need}`
             : t('game.yourTurn');
   /** Why End turn is disabled, once the player has changed something. */
   const blockedReason = canAct && changed && check && !check.ok && check.code ? t(`turn.${check.code}` as MessageKey, { ...check.params, count: check.code === 'invalid-set' ? check.sets.length : undefined }) : null;
@@ -627,7 +628,7 @@ export function Board(props: BoardProps) {
           ))}
         </button>
         <button className="ghost-btn log-btn" onClick={() => setLogOpen((o) => !o)} data-testid="log-open" aria-expanded={logOpen}>
-          ☰ <span className="lbl">{t('log.open')}</span>
+          <Icon name="list" /> <span className="lbl">{t('log.open')}</span>
         </button>
         <div className="top-actions">
           <div className="zoom" role="group" aria-label={t('game.zoomLabel')}>
@@ -654,7 +655,7 @@ export function Board(props: BoardProps) {
             <Popover
               label={
                 <>
-                  ⋯ <span className="lbl">{t('menu.button')}</span>
+                  <Icon name="more" /> <span className="lbl">{t('menu.button')}</span>
                 </>
               }
               title={t('menu.button')}
@@ -781,7 +782,7 @@ export function Board(props: BoardProps) {
           </span>
           {showMeld && (
             <span className={`meld-meter ${meldMet ? 'met' : ''}`} data-testid="meld-meter" data-points={meldPoints} data-met={meldMet ? 'true' : 'false'} title={`${t('game.meld')} ${meldPoints}/${need}`}>
-              <span className="meld-fill" style={{ width: `${Math.min(100, (meldPoints / need) * 100)}%` }} />
+              <span className="meld-fill" style={{ transform: `scaleX(${Math.min(1, meldPoints / need)})` }} />
               <span className="meld-mark" aria-hidden />
             </span>
           )}
@@ -852,11 +853,15 @@ export function Board(props: BoardProps) {
             {t('game.endTurn')}
           </button>
           <div className="btn-pair">
-            <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')}>
-              ↶ {t('game.undoMove')}
+            <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')} aria-label={t('game.undoMove')}>
+              <Icon name="undo" />
+              <span className="lbl-long">{t('game.undoMove')}</span>
+              <span className="lbl-short">{t('game.undoMoveShort')}</span>
             </button>
-            <button disabled={!canAct || !changed} onClick={() => dispatch({ type: 'undoTurn' })} data-testid="undo">
-              {t('game.undoTurn')}
+            <button disabled={!canAct || !changed} onClick={() => dispatch({ type: 'undoTurn' })} data-testid="undo" aria-label={t('game.undoTurn')}>
+              <Icon name="undo" />
+              <span className="lbl-long">{t('game.undoTurn')}</span>
+              <span className="lbl-short">{t('game.undoTurnShort')}</span>
             </button>
           </div>
           {poolEmpty && playing && (

@@ -7,3 +7,5 @@ dist
 /screenshots/
 # Saved rooms of the local host (npm run host)
 /data/
+# Screenshots written by the Hallmark design linter (sloplint --render)
+/.hallmark/
