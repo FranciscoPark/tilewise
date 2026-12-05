@@ -78,4 +78,25 @@ describe('sound mute preference', () => {
     expect(s.play('place')).toBe(true);
     expect(spy).toHaveBeenCalledWith('place', { played: true, muted: false, hidden: false });
   });
+
+  it('the new cues respect the mute toggle too', async () => {
+    const s = await load(fakeStorage({ 'tilewise.soundMuted': '1' }));
+    for (const c of ['snap', 'lastTile'] as const) expect(s.play(c)).toBe(false);
+  });
+
+  it('tiles landing together sound once, not as a pile-up', async () => {
+    const s = await load(fakeStorage());
+    const spy = vi.fn();
+    vi.stubGlobal('__tilewiseSoundSpy', spy);
+    let t = 1000;
+    vi.stubGlobal('performance', { now: () => t });
+    expect(s.play('place')).toBe(true);
+    t += 20;
+    expect(s.play('snap')).toBe(false);
+    expect(spy).toHaveBeenLastCalledWith('snap', { played: false, muted: false, hidden: false, throttled: true });
+    // Other cues are not held back by a landing.
+    expect(s.play('invalid')).toBe(true);
+    t += 200;
+    expect(s.play('place')).toBe(true);
+  });
 });

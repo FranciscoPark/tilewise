@@ -30,6 +30,8 @@ const PATHS = {
   ),
   prev: <path d="M15 5l-7 7 7 7" />,
   next: <path d="M9 5l7 7-7 7" />,
+  /** A pencil: practice (a sketch of your turn). */
+  pencil: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zM13.5 6.5l4 4" />,
 };
 
 export type IconName = keyof typeof PATHS;

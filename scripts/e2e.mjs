@@ -1562,6 +1562,425 @@ if (want('sound')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- game feel: tiles settle, sets snap, the last tile's moment
+/** The animation a landed tile / snapped set runs right now: { fx, anim } for the element marked data-fx (null when none). */
+const fxOf = (page, sel) =>
+  page
+    .waitForSelector(sel, { timeout: 2000 })
+    .then((el) => el.evaluate((e) => ({ fx: e.dataset.fx, anim: getComputedStyle(e).animationName })))
+    .catch(() => null);
+async function feelDemo(page, label, { reduced = false } = {}) {
+  const calls = () => page.evaluate(() => window.__soundCalls.map((c) => c.cue));
+  const lastCall = (cue) => page.evaluate((c) => window.__soundCalls.filter((x) => x.cue === c).pop() ?? null, cue);
+  const waitCue = (cue, n = 1) => page.waitForFunction(([c, n]) => window.__soundCalls.filter((x) => x.cue === c).length >= n, [cue, n], { timeout: 5000 }).then(() => true, () => false);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.8.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feel' });
+  await page.evaluate(() => (window.__soundCalls.length = 0));
+  // One tile on an empty cell: it settles (transform/opacity keyframes) and clicks.
+  const t0 = Date.now();
+  await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+  const settle = await fxOf(page, `[data-fx="settle"] [data-tile="teal.10.1"]`).then(() => fxOf(page, `[data-testid="board"] [data-fx="settle"]`));
+  const onTable = !!(await page.$(boardTileSel('teal.10.1')));
+  check(onTable && settle?.fx === 'settle' && (reduced ? settle.anim === 'none' : settle.anim.startsWith('fx-settle')), `${label}: a tile dropped on the table is there at once and ${reduced ? 'does not animate (reduced motion)' : 'settles'} (${JSON.stringify(settle)}, ${Date.now() - t0} ms for the whole drag)`);
+  check((await waitCue('place')) && (await lastCall('place')).played === true, `${label}: and plays the soft "placed" click`);
+  await dragToCell(page, rackTile('teal.11.1'), 3, 3);
+  await page.waitForTimeout(150);
+  // The third tile makes the run valid: one "snap" cue instead of the click, and the set snaps.
+  const before = (await calls()).length;
+  await dragToCell(page, rackTile('teal.12.1'), 3, 4);
+  const snapFx = await fxOf(page, '[data-testid="set"][data-fx="snap"]');
+  await page.waitForTimeout(150);
+  const after = (await calls()).slice(before);
+  check(after.join() === 'snap' && snapFx?.fx === 'snap' && (reduced ? snapFx.anim === 'none' : snapFx.anim.startsWith('fx-snap')), `${label}: the tile that makes a set valid plays one "snap" (no extra click) and the set snaps into line (${after.join()}; ${JSON.stringify(snapFx)})`);
+  // Rearranging the rack: the tile settles in its new slot.
+  const free = (await rackSlots(page)).filter((x) => x.r === 1 && !x.id).pop();
+  await dragTo(page, rackTile('coral.8.1'), `[data-testid="slot-1-${free.c}"]`);
+  const rackFx = await fxOf(page, `[data-testid="slot-1-${free.c}"][data-fx="settle"]`);
+  check(rackFx?.fx === 'settle' && (reduced ? rackFx.anim === 'none' : rackFx.anim.startsWith('fx-settle')), `${label}: a tile moved within the rack settles in its new slot (${JSON.stringify(rackFx)})`);
+  await page.waitForTimeout(150);
+  // The last tile: one distinct moment (cue + bigger landing + a sweep over the empty tray), then End turn shows the results at once.
+  const before2 = (await calls()).length;
+  const coral = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  const [cr, cc] = coral.pos.split('-').map(Number);
+  await dragToCell(page, rackTile('coral.8.1'), cr, cc + 3);
+  const last = await fxOf(page, '[data-testid="board"] [data-fx="last"]');
+  const game = await page.$eval('[data-testid="game"]', (e) => e.dataset.fx).catch(() => null);
+  const sweep = await page.$eval('[data-testid="rack"]', (e) => getComputedStyle(e, '::after').animationName);
+  await page.waitForTimeout(150);
+  const after2 = (await calls()).slice(before2);
+  check(after2.join() === 'lastTile' && last?.fx === 'last' && game === 'last' && (reduced ? last.anim === 'none' && sweep === 'none' : last.anim.startsWith('fx-last') && sweep === 'fx-sweep'), `${label}: playing the last tile plays one "lastTile" cue with a bigger landing and a sweep over the tray (${after2.join()}; ${JSON.stringify(last)}, sweep ${sweep})`);
+  if (!reduced) await page.screenshot({ path: `${OUT}feel-last-tile-1280x720.png` });
+  const t1 = Date.now();
+  await page.click('[data-testid="end-turn"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 });
+  check(Date.now() - t1 < 1500 && (await waitCue('win')), `${label}: End turn then shows the results straight away, with the win cue (${Date.now() - t1} ms)`);
+}
+if (want('feel')) {
+  for (const reduced of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, ...(reduced ? { reducedMotion: 'reduce' } : {}) });
+    await ctx.addInitScript(() => {
+      window.__soundCalls = [];
+      window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await feelDemo(page, `feel${reduced ? ' (reduced motion)' : ''} 1280x720`, { reduced });
+    check(errors.length === 0, `feel${reduced ? ' (reduced motion)' : ''}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Sound off: the new cues are still invoked but silenced.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await ctx.addInitScript(() => {
+    window.__soundCalls = [];
+    window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    localStorage.setItem('tilewise.soundMuted', '1');
+  });
+  const page = await ctx.newPage();
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'amber.9.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feelmute' });
+  for (const [id, c] of [['teal.10.1', 2], ['teal.11.1', 3], ['teal.12.1', 4], ['amber.9.1', 8]]) {
+    await dragToCell(page, rackTile(id), 3, c);
+    await page.waitForTimeout(150);
+  }
+  const heard = await page.evaluate(() => window.__soundCalls.filter((c) => ['place', 'snap', 'lastTile'].includes(c.cue)));
+  check(['place', 'snap', 'lastTile'].every((k) => heard.some((c) => c.cue === k)) && heard.every((c) => c.played === false && c.muted === true), `feel: with sound off the click, snap and last-tile cues are all silenced (${heard.map((c) => `${c.cue}:${c.played}`).join(' ')})`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- touch controls: long-press multi-select, long-press set move, flick back, haptics
+/** Raw touch input over CDP (pointerType "touch"), with real pauses so a hold is a long-press. */
+async function touchInput(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const pt = (x, y) => [{ x, y, id: 1 }];
+  const at = async (sel) => {
+    const b = await page.locator(sel).boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  return {
+    start: (p) => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) }),
+    moveTo: async (from, to, steps = 10) => {
+      for (let i = 1; i <= steps; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps) });
+    },
+    end: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    at,
+    /** Press and hold `sel` for `ms` without moving. */
+    hold: async (sel, ms = 650) => {
+      const p = await at(sel);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) });
+      await page.waitForTimeout(ms);
+      return p;
+    },
+  };
+}
+const selectedTiles = (page) => page.$$eval('.tile.selected', (e) => e.map((x) => x.dataset.tile));
+const vibes = (page) => page.evaluate(() => window.__vibes ?? []);
+const VIBRATE_SPY = () => {
+  window.__vibes = [];
+  Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: (p) => (window.__vibes.push(p), true) });
+};
+/** Nothing scrolled the page and no text got selected. */
+const pageCalm = (page) => page.evaluate(() => ({ scroll: window.scrollY + document.scrollingElement.scrollTop, sel: String(getSelection()) }));
+
+async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touch' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => (window.__vibes.length = 0));
+
+  // 1. Long-press a rack tile: it is selected and multi-select starts (with a short buzz); taps add more tiles.
+  await T.hold(rackTile('teal.10.1'));
+  await T.end();
+  const mode = await page.$eval('[data-testid="selection-line"]', (e) => ({ mode: e.dataset.mode, text: e.textContent })).catch(() => null);
+  check((await selectedTiles(page)).join() === 'teal.10.1' && mode?.mode === 'select' && (await vibes(page)).includes(12), `${label}: long-press on a rack tile selects it and starts multi-select with a buzz ("${mode?.text}")`);
+  await page.tap(rackTile('teal.12.1'));
+  await page.tap(rackTile('teal.11.1'));
+  check((await selectedTiles(page)).length === 3, `${label}: then taps add tiles (${(await selectedTiles(page)).join(' ')})`);
+  if (shots) await page.screenshot({ path: `${OUT}touch-multiselect-${vw}x${vh}.png` });
+  // 2. Tap a spot on the table: all three move together, in run order.
+  const cell = await freeCell(page);
+  const p = await cellPoint(page, cell.r, cell.c);
+  await page.touchscreen.tap(p.x, p.y);
+  const run = (await tableSets(page)).find((x) => x.tiles.includes('teal.10.1'));
+  check(run?.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && run.pos === `${cell.r}-${cell.c}` && (await selectedTiles(page)).length === 0, `${label}: tapping a spot moves the selection there together (${run?.pos}: ${run?.tiles.join(' ')})`);
+
+  // 3. Long-press a set and drag: the whole set moves (after the opening meld any set may move).
+  await page.waitForTimeout(200);
+  const amberBefore = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  const target = await freeCell(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = await page.$eval('[data-testid="set"].lifted', (e) => e.querySelectorAll('[data-tile]').length).catch(() => 0);
+  const ghost = await page.$$eval('.drag-ghost [data-tile]', (e) => e.length);
+  if (shots) await page.screenshot({ path: `${OUT}touch-set-lift-${vw}x${vh}.png` });
+  const tp = await cellPoint(page, target.r, target.c + 1);
+  await T.moveTo(hp, tp);
+  await T.end();
+  const amberAfter = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(lifted === 3 && ghost === 3 && amberAfter?.pos === `${target.r}-${target.c}` && amberAfter.tiles.join() === amberBefore.tiles.join(), `${label}: long-press lifts the whole set (${lifted} tiles, ghost ${ghost}) and a drag moves it ${amberBefore.pos} -> ${amberAfter?.pos}`);
+  // A long-press let go without moving leaves the set where it is.
+  await page.waitForTimeout(200);
+  await T.hold(boardTileSel('amber.2.1'));
+  await T.end();
+  const stay = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(stay?.pos === amberAfter?.pos && !(await page.$('[data-testid="toast"]')), `${label}: a long-press released in place moves nothing (${stay?.pos})`);
+
+  // 4. A misdrop: a lone tile on the table makes nothing valid. A quick downward flick sends it back to its rack slot.
+  const slot = await slotOf(page, 'coral.5.1');
+  const lone = await freeCell(page);
+  await dragToCell(page, rackTile('coral.5.1'), lone.r, lone.c);
+  const misdropped = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  await page.waitForTimeout(200);
+  const fp = await T.at(boardTileSel('coral.5.1'));
+  await T.start(fp);
+  await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3);
+  const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
+  await T.end();
+  check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
+  // The step undo is still there: Undo move puts the flicked tile back on the table.
+  await page.tap('[data-testid="undo-move"]');
+  const undone = !!(await page.$(boardTileSel('coral.5.1')));
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
+  // Or drag it back onto the rack, in one gesture.
+  const bp = await T.at(boardTileSel('coral.5.1'));
+  const rp = await T.at('[data-testid="rack"]');
+  await T.start(bp);
+  await T.moveTo(bp, rp, 12);
+  await T.end();
+  check(!!(await page.$(rackTile('coral.5.1'))), `${label}: a misdropped tile dragged back onto the rack returns`);
+
+  // 5. A refused move buzzes differently: a turn-start table tile cannot go to the rack.
+  await page.evaluate(() => (window.__vibes.length = 0));
+  const ap = await T.at(boardTileSel('amber.1.1'));
+  await T.start(ap);
+  await T.moveTo(ap, rp, 12);
+  await T.end();
+  await page.waitForSelector('[data-testid="toast"]', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(100);
+  const v = await vibes(page);
+  check(v.some((x) => Array.isArray(x) && x.length === 3), `${label}: a refused move gives the "invalid" buzz (${JSON.stringify(v)})`);
+  const drops = await page.evaluate(() => window.__vibes.length);
+  await dragToCell(page, rackTile('amber.9.1'), (await freeCell(page)).r, (await freeCell(page)).c);
+  await page.waitForTimeout(100);
+  check((await vibes(page)).slice(drops).includes(18), `${label}: a drop gives the short "drop" buzz`);
+
+  const calm = await pageCalm(page);
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(calm.scroll === 0 && calm.sel === '' && docW <= vw, `${label}: no page scroll, no text selected, nothing wider than the screen after all that dragging (${JSON.stringify(calm)}, ${docW}px)`);
+}
+
+/** Before the opening meld a turn-start set cannot be picked up, by long-press or otherwise. */
+async function touchLockedDemo(page, label) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: 'touchlock' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const before = await tableSets(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = !!(await page.$('[data-testid="set"].lifted'));
+  await T.moveTo(hp, { x: hp.x + 80, y: hp.y + 60 });
+  await T.end();
+  const after = await tableSets(page);
+  check(!lifted && JSON.stringify(after) === JSON.stringify(before) && (await selectedTiles(page)).length === 0 && !(await page.$('[data-testid="set-handle-0"]')), `${label}: before the opening meld, long-press on a turn-start set does nothing (no lift, no handle, no selection)`);
+}
+
+if (want('touch')) {
+  for (const [vw, vh] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await ctx.addInitScript(VIBRATE_SPY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await touchDemo(page, `touch ${vw}x${vh}`, vw, vh, { shots: true });
+    if (vw === 390) await touchLockedDemo(page, `touch ${vw}x${vh}`);
+    check(errors.length === 0, `touch ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Mouse play is unchanged: a press held still with the mouse is not a long-press (no selection, no set lift).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchmouse' });
+    const b = await page.locator(boardTileSel('amber.2.1')).boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    const lifted = !!(await page.$('[data-testid="set"].lifted'));
+    await page.mouse.up();
+    check(!lifted && (await selectedTiles(page)).join() === 'amber.2.1', `touch: with a mouse, holding still is a plain click (selects the tile, lifts nothing)`);
+    await page.close();
+  }
+  // Haptics stay off with sound off or reduced motion, and a browser without navigator.vibrate is fine.
+  for (const [what, opts, init] of [
+    ['sound off', {}, () => localStorage.setItem('tilewise.soundMuted', '1')],
+    ['reduced motion', { reducedMotion: 'reduce' }, () => {}],
+    ['no vibrate support', {}, null],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, ...opts });
+    if (init) {
+      await ctx.addInitScript(VIBRATE_SPY);
+      await ctx.addInitScript(init);
+    } else await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: undefined }));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const T = await touchInput(page);
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchquiet' });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    await T.hold(rackTile('teal.10.1'));
+    await T.end();
+    const selected = (await selectedTiles(page)).length;
+    const cell = await freeCell(page);
+    await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+    const dropped = !!(await page.$(boardTileSel('coral.5.1')));
+    // Only the new select / drop / invalid buzzes count (the existing "your turn" buzz has its own rules).
+    const v = init ? (await vibes(page)).filter((x) => x === 12 || x === 18 || Array.isArray(x)) : [];
+    check(selected === 1 && dropped && v.length === 0 && errors.length === 0, `touch, ${what}: long-press and drop still work, with no vibration and no errors (${JSON.stringify(v)} ${errors.join(' | ')})`);
+    await ctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- practice: a private sketch of your own turn
+const realWorking = (page) => page.evaluate(() => JSON.stringify(window.__tilewise.getState().working));
+const sketching = (page) => page.$eval('[data-testid="board"]', (e) => e.dataset.sketch === 'true');
+/** Every practice control: on screen, label on one line, and (touch) at least 44px. */
+const practiceControls = (page) =>
+  page.$$eval('[data-testid="practice-bar"] button', (els) =>
+    els.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { id: b.dataset.testid, w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, wraps: b.scrollWidth > b.clientWidth + 1 || r.height > 60 };
+    }),
+  );
+
+async function practiceDemo(page, label, vw, vh, { touch = false, shots = false, lang = 'en' } = {}) {
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: `practice-${vw}` });
+  // A turn timer: it keeps running (and showing) while you practise.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    T.replace({ ...T.getState(), turnTimeLimit: 90 });
+  });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const real0 = await realWorking(page);
+  const slots0 = JSON.stringify(await rackSlots(page));
+  const toggle = '[data-testid="practice-toggle"]';
+  const press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+  check(!!(await page.$(toggle)) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${label}: a Practice switch is offered on your turn`);
+  await press(toggle);
+  const endOff = await page.isDisabled('[data-testid="end-turn"]');
+  const drawOff = await page.isDisabled('[data-testid="draw"]');
+  const tag = await page.textContent('[data-testid="sketch-tag"]').catch(() => '');
+  check((await sketching(page)) && endOff && drawOff && tag.length > 0 && (await page.getAttribute(toggle, 'aria-pressed')) === 'true', `${label}: Practice on marks the table as a sketch ("${tag.trim()}"), End turn and Draw are off`);
+
+  // Try anything, even before the opening meld: take a table tile and build a run.
+  const cell = await freeCell(page);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  await dragToCell(page, boardTileSel('amber.3.1'), cell.r + 2, cell.c);
+  const sketched = await tableSets(page);
+  const keepBlocked = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block }));
+  const line = await page.textContent('[data-testid="practice-line"]').catch(() => '');
+  check(sketched.some((x) => x.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1') && (await realWorking(page)) === real0, `${label}: moves in the sketch change nothing in the real game (${sketched.length} sets on the sketch)`);
+  check(keepBlocked.off && keepBlocked.block === 'touch-before-meld' && line.length > 0, `${label}: Keep this is refused while the sketch touches the table before the opening meld (${keepBlocked.block}: "${line.trim()}")`);
+  const timer1 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  if (shots) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${OUT}practice-sketch-${lang}-${vw}x${vh}.png` });
+  }
+  // Reset: exactly the real turn again, rack slots included.
+  await press('[data-testid="practice-reset"]');
+  check((await sketching(page)) && JSON.stringify(await tableSets(page)) === JSON.stringify([{ pos: '0-0', tiles: ['amber.1.1', 'amber.2.1', 'amber.3.1'], invalid: false }]) && JSON.stringify(await rackSlots(page)) === slots0, `${label}: Reset restores the exact real table and rack, still in practice`);
+  // Practice off does the same.
+  await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+  await press(toggle);
+  check(!(await sketching(page)) && (await realWorking(page)) === real0 && JSON.stringify(await rackSlots(page)) === slots0 && !(await page.$(boardTileSel('coral.5.1'))), `${label}: turning Practice off restores the exact real state`);
+  await page.waitForTimeout(1100);
+  const timer2 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  check(timer1 !== null && timer2 !== null && Number(timer2) < Number(timer1), `${label}: the turn timer kept running and showing through practice (${timer1} -> ${timer2})`);
+
+  // Keep this: a legal sketch becomes the real moves so far (one step Undo move takes back).
+  await press(toggle);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  const sketch = JSON.stringify(await tableSets(page));
+  const canKeep = !(await page.isDisabled('[data-testid="practice-keep"]'));
+  await press('[data-testid="practice-keep"]');
+  const w = JSON.parse(await realWorking(page));
+  check(canKeep && !(await sketching(page)) && JSON.stringify(await tableSets(page)) === sketch && w.table.some((s) => s.join() === 'teal.10.1,teal.11.1,teal.12.1') && !w.rack.includes('teal.10.1'), `${label}: Keep this makes the sketched run the real turn so far and leaves practice`);
+  await press('[data-testid="undo-move"]');
+  check((await realWorking(page)) === real0, `${label}: Undo move takes the kept sketch back in one step`);
+  if (touch) {
+    await press(toggle);
+    const ctl = await practiceControls(page);
+    check(ctl.length === 3 && ctl.every((c) => c.h >= 44 && c.w >= 44 && c.inside && !c.wraps), `${label}: practice controls are 44px or more, on screen, labels on one line (${ctl.map((c) => `${c.id} ${c.w}x${c.h}${c.inside ? '' : ' OUT'}${c.wraps ? ' WRAP' : ''}`).join(', ')})`);
+    await press(toggle);
+  } else {
+    const ctl = await practiceControls(page);
+    check(ctl.length === 1 && ctl.every((c) => c.inside && !c.wraps), `${label}: the Practice switch is on screen on one line (${JSON.stringify(ctl)})`);
+  }
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(docW <= vw, `${label}: no horizontal page scroll (${docW}px)`);
+}
+
+if (want('practice')) {
+  for (const [vw, vh, touch, lang] of [
+    [1440, 900, false, 'en'],
+    [390, 844, true, 'en'],
+    [320, 700, true, 'en'],
+    [390, 844, true, 'ko'],
+    [1440, 900, false, 'ko'],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', ...(touch ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) });
+    if (lang === 'ko') await ctx.addInitScript(() => localStorage.setItem('tilewise.lang', 'ko'));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const L = `practice ${lang} ${vw}x${vh}`;
+    if (lang === 'ko') {
+      // Korean: the same controls, labels on one line.
+      // stageTurn waits for the English status line; stage the same way and wait for the switch instead.
+      await openSolo(page, `${BASE}/?seed=practice-ko&speed=relaxed`);
+      await page.click('[data-testid="count-2"]');
+      await page.click('[data-testid="start"]');
+      await page.waitForSelector('[data-testid="game"]');
+      await page.evaluate(() => {
+        const T = window.__tilewise;
+        const E = window.__engine;
+        const s = T.getState();
+        const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+        const table = [['amber.1.1', 'amber.2.1', 'amber.3.1']];
+        const used = new Set([...rack, ...table.flat()]);
+        const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+        const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: true }));
+        const l = E.arrangeTable(table, { table: [], pos: [] });
+        T.replace({ ...s, players, pool: all.slice(14), current: 0, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+      });
+      await page.waitForSelector('[data-testid="practice-toggle"]', { timeout: 10000 });
+      await (touch ? page.tap('[data-testid="practice-toggle"]') : page.click('[data-testid="practice-toggle"]'));
+      await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+      const ctl = await practiceControls(page);
+      const text = await page.textContent('[data-testid="practice-bar"]');
+      check(/연습/.test(text) && ctl.length === 3 && ctl.every((c) => c.inside && !c.wraps && (!touch || c.h >= 44)), `${L}: Korean practice bar fits, labels on one line ("${text.trim()}"; ${ctl.map((c) => `${c.w}x${c.h}`).join(' ')})`);
+      await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+      await page.screenshot({ path: `${OUT}practice-sketch-ko-${vw}x${vh}.png` });
+    } else await practiceDemo(page, L, vw, vh, { touch, shots: true, lang });
+    check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Not on other players' turns, and not in the tutorial (its steps expect specific moves).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`${BASE}/?seed=practice-off&speed=relaxed`);
+    await page.click('[data-testid="mode-solo"]');
+    await page.click('[data-testid="count-4"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 60000 });
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: no Practice switch while another player is moving');
+    await page.goto(BASE);
+    await page.click('[data-testid="tutorial"]');
+    await page.click('[data-testid="tutorial-next"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: the tutorial steps offer no Practice switch');
+    await page.close();
+  }
+}
+
 // ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
 async function cardColours(vw, vh, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });

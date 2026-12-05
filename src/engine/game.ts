@@ -194,6 +194,8 @@ export type Action =
   | { type: 'moveMany'; tiles: TileId[]; to: DropTarget }
   | { type: 'moveSet'; set: number; to: Cell }
   | { type: 'setWorking'; working: WorkingInput }
+  /** Take over a sketched arrangement (practice mode) as the turn so far: checked by sketchIssue, one undoable step. */
+  | { type: 'applyWorking'; working: Working }
   | { type: 'undoTurn' }
   /** Step undo / redo of the current player's last edit this turn. */
   | { type: 'undoStep' }
@@ -378,6 +380,30 @@ export function checkTurn(state: GameState, working: WorkingInput = state.workin
     }
   }
   return { ok: true, played, meldPoints, sets };
+}
+
+/**
+ * Can a sketched working copy (practice mode) become the real turn so far? It
+ * must hold the same tiles as checkTurn demands (layout, tiles-mismatch,
+ * table-to-rack), and before the opening meld leave the turn-start sets as they
+ * were (touch-before-meld). Invalid sets and an unfinished meld are allowed: the
+ * turn is not over, and End turn still runs the full checkTurn.
+ */
+export function sketchIssue(state: GameState, working: Working): { code: TurnIssueCode; error: string } | null {
+  const c = checkTurn(state, working);
+  if (c.code === 'layout' || c.code === 'tiles-mismatch' || c.code === 'table-to-rack') return { code: c.code, error: c.error! };
+  if (!state.players[state.current].hasMelded) {
+    const startTable = new Set(state.table.flat());
+    const startKeys = new Map<string, number>();
+    for (const s of state.table) startKeys.set(setKey(s), (startKeys.get(setKey(s)) ?? 0) + 1);
+    for (const s of working.table) {
+      if (!s.some((t) => startTable.has(t))) continue;
+      const left = startKeys.get(setKey(s)) ?? 0;
+      if (!left) return { code: 'touch-before-meld', error: 'Before your initial meld you may not touch tiles on the table' };
+      startKeys.set(setKey(s), left - 1);
+    }
+  }
+  return null;
 }
 
 export function isTableValid(table: readonly TileId[][], rules: RuleSet): boolean {
@@ -738,6 +764,11 @@ export function reducer(state: GameState, action: Action): GameState {
       return recordStep(state, moveWholeSet(state, action.set, action.to));
     case 'setWorking':
       return { ...accept(state, placeWorking(action.working, state.working)), undo: undefined };
+    case 'applyWorking': {
+      const issue = sketchIssue(state, action.working);
+      if (issue) return reject(state, issue.code, issue.error);
+      return recordStep(state, accept(state, placeWorking(action.working, state.working)));
+    }
     case 'undoTurn':
       // A full reset; it is itself one undoable step.
       return recordStep(state, accept(state, freshWorking(state, state.players[state.current].rack)));

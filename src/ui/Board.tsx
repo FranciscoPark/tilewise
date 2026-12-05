@@ -12,6 +12,7 @@ import {
   GRID_ROWS,
   analyzeSet,
   canMoveSet,
+  checkTurn,
   findTile,
   inGrid,
   isGapCell,
@@ -20,19 +21,22 @@ import {
   layoutKey,
   tileAt,
 } from '../engine/index.ts';
-import type { PublicGame } from '../net/protocol.ts';
+import { type PublicGame, localState } from '../net/protocol.ts';
 import { type MessageKey, type T, hasKey, isDefaultName, useI18n } from './i18n.ts';
 import { LanguageSwitch } from './Home.tsx';
 import { Popover } from './Menu.tsx';
 import { Tile } from './Tile.tsx';
 import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
 import { useRackLayout } from './useRackLayout.ts';
-import { type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
+import { type RackLayout, type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
 import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
-import { type SoundSnapshot, emitSoundCues, yourTurnSound } from './soundCues.ts';
+import { type SoundSnapshot, emitSoundCues, newlyValid, validSetKeys, yourTurnSound } from './soundCues.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
 import { ThemeChoices } from './ThemePicker.tsx';
+import { haptic } from './haptics.ts';
+import { flickBack, longPressAction, selectHeld, toggleTapped } from './touchGestures.ts';
+import { type Sketch, applyToSketch, keepAction, keepIssue, resetSketch, sketchChanged, startSketch } from './practice.ts';
 
 /*
  * The table screen. It only knows the public view of the game (what any one
@@ -58,6 +62,8 @@ export function cellSize(tw: number) {
 /** How long sets glide to new spots after a commit, and how long the last play glows afterwards (ms). */
 const GLIDE_MS = 320;
 const GLOW_MS = 3200;
+/** How long a landed tile, a set that clicked into place, or the last-tile moment stay marked for their animation (ms). */
+const FX_MS = 700;
 const MIN_TW = 16;
 const FIT_MIN_TW = 13;
 const MAX_TW = 56;
@@ -169,10 +175,38 @@ export interface BoardProps {
   noAutopilot?: boolean;
   /** Replaces the status line under the table (the review says which turn it shows). */
   statusText?: string;
+  /** No Practice switch (tutorial steps that expect a specific move). */
+  noPractice?: boolean;
+  /** Changes whenever the real turn is replaced under the viewer (online: a reconnect); leaves practice. Default: round and turn. */
+  practiceKey?: string;
 }
 
 export function Board(props: BoardProps) {
-  const { view, working, idleRack, canAct, autopilot, remaining, error, check, dispatch } = props;
+  const { view, idleRack, canAct, autopilot, remaining } = props;
+  /*
+   * Practice: on your own turn, a private sketch of the table and rack stands in for the real working copy. Edits go
+   * to the sketch (practice.ts), never to props.dispatch, so nothing is committed or sent until "Keep this".
+   */
+  const [sketch, setSketch] = useState<Sketch | null>(null);
+  const [sketchError, setSketchError] = useState<UiError | null>(null);
+  const practice = sketch !== null;
+  const working = sketch ? sketch.working : props.working;
+  const error = practice ? sketchError : props.error;
+  const sketchRef = useRef(sketch);
+  sketchRef.current = sketch;
+  const viewRef = useRef(props.view);
+  viewRef.current = props.view;
+  const sketchDispatch = useCallback((a: Action) => {
+    if (a.type === 'clearError') return setSketchError(null);
+    const cur = sketchRef.current;
+    if (!cur) return;
+    const r = applyToSketch(viewRef.current, cur, a);
+    if (r.error) setSketchError({ text: r.error.text, key: engineErrorKey(r.error.code), params: r.error.params });
+    else setSketch(r.sketch);
+  }, []);
+  const dispatch = practice ? sketchDispatch : props.dispatch;
+  const check = practice ? checkTurn(localState(view, sketch.working)) : props.check;
+  const canUndoStep = practice ? (sketch.undo?.past.length ?? 0) > 0 : props.canUndoStep;
   const mySeat = view.mySeat;
   const n = view.players.length;
   const me = view.players[mySeat];
@@ -182,6 +216,11 @@ export function Board(props: BoardProps) {
   const [selection, setSelection] = useState<TileId[]>([]);
   const isSelected = (id: TileId) => selection.includes(id);
   const lastPicked = useRef<TileId | null>(null);
+  /** Multi-select on touch: entered by a long-press; taps then add tiles (also table tiles) instead of moving the selection. */
+  const [selectMode, setSelectMode] = useState(false);
+  useEffect(() => {
+    if (selection.length === 0) setSelectMode(false);
+  }, [selection.length]);
   const compact = useMediaQuery('(max-width: 760px)');
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [tileSize, setTileSize] = useState(() => defaultTileSize(n, window.matchMedia('(max-width: 760px)').matches));
@@ -228,20 +267,28 @@ export function Board(props: BoardProps) {
   /* ---------------- moves ---------------- */
   /** Bumped by every table edit the viewer makes (drives the "tile placed" sound). */
   const edits = useRef(0);
+  /** Bumped by every rack rearrangement (a softer "placed" click). */
+  const rackMoves = useRef(0);
+  /** Tiles the viewer's last move carried: they settle where they land once the move is accepted. */
+  const lastMoved = useRef<TileId[]>([]);
   const move = (tile: TileId, to: DropTarget) => {
     edits.current++;
+    lastMoved.current = [tile];
     dispatch({ type: 'move', tile, to });
     clearSelection();
   };
   const moveBlock = (tiles: TileId[], to: DropTarget) => {
     if (tiles.length === 1) return move(tiles[0], to);
     edits.current++;
+    lastMoved.current = tiles;
     dispatch({ type: 'moveMany', tiles: blockOrder(tiles, view.rules), to });
     clearSelection();
   };
   /** A tile lands on a rack slot: a local rearrangement, or a table tile coming back. */
   const toSlot = (tile: TileId, slot: SlotPos) => {
     if (inRack(tile)) {
+      rackMoves.current++;
+      lastMoved.current = [tile];
       place(tile, slot);
       clearSelection();
     } else if (canAct && myTurn) {
@@ -260,9 +307,12 @@ export function Board(props: BoardProps) {
         l = placeInRack(l, x, { r: slot.r, c: Math.min(c, l.cells[0].length - 1) });
       });
       setLayout(l);
+      rackMoves.current++;
+      lastMoved.current = own;
     }
     if (back.length && canAct && myTurn) {
       edits.current++;
+      lastMoved.current = tiles;
       dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
     }
     clearSelection();
@@ -272,8 +322,10 @@ export function Board(props: BoardProps) {
   /* ---------------- table layout (shared positions) ---------------- */
   const tableLayout: TableLayout = myTurn ? { table: working!.table, pos: working!.pos } : { table: view.liveTable, pos: view.livePos };
   const editable = canAct && myTurn;
+  /** Practice lets you try anything; "Keep this" checks the opening-meld rule. */
+  const melded = me.hasMelded || practice;
   /** Before the opening meld, sets already on the table at turn start stay put (as their tiles do). */
-  const canMoveWhole = (set: number) => editable && (me.hasMelded || !tableLayout.table[set]?.some((t) => startTable.has(t)));
+  const canMoveWhole = (set: number) => editable && (melded || !tableLayout.table[set]?.some((t) => startTable.has(t)));
 
   /** Rearranging your own rack works at any time; table tiles move only on your turn (committed ones after the meld). */
   const dragAllowed = (id: TileId) =>
@@ -281,7 +333,7 @@ export function Board(props: BoardProps) {
     (canAct &&
       myTurn &&
       !!working &&
-      ((me.hasMelded && working.table.some((s) => s.includes(id))) || working.table.some((s) => s.includes(id) && !startTable.has(id))));
+      ((melded && working.table.some((s) => s.includes(id))) || working.table.some((s) => s.includes(id) && !startTable.has(id))));
 
   /** Tap / click selection: plain tap toggles, Shift picks a range (rack order), Ctrl/Cmd toggles. */
   const pick = (id: TileId, mods: TapMods) => {
@@ -291,7 +343,7 @@ export function Board(props: BoardProps) {
       const range = rackOrder.slice(Math.min(a, b), Math.max(a, b) + 1);
       setSelection((cur) => [...cur, ...range.filter((x) => !cur.includes(x))]);
     } else {
-      setSelection((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+      setSelection((cur) => toggleTapped(cur, id));
     }
     lastPicked.current = id;
   };
@@ -315,18 +367,85 @@ export function Board(props: BoardProps) {
       else if (canAct && myTurn && !(hit.target.zone === 'rack' && inRack(id))) move(id, hit.target);
     },
     onSetDrop: (drag, hit) => {
+      const at = tableLayout.pos[drag.set];
+      // A long-pressed set let go where it was: nothing to do.
+      if (at && hit.cell && at.r === hit.cell.r && at.c === hit.cell.c) return;
       if (editable && hit.cell) {
         edits.current++;
+        lastMoved.current = drag.tiles;
         dispatch({ type: 'moveSet', set: drag.set, to: hit.cell });
       }
     },
     onTap: (id, mods) => {
       // With tiles selected, a plain tap on a table tile inserts them there (tap-to-move).
       const at = findTile(tableLayout, id);
-      if (!mods.shift && !mods.toggle && selection.length > 0 && !selection.includes(id) && at && canAct && myTurn) moveBlock(selection, { zone: 'cell', ...at.cell });
+      if (!selectMode && !mods.shift && !mods.toggle && selection.length > 0 && !selection.includes(id) && at && canAct && myTurn) moveBlock(selection, { zone: 'cell', ...at.cell });
       else pick(id, mods);
     },
+    onLongPress: (id) => {
+      const set = inRack(id) ? -1 : tableLayout.table.findIndex((s) => s.includes(id));
+      const kind = longPressAction({ tile: id, set, canMoveSet: set >= 0 && canMoveWhole(set), canDrag: dragAllowed(id) });
+      if (kind === 'select') {
+        setSelection((cur) => selectHeld(cur, id));
+        setSelectMode(true);
+        lastPicked.current = id;
+      }
+      if (kind) haptic('select');
+      return kind;
+    },
+    onFlick: (tiles) => {
+      if (!editable) return false;
+      const back = flickBack(tiles, { inRack, startTable });
+      if (back.length === 0) return false;
+      if (back.length === 1) move(back[0], { zone: 'rack' });
+      else {
+        edits.current++;
+        lastMoved.current = back;
+        dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
+        clearSelection();
+      }
+      return true;
+    },
   });
+
+  /* ---------------- practice: start, reset, keep, leave ---------------- */
+  const canPractice = !props.noPractice && !props.controls && canAct && myTurn;
+  /** The rack arrangement when practice started (Reset and leaving put it back; Keep keeps the sketched one). */
+  const rackBefore = useRef<RackLayout | null>(null);
+  const leavePractice = useCallback(() => {
+    setSketch(null);
+    setSketchError(null);
+    if (rackBefore.current) setLayout(rackBefore.current);
+    rackBefore.current = null;
+  }, [setLayout]);
+  const startPractice = () => {
+    if (!props.working) return;
+    rackBefore.current = layout;
+    clearSelection();
+    setSketchError(null);
+    setSketch(startSketch(props.working));
+  };
+  const resetPractice = () => {
+    if (rackBefore.current) setLayout(rackBefore.current);
+    clearSelection();
+    setSketchError(null);
+    setSketch((cur) => cur && resetSketch(cur));
+  };
+  const keepBlock = practice ? keepIssue(view, sketch) : null;
+  const keepPractice = () => {
+    if (!sketch || keepBlock) return;
+    rackBefore.current = null;
+    setSketch(null);
+    setSketchError(null);
+    clearSelection();
+    props.dispatch(keepAction(sketch));
+  };
+  // The real turn moved on under the sketch (a new turn, a timeout, a reconnect), or you lost control: back to it.
+  const practiceKey = props.practiceKey ?? `${props.round}:${view.turn}`;
+  useEffect(() => leavePractice(), [practiceKey, leavePractice]);
+  useEffect(() => {
+    if (!canAct || !myTurn) leavePractice();
+  }, [canAct, myTurn, leavePractice]);
 
   const dropOn = (target: DropTarget) => {
     if (selection.length > 0 && canAct) moveBlock(selection, target);
@@ -472,12 +591,35 @@ export function Board(props: BoardProps) {
     mySeat,
     edits: edits.current,
     workingKey: working ? `${working.table.map((x) => x.join(',')).join('|')}/${working.pos.map((p) => `${p.r}.${p.c}`).join(',')}/${working.rack.join(',')}` : '',
+    validSets: working ? validSetKeys(working.table, view.rules) : [],
+    rackLeft: myTurn ? working!.rack.length : null,
+    rackMoves: rackMoves.current,
   };
   const soundPrev = useRef<SoundSnapshot | null>(null);
+  /** Motion that rides along with the landing cues: tiles settle, a set snaps, the last tile gets its moment. */
+  const [fx, setFx] = useState<{ n: number; tiles: Set<TileId>; sets: Set<string>; last: boolean } | null>(null);
   useEffect(() => {
-    if (!props.quiet) emitSoundCues(soundPrev.current, soundNow);
+    if (!props.quiet) {
+      const prev = soundPrev.current;
+      const cues = emitSoundCues(prev, soundNow);
+      const landed = cues.find((c) => c === 'place' || c === 'snap' || c === 'lastTile');
+      if (cues.includes('invalid')) haptic('invalid');
+      else if (landed) haptic('drop');
+      if (landed) setFx((f) => ({ n: (f?.n ?? 0) + 1, tiles: new Set(lastMoved.current), sets: new Set(newlyValid(prev?.validSets, soundNow.validSets)), last: landed === 'lastTile' }));
+    }
     soundPrev.current = soundNow;
   });
+  useEffect(() => {
+    if (!fx) return;
+    const id = window.setTimeout(() => setFx(null), FX_MS);
+    return () => window.clearTimeout(id);
+  }, [fx]);
+  /** Class + test marker for a tile wrapper that just landed (two animation names alternate, so back-to-back landings restart). */
+  const fxFor = (id: TileId) => (fx?.tiles.has(id) ? (fx.last ? 'last' : 'settle') : null);
+  const fxClass = (id: TileId) => {
+    const k = fxFor(id);
+    return k ? `fx-${k} ${fx!.n % 2 ? 'fx-alt' : ''}` : '';
+  };
 
   useEffect(() => {
     if (!error) return;
@@ -616,11 +758,47 @@ export function Board(props: BoardProps) {
             : t('game.yourTurn'));
   /** Why End turn is disabled, once the player has changed something. */
   const blockedReason = canAct && changed && check && !check.ok && check.code ? t(`turn.${check.code}` as MessageKey, { ...check.params, count: check.code === 'invalid-set' ? check.sets.length : undefined }) : null;
-  const endReady = !!(canAct && check?.ok);
+  const endReady = !!(canAct && check?.ok) && !practice;
 
   const blockGhost = ghost && !setDrag && ghost.tiles.length > 1 ? ghost : null;
   const guided = useMemo(() => new Set(props.guide?.tiles ?? []), [props.guide]);
   const guidedSets = useMemo(() => new Set(props.guide?.sets ?? []), [props.guide]);
+
+  /** The Practice switch, and while practising its bar (Reset, Keep this); at the table's bottom edge, above any coach panel. */
+  const practiceBar = (
+    <div className={`practice-slot ${practice ? 'on' : ''}`} data-testid="practice-bar">
+      {practice && (
+        <>
+          <span className="practice-tag" data-testid="sketch-tag">
+            <span className="lbl-long">{t('practice.tag')}</span>
+            <span className="lbl-short">{t('practice.tagShort')}</span>
+          </span>
+          <button onClick={resetPractice} disabled={!sketchChanged(sketch)} data-testid="practice-reset" title={t('practice.resetTitle')}>
+            {t('practice.reset')}
+          </button>
+          <button
+            className="primary"
+            onClick={keepPractice}
+            disabled={!!keepBlock || !sketchChanged(sketch)}
+            data-testid="practice-keep"
+            data-block={keepBlock?.code}
+            title={keepBlock ? t('practice.cantKeep', { reason: t(`turn.${keepBlock.code}` as MessageKey) }) : t('practice.keepTitle')}
+          >
+            {t('practice.keep')}
+          </button>
+        </>
+      )}
+      <button
+        className={`practice-toggle ${practice ? 'on' : ''}`}
+        aria-pressed={practice}
+        onClick={practice ? leavePractice : startPractice}
+        data-testid="practice-toggle"
+        title={t(practice ? 'practice.offTitle' : 'practice.onTitle')}
+      >
+        <Icon name="pencil" /> {t('practice.button')}
+      </button>
+    </div>
+  );
 
   return (
     <div
@@ -631,9 +809,14 @@ export function Board(props: BoardProps) {
       data-turn={view.turn}
       data-phase={view.phase}
       data-seat={mySeat}
+      data-fx={fx?.last ? 'last' : undefined}
       onPointerDown={(e) => {
         onPointerDown(e);
         onBandDown(e);
+      }}
+      onContextMenu={(e) => {
+        // A long-press on a tile or a set's grip is a game gesture, not a request for the browser's menu.
+        if ((e.target as HTMLElement).closest('[data-tile],[data-set-handle]')) e.preventDefault();
       }}
     >
       <header className="topbar">
@@ -720,8 +903,20 @@ export function Board(props: BoardProps) {
 
       {/* Over the table, but outside its scroll area so it never changes the table's size. */}
       {props.notice && <div className="seat-notice">{props.notice}</div>}
-      {props.coach && <div className="coach-slot">{props.coach}</div>}
-      <section className={`board ${liveChanged ? 'live' : ''}`} ref={boardRef} data-testid="board" data-autoscroll aria-label={t('game.table')}>
+      {(props.coach || canPractice || practice) && (
+        <div className="coach-slot">
+          {(canPractice || practice) && practiceBar}
+          {props.coach}
+        </div>
+      )}
+      <section
+        className={`board ${liveChanged ? 'live' : ''} ${practice ? 'sketch' : ''}`}
+        ref={boardRef}
+        data-testid="board"
+        data-sketch={practice ? 'true' : undefined}
+        data-autoscroll
+        aria-label={practice ? `${t('game.table')}, ${t('practice.tag')}` : t('game.table')}
+      >
         {liveChanged && <div className="live-tag">{t('game.rearranging', { name: view.players[view.current].name })}</div>}
         <div
           className={`table-grid ${editable ? 'editing' : ''} ${ghost ? 'dragging' : ''} ${glide && !ghost ? 'glide' : ''}`}
@@ -760,11 +955,13 @@ export function Board(props: BoardProps) {
             const p = tableLayout.pos[i];
             if (!p) return null;
             const lifted = setDrag?.set === i;
+            const snapped = !invalid && !!fx?.sets.size && fx.sets.has([...set].sort().join(','));
             return (
               <div
                 key={set[0]}
-                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''}`}
+                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''} ${snapped ? `fx-snap ${fx!.n % 2 ? 'fx-alt' : ''}` : ''}`}
                 data-set={i}
+                data-fx={snapped ? 'snap' : undefined}
                 data-pos={`${p.r}-${p.c}`}
                 data-testid="set"
                 data-invalid={invalid ? 'true' : undefined}
@@ -778,8 +975,9 @@ export function Board(props: BoardProps) {
                   return (
                     <div
                       key={id}
-                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide}`}
+                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide} ${fxClass(id)}`}
                       data-guide={guide || undefined}
+                      data-fx={fxFor(id) ?? undefined}
                       data-fresh={fresh ? 'true' : undefined}
                       data-glow={glowing ? 'true' : undefined}
                     >
@@ -816,11 +1014,15 @@ export function Board(props: BoardProps) {
           )}
           {showMeld && meldMet && check?.ok && <span className="meld-ready">{t('game.meldReady')}</span>}
           {selection.length > 0 && canAct ? (
-            <span className="sel-line" data-testid="selection-line">
-              {t('game.selected', { count: selection.length })}
+            <span className="sel-line" data-testid="selection-line" data-mode={selectMode ? 'select' : undefined}>
+              {t(selectMode ? 'game.selecting' : 'game.selected', { count: selection.length })}
               <button className="link-btn" onClick={clearSelection}>
                 {t('game.clearSelection')}
               </button>
+            </span>
+          ) : practice ? (
+            <span className="hint-line" data-testid="practice-line" data-block={keepBlock?.code}>
+              {keepBlock && sketchChanged(sketch) ? t('practice.cantKeep', { reason: t(`turn.${keepBlock.code}` as MessageKey) }) : t('practice.line')}
             </span>
           ) : (
             blockedReason && (
@@ -832,7 +1034,7 @@ export function Board(props: BoardProps) {
         </div>
         <div className="rack-wrap">
           <div
-            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''}`}
+            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''} ${fx?.last ? 'fx-out' : ''}`}
             data-drop="rack"
             data-band="rack"
             data-testid="rack"
@@ -849,8 +1051,9 @@ export function Board(props: BoardProps) {
                     return (
                       <div
                         key={key}
-                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''}`}
+                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''} ${id ? fxClass(id) : ''}`}
                         data-guide={id && guided.has(id) ? 'guided' : undefined}
+                        data-fx={(id && fxFor(id)) || undefined}
                         data-slot={`${r}-${c}`}
                         data-testid={`slot-${r}-${c}`}
                         onClick={(e) => {
@@ -884,7 +1087,7 @@ export function Board(props: BoardProps) {
                 {t('game.endTurn')}
               </button>
               <div className="btn-pair">
-                <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')} aria-label={t('game.undoMove')}>
+                <button disabled={!canAct || !canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')} aria-label={t('game.undoMove')}>
                   <Icon name="undo" />
                   <span className="lbl-long">{t('game.undoMove')}</span>
                   <span className="lbl-short">{t('game.undoMoveShort')}</span>
@@ -896,7 +1099,7 @@ export function Board(props: BoardProps) {
                 </button>
               </div>
               {poolEmpty && playing && (
-                <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
+                <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct || practice} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
                   {t('game.pass')}
                 </button>
               )}
@@ -913,7 +1116,7 @@ export function Board(props: BoardProps) {
               </div>
               <button
                 className={`draw-btn ${props.guide?.draw ? 'guided' : ''}`}
-                disabled={!canAct || poolEmpty}
+                disabled={!canAct || poolEmpty || practice}
                 onClick={() => dispatch({ type: 'draw' })}
                 data-testid="draw"
                 aria-label={t('game.draw', { count: view.poolCount })}
