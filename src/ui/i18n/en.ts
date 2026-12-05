@@ -160,6 +160,8 @@ export const en = {
   'watch.remove': 'Remove',
   'watch.removeTitle': 'Send {name} away',
   'watch.youWatch': 'You are watching.',
+  'watch.playersOnly': 'Hints and practice are for the players.',
+  'watch.reviewPlayersOnly': 'The round review is for the players.',
   'watch.playing': '{name} is playing…',
   'watch.sit': 'Take a free seat',
   'watch.sitHint': 'A free seat opens between rounds.',

@@ -138,6 +138,11 @@
   --tile-rim: transparent;
   /* Outline of the small tile icon beside a tile count: 3:1 on the card. */
   --mini-rim: transparent;
+  /* Practice: the sketched table's dashed frame (3:1 on the felt) and its pencil hatching. */
+  --sketch-edge: var(--muted);
+  --sketch-hatch: var(--sheen-a4);
+  /* The line under a set that just became valid: 3:1 on the felt. */
+  --snap: var(--good);
   /* Per-colour tile faces: plain faces unless a theme tints them. */
   --face-teal: var(--face);
   --face-hi-teal: var(--face-hi);
@@ -1407,7 +1412,7 @@ h2 {
 }
 .game.compact .topbar {
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 10px;
 }
 .game.compact .brand-mini {
@@ -1417,13 +1422,13 @@ h2 {
   order: 5;
   flex-basis: 100%;
 }
-/* The controls wrap among themselves, so the bar fits from 320px up without a sideways scroll. */
+/* The controls flow into the bar's free space beside the room chip and the log button (online the bar would
+ * otherwise take a row for those alone), so it fits from 320px up without a sideways scroll; Quit keeps the right end. */
 .game.compact .top-actions {
-  flex: 1 1 240px;
-  min-width: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  row-gap: 6px;
+  display: contents;
+}
+.game.compact .top-actions [data-testid='quit'] {
+  margin-left: auto;
 }
 .opp-strip {
   grid-area: strip;
@@ -2859,6 +2864,8 @@ button.guided {
   --r-btn: 6px;
   --r-k: 0.6;
   color-scheme: light;
+  --sketch-hatch: rgba(90, 55, 20, 0.1);
+  --snap: #1f4d33;
 }
 
 /* Midnight: high contrast after dark. Near-black slate, dark glass tiles with bright numbers, monospace numerals, square corners, flat 1px rims; a lime accent. */
@@ -3051,6 +3058,7 @@ button.guided {
   --r-btn: 999px;
   --r-k: 1.4;
   color-scheme: light;
+  --sketch-hatch: rgba(20, 110, 80, 0.1);
 }
 
 /* Theme hooks the rules above do not reach on their own. */
@@ -3145,14 +3153,6 @@ input {
     display: none;
   }
 }
-/* Phones: the in-game menu opens against the screen's right edge, so a wider panel never runs off the left side. */
-.game.compact .menu-wrap .popover {
-  position: fixed;
-  top: auto;
-  right: 6px;
-  margin-top: 6px;
-  max-width: calc(100vw - 12px);
-}
 
 /* ---- game feel: a tile settles where it lands, a set snaps when it becomes valid, the last tile gets a moment ---- */
 /* Transform and opacity only; two identical keyframe sets alternate (.fx-alt) so back-to-back landings restart. */
@@ -3227,7 +3227,7 @@ input {
   bottom: 0;
   height: 3px;
   border-radius: 3px;
-  background: var(--good);
+  background: var(--snap);
   pointer-events: none;
   animation: fx-snap-line 0.6s ease-out both;
 }
@@ -3346,7 +3346,7 @@ input {
   padding: 6px;
   border-radius: 14px;
   background: var(--bg-a92);
-  border: 1px dashed var(--muted);
+  border: 1px dashed var(--sketch-edge);
 }
 .practice-slot button {
   display: inline-flex;
@@ -3374,6 +3374,15 @@ input {
 .practice-tag .lbl-short {
   display: none;
 }
+/* Why Keep this is off, in the bar itself (the status line under the table is cut short on phones). */
+.practice-why {
+  order: 2;
+  flex-basis: 100%;
+  text-align: center;
+  font-size: 13px;
+  color: var(--bad);
+  padding: 0 6px;
+}
 /* Phones: the label goes on its own short line under the buttons. */
 .game.compact .practice-tag {
   order: 1;
@@ -3394,11 +3403,11 @@ input {
 }
 /* The sketched table: a dashed frame and pencil hatching, so it never reads as the real one. */
 .board.sketch {
-  outline: 2px dashed var(--muted);
+  outline: 2px dashed var(--sketch-edge);
   outline-offset: -4px;
 }
 .board.sketch .table-grid {
-  background: repeating-linear-gradient(135deg, var(--sheen-a4) 0 2px, transparent 2px 14px);
+  background: repeating-linear-gradient(135deg, var(--sketch-hatch) 0 2px, transparent 2px 14px);
 }
 
 /* ------------------------------ spectators + reactions ------------------------------ */
@@ -3419,7 +3428,8 @@ input {
   left: 0;
   right: auto;
 }
-/* Phones: the panels span the top bar instead, so they never run off the screen. */
+/* Phones: the panels (reactions, watchers, the menu with its theme picker) span the top bar instead, so a wider
+ * panel never runs off either side; a tall one scrolls inside the screen. */
 .game.compact .topbar {
   position: relative;
 }
@@ -3435,6 +3445,8 @@ input {
   right: 10px;
   top: calc(100% + 4px);
   min-width: 0;
+  max-height: calc(100dvh - 100% - 16px);
+  overflow-y: auto;
 }
 .game.compact .react-grid {
   width: 100%;
@@ -3470,6 +3482,22 @@ input {
   margin-top: -13px;
   max-width: min(320px, calc(100vw - 32px));
   z-index: 30;
+}
+/* Phones: the chip shares its row with the reaction button and the menu, so the bubble sits on the bar's bottom
+ * row (the log line, kept at the bubble's height while anyone watches) instead of over those controls. */
+.game.compact .watch-chip {
+  position: static;
+}
+.game.compact .topbar:has(.watch-chip) .log {
+  min-height: 24px;
+  align-items: center;
+}
+.game.compact .watch-bubble {
+  top: auto;
+  bottom: 6px;
+  left: 10px;
+  margin-top: 0;
+  height: 24px;
 }
 .watch-pop {
   display: grid;
@@ -3566,6 +3594,13 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: var(--muted);
+}
+/* What a spectator does not get (hints, practice, the round review), said once instead of shown broken. */
+.watch-na {
+  order: 3;
+  flex-basis: 100%;
+  font-size: 12px;
   color: var(--muted);
 }
 .watch-actions {

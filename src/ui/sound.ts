@@ -10,7 +10,7 @@
  * Every call to play() is reported to `window.__tilewiseSoundSpy` when a test
  * installs one, so browser tests can check which cues fire without hearing them.
  */
-export type Cue = 'yourTurn' | 'place' | 'invalid' | 'warning' | 'win' | 'lose' | 'snap' | 'lastTile';
+export type Cue = 'yourTurn' | 'place' | 'invalid' | 'warning' | 'win' | 'lose' | 'snap' | 'lastTile' | 'emote';
 
 export const SOUND_MUTE_KEY = 'tilewise.soundMuted';
 /** Master volume (0..1). Kept low on purpose. */
@@ -126,6 +126,8 @@ const CUES: Record<Cue, Note[]> = {
     { at: 0.07, freq: 880, dur: 0.1, type: 'triangle', gain: 0.7 },
     { at: 0.14, freq: 1174.7, dur: 0.24, type: 'sine', gain: 0.6 },
   ],
+  // Someone else's reaction pops up: one soft, short bubble note (the only cue a spectator hears).
+  emote: [{ at: 0, freq: 880, to: 1046.5, dur: 0.09, type: 'sine', gain: 0.4 }],
   // Low double buzz, filtered.
   invalid: [
     { at: 0, freq: 196, dur: 0.1, type: 'square', gain: 0.45, lp: 900 },

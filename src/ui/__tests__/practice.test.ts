@@ -84,8 +84,7 @@ describe('practice mode: a private sketch of your turn', () => {
     const view = publicView(st, 0);
     let s = startSketch(st.working);
     for (const [k, id] of (['teal.10.1', 'teal.11.1', 'teal.12.1'] as const).entries()) s = applyToSketch(view, s, { type: 'move', tile: id, to: { zone: 'cell', r: 3, c: 2 + k } }).sketch;
-    // An unfinished idea (a lone tile) is fine too: the turn is not over.
-    s = applyToSketch(view, s, { type: 'move', tile: 'coral.5.1', to: { zone: 'cell', r: 5, c: 2 } }).sketch;
+    // The opening meld may still be short (10+11+12 is 33 here, but any valid set would do): the turn is not over.
     expect(keepIssue(view, s)).toBeNull();
     const kept = reducer(st, keepAction(s));
     expect(kept.error).toBeNull();
@@ -100,5 +99,22 @@ describe('practice mode: a private sketch of your turn', () => {
     const forged = { ...s, working: { ...s.working, rack: [...s.working.rack, 'plum.9.1'] } };
     expect(keepIssue(view, forged)?.code).toBe('tiles-mismatch');
     expect(reducer(st, keepAction(forged)).errorCode).toBe('tiles-mismatch');
+  });
+
+  it('Keep this waits for a legal turn so far: a lone tile or a broken set keeps it unavailable, with the reason', () => {
+    const st = staged(RACK, [RUN], true);
+    const view = publicView(st, 0);
+    let s = applyToSketch(view, startSketch(st.working), { type: 'move', tile: 'coral.5.1', to: { zone: 'cell', r: 5, c: 2 } }).sketch;
+    expect(keepIssue(view, s)).toMatchObject({ code: 'invalid-set', params: { count: 1 } });
+    s = applyToSketch(view, s, { type: 'move', tile: 'teal.10.1', to: { zone: 'cell', r: 7, c: 2 } }).sketch;
+    expect(keepIssue(view, s)).toMatchObject({ code: 'invalid-set', params: { count: 2 } });
+    // The engine on its own still takes an unfinished arrangement (the real turn may pass through one); the gate is Keep's.
+    expect(reducer(st, keepAction(s)).error).toBeNull();
+    // Mend it: the lone tiles go back, a valid run goes down, and Keep is available.
+    s = applyToSketch(view, s, { type: 'undoStep' }).sketch;
+    s = applyToSketch(view, s, { type: 'undoStep' }).sketch;
+    s = applyToSketch(view, s, { type: 'move', tile: 'amber.4.1', to: { zone: 'set', set: 0 } }).sketch;
+    expect(sketchChanged(s)).toBe(true);
+    expect(keepIssue(view, s)).toBeNull();
   });
 });

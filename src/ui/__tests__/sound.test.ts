@@ -65,6 +65,13 @@ describe('sound mute preference', () => {
     for (const c of ['yourTurn', 'place', 'invalid', 'warning', 'win', 'lose'] as const) expect(s.play(c)).toBe(false);
   });
 
+  it('the emote cue follows the sound switch and is never throttled with tile landings', async () => {
+    expect((await load(fakeStorage({ 'tilewise.soundMuted': '1' }))).play('emote')).toBe(false);
+    const s = await load(fakeStorage());
+    expect(s.play('place')).toBe(true);
+    expect(s.play('emote')).toBe(true);
+  });
+
   it('hidden tab: only the "your turn" cue sounds', async () => {
     const s = await load(fakeStorage(), true);
     expect(s.play('yourTurn')).toBe(true);

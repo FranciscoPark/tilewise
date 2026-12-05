@@ -179,6 +179,8 @@ export interface BoardProps {
   noPractice?: boolean;
   /** Changes whenever the real turn is replaced under the viewer (online: a reconnect); leaves practice. Default: round and turn. */
   practiceKey?: string;
+  /** The line to the host is down (online, reconnecting): no long-press gestures until it is back. */
+  offline?: boolean;
 }
 
 export function Board(props: BoardProps) {
@@ -386,6 +388,8 @@ export function Board(props: BoardProps) {
       else pick(id, mods);
     },
     onLongPress: (id) => {
+      // Nothing to pick up for a spectator, and nothing new to start while the line is down.
+      if (watching || props.offline) return null;
       const set = inRack(id) ? -1 : tableLayout.table.findIndex((s) => s.includes(id));
       const kind = longPressAction({ tile: id, set, canMoveSet: set >= 0 && canMoveWhole(set), canDrag: dragAllowed(id) });
       if (kind === 'select') {
@@ -435,6 +439,8 @@ export function Board(props: BoardProps) {
     setSketch((cur) => cur && resetSketch(cur));
   };
   const keepBlock = practice ? keepIssue(view, sketch) : null;
+  /** Why Keep this is off, once the sketch has changed (like End turn's reason). */
+  const keepWhy = keepBlock && sketchChanged(sketch!) ? t('practice.cantKeep', { reason: t(`turn.${keepBlock.code}` as MessageKey, keepBlock.params) }) : null;
   const keepPractice = () => {
     if (!sketch || keepBlock) return;
     rackBefore.current = null;
@@ -602,7 +608,8 @@ export function Board(props: BoardProps) {
   /** Motion that rides along with the landing cues: tiles settle, a set snaps, the last tile gets its moment. */
   const [fx, setFx] = useState<{ n: number; tiles: Set<TileId>; sets: Set<string>; last: boolean } | null>(null);
   useEffect(() => {
-    if (!props.quiet) {
+    // A spectator hears and feels none of the play cues (the emote cue is played where reactions arrive).
+    if (!props.quiet && !watching) {
       const prev = soundPrev.current;
       const cues = emitSoundCues(prev, soundNow);
       const landed = cues.find((c) => c === 'place' || c === 'snap' || c === 'lastTile');
@@ -785,10 +792,16 @@ export function Board(props: BoardProps) {
             disabled={!!keepBlock || !sketchChanged(sketch)}
             data-testid="practice-keep"
             data-block={keepBlock?.code}
-            title={keepBlock ? t('practice.cantKeep', { reason: t(`turn.${keepBlock.code}` as MessageKey) }) : t('practice.keepTitle')}
+            aria-describedby={keepWhy ? 'practice-why' : undefined}
+            title={keepWhy ?? t('practice.keepTitle')}
           >
             {t('practice.keep')}
           </button>
+          {keepWhy && (
+            <span className="practice-why" id="practice-why" data-testid="practice-why" role="status">
+              {keepWhy}
+            </span>
+          )}
         </>
       )}
       <button
@@ -1025,7 +1038,7 @@ export function Board(props: BoardProps) {
             </span>
           ) : practice ? (
             <span className="hint-line" data-testid="practice-line" data-block={keepBlock?.code}>
-              {keepBlock && sketchChanged(sketch) ? t('practice.cantKeep', { reason: t(`turn.${keepBlock.code}` as MessageKey) }) : t('practice.line')}
+              {keepWhy ?? t('practice.line')}
             </span>
           ) : (
             blockedReason && (

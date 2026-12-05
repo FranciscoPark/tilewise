@@ -23,7 +23,7 @@ const TEXT: [string, string][] = [
   ['--text', '--panel'],
   ['--text', '--panel-2'],
   ['--muted', '--bg'],
-  ['--muted', '--panel'],
+  ['--muted', '--panel'], // also the spectator's dock and its "for the players" note
   ['--muted', '--panel-2'],
   ['--accent-ink', '--accent'],
   ['--accent-ink', '--accent-hi'],
@@ -43,7 +43,7 @@ const TEXT: [string, string][] = [
   ['--few-ink', '--few'],
   ['--few-ink', '--few-strong'],
   ['--note-ink', '--note-bg'],
-  ['--bubble-ink', '--bubble'],
+  ['--bubble-ink', '--bubble'], // a reaction on a card or the top bar
   ['--on-felt', '--felt-1'],
   ['--on-felt', '--felt-2'],
   ['--joker-ink', '--joker-face'],
@@ -71,7 +71,30 @@ const NON_TEXT: [string, string, string?][] = [
   ['--mini-rim', '--panel', '--face'], // the tile icon beside a tile count: its rim, or its face where the rim is clear
   // Disabled: its own fill and ink, still readable.
   ['--off-ink', '--off'],
+  // Practice: the sketched table's frame, and the bar's frame and focus rings on its backing.
+  ['--sketch-edge', '--felt-1'],
+  ['--sketch-edge', '--felt-2'],
+  // Game feel: the line under a set that just became valid.
+  ['--snap', '--felt-1'],
+  ['--snap', '--felt-2'],
+  // Multi-select and set pickup: the selection ring on the felt and the rack (above), and in the dragged ghost on the page.
+  ['--accent', '--panel-2'],
+  // Reactions: a bubble's shape on a player card and on the top bar.
+  ['--bubble', '--panel'],
+  ['--bubble', '--panel-2'],
 ];
+
+/**
+ * On a see-through backing over the felt (the practice bar and switch sit on the table): [colour, backing, felt, min],
+ * measured against the backing as painted over the felt.
+ */
+const ON_BACKING: [string, string, string, number][] = ['--felt-1', '--felt-2'].flatMap((felt): [string, string, string, number][] => [
+  ['--text', '--bg-a92', felt, 4.5], // "Practice sketch: only you see this"
+  ['--bad', '--bg-a92', felt, 4.5], // why Keep this is off
+  ['--text', '--bg-a85', felt, 4.5], // the Practice switch
+  ['--sketch-edge', '--bg-a92', felt, 3], // the bar's dashed frame
+  ['--focus', '--bg-a92', felt, 3], // focus rings on the bar's buttons
+]);
 
 /**
  * Classic is the look the game shipped with and stays exactly as it is, so it is held to what it measures
@@ -113,7 +136,7 @@ describe('theme token blocks', () => {
   });
 
   it('every token resolves to a colour in every theme', () => {
-    const tokens = [...TEXT, ...NON_TEXT].flat().filter((x): x is string => !!x);
+    const tokens = [...TEXT, ...NON_TEXT, ...ON_BACKING].flat().filter((x): x is string => typeof x === 'string');
     for (const theme of ALL) for (const t of tokens) expect(() => colour(sheet, theme, t), `${theme} ${t}`).not.toThrow();
   });
 
@@ -139,6 +162,20 @@ describe('contrast in every theme', () => {
           if (theme === 'classic' && key in CLASSIC_AS_IS) expect(r, key).toBeGreaterThanOrEqual(CLASSIC_AS_IS[key] - 0.005);
           else if (r < min) fails.push(`${key} ${r.toFixed(2)}`);
         }
+      }
+      expect(fails).toEqual([]);
+    });
+  }
+});
+
+describe('on see-through backings in every theme', () => {
+  for (const theme of ALL) {
+    it(`${theme}: the practice bar's text, frame and focus rings over the felt`, () => {
+      const fails: string[] = [];
+      for (const [fg, backing, felt, min] of ON_BACKING) {
+        const base = over(colour(sheet, theme, backing), colour(sheet, theme, felt));
+        const r = contrast(over(colour(sheet, theme, fg), base), base);
+        if (r < min) fails.push(`${fg}/${backing}/${felt} ${r.toFixed(2)}`);
       }
       expect(fails).toEqual([]);
     });

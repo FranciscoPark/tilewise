@@ -1896,8 +1896,16 @@ async function practiceDemo(page, label, vw, vh, { touch = false, shots = false,
   // Reset: exactly the real turn again, rack slots included.
   await press('[data-testid="practice-reset"]');
   check((await sketching(page)) && JSON.stringify(await tableSets(page)) === JSON.stringify([{ pos: '0-0', tiles: ['amber.1.1', 'amber.2.1', 'amber.3.1'], invalid: false }]) && JSON.stringify(await rackSlots(page)) === slots0, `${label}: Reset restores the exact real table and rack, still in practice`);
-  // Practice off does the same.
+  // A lone tile is not a legal turn so far: Keep this stays off, drawn as unavailable, and the bar says why.
   await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+  const lone = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block, bg: getComputedStyle(e).backgroundColor, described: e.getAttribute('aria-describedby') }));
+  const why = await page.textContent('[data-testid="practice-why"]').catch(() => '');
+  const whyBox = await page.$eval('[data-testid="practice-why"]', (e) => {
+    const r = e.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.scrollWidth <= e.clientWidth + 1;
+  }).catch(() => false);
+  check(lone.off && lone.block === 'invalid-set' && lone.described === 'practice-why' && why.includes(lang === 'ko' ? '고쳐' : 'Fix the invalid set') && whyBox, `${label}: with a lone tile on the sketch Keep this is off (fill ${lone.bg}) and the bar says why, in full ("${why.trim()}")`);
+  // Practice off does the same.
   await press(toggle);
   check(!(await sketching(page)) && (await realWorking(page)) === real0 && JSON.stringify(await rackSlots(page)) === slots0 && !(await page.$(boardTileSel('coral.5.1'))), `${label}: turning Practice off restores the exact real state`);
   await page.waitForTimeout(1100);
@@ -1965,6 +1973,11 @@ if (want('practice')) {
       await dragToCell(page, rackTile('teal.10.1'), 3, 2);
       const ctl = await practiceControls(page);
       const text = await page.textContent('[data-testid="practice-bar"]');
+      const koWhy = await page.$eval('[data-testid="practice-why"]', (e) => {
+        const r = e.getBoundingClientRect();
+        return { text: e.textContent, inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.scrollWidth <= e.clientWidth + 1 };
+      }).catch(() => ({ text: '', inside: false }));
+      check(koWhy.text.includes('틀린 세트를 고쳐 주세요') && koWhy.inside && (await page.isDisabled('[data-testid="practice-keep"]')), `${L}: Korean: Keep this is off and the bar says why, in full ("${koWhy.text}")`);
       check(/연습/.test(text) && ctl.length === 3 && ctl.every((c) => c.inside && !c.wraps && (!touch || c.h >= 44)), `${L}: Korean practice bar fits, labels on one line ("${text.trim()}"; ${ctl.map((c) => `${c.w}x${c.h}`).join(' ')})`);
       await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
       await page.screenshot({ path: `${OUT}practice-sketch-ko-${vw}x${vh}.png` });
@@ -2609,6 +2622,108 @@ const controlsFit = (page, scope, { vertical = true } = {}) =>
     [scope, vertical],
   );
 
+/**
+ * What the player sees inside `scopes`, measured from the computed styles: every visible text 4.5:1 against what is
+ * painted behind it (a disabled control's label 3:1: its own fill and ink), every icon and every live control's edge
+ * (its border or its fill, whichever stands out more from what surrounds it) 3:1, the focus ring 3:1 against the
+ * surface it is drawn on, and each of `rings` (selection rings, the sketch frame: an outline) 3:1 too. A see-through
+ * layer is painted over what lies under it; a gradient counts at its worst stop. Classic's plain button edge is the
+ * shipped look, pinned in the unit test (CLASSIC_AS_IS), so a button wearing exactly --btn-edge is not judged there.
+ */
+const paintAudit = (page, scopes, rings = []) =>
+  page.evaluate(
+    ([scopes, rings]) => {
+      const parse = (c) => {
+        c = c.trim();
+        if (c.startsWith('#')) {
+          const h = c.length === 4 ? [...c.slice(1)].map((x) => x + x).join('') : c.slice(1);
+          return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1);
+        }
+        const m = /rgba?\(([^)]+)\)/.exec(c);
+        if (!m) return null;
+        const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+        return [r, g, b, a];
+      };
+      const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+      const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ratio = (a, b) => {
+        const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+        return (x + 0.05) / (y + 0.05);
+      };
+      const shown = (e) => {
+        if (!e.getClientRects().length) return false;
+        for (let n = e; n && n.nodeType === 1; n = n.parentElement) {
+          const cs = getComputedStyle(n);
+          if (cs.visibility === 'hidden' || Number(cs.opacity) < 0.05) return false;
+        }
+        return true;
+      };
+      /** The colours painted at `e` (its own background included), page first: one per gradient stop of a layer. */
+      const behind = (e) => {
+        const chain = [];
+        for (let n = e; n; n = n.parentElement) chain.unshift(n);
+        let bases = [[255, 255, 255, 1]];
+        for (const n of chain) {
+          const cs = getComputedStyle(n);
+          const fill = parse(cs.backgroundColor);
+          if (fill && fill[3] > 0) bases = bases.map((b) => over(fill, b));
+          // Gradient layers that cover the box (a repeating pattern or a thin sized strip, like the rack's ledge, does not).
+          const sizes = cs.backgroundSize.split(',').map((x) => x.trim());
+          const layers = cs.backgroundImage.split(/,(?![^(]*\))(?![^(]*\([^(]*\))/);
+          const stops = layers
+            .filter((l, i) => /gradient/.test(l) && !/repeating/.test(l) && /^(auto|cover|100% 100%|auto auto)$/.test(sizes[i % sizes.length] ?? 'auto'))
+            .flatMap((l) => [...l.matchAll(/rgba?\([^)]+\)/g)].map((m) => parse(m[0])))
+            .filter((c) => c[3] > 0.02);
+          if (stops.length) bases = bases.flatMap((b) => stops.map((st) => over(st, b))).slice(0, 16);
+        }
+        return bases;
+      };
+      const worst = (fg, at) => Math.min(...behind(at).map((b) => ratio(over(fg, b), b)));
+      const name = (e) => e.dataset?.testid || e.getAttribute('aria-label') || (typeof e.className === 'string' ? e.className : e.tagName).trim() || e.tagName;
+      const root = getComputedStyle(document.documentElement);
+      const theme = document.documentElement.dataset.theme;
+      const focus = parse(root.getPropertyValue('--focus'));
+      const btnEdge = parse(root.getPropertyValue('--btn-edge'));
+      const same = (a, b) => !!a && !!b && a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < 1);
+      const els = [...new Set(scopes.flatMap((s) => [...document.querySelectorAll(`${s}, ${s} *`)]))].filter((e) => !e.closest('.tile, .theme-swatch') && shown(e));
+      const fails = [];
+      const n = { texts: 0, edges: 0, icons: 0, rings: 0 };
+      for (const e of els) {
+        const cs = getComputedStyle(e);
+        const off = !!e.closest('button:disabled, input:disabled, fieldset:disabled, label:has(input:disabled)');
+        if ([...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) {
+          n.texts++;
+          const r = worst(parse(cs.color), e);
+          if (r < (off ? 3 : 4.5)) fails.push(`text "${e.textContent.trim().slice(0, 28)}" ${r.toFixed(2)}`);
+        }
+        if (e.matches('svg.icon') && !off) {
+          n.icons++;
+          const r = worst(parse(cs.stroke && cs.stroke !== 'none' ? cs.stroke : cs.color), e.parentElement);
+          if (r < 3) fails.push(`icon in ${name(e.parentElement)} ${r.toFixed(2)}`);
+        }
+        // A text link (.link-btn) is its own label: no box, so only its text is judged.
+        if (e.matches('button:not(.link-btn), select, input:not([type="checkbox"]):not([type="radio"])') && !off) {
+          n.edges++;
+          const border = parse(cs.borderTopColor);
+          const fill = parse(cs.backgroundColor);
+          const edge = Math.max(parseFloat(cs.borderTopWidth) > 0 && border ? worst(border, e.parentElement) : 1, fill && fill[3] > 0 ? worst(fill, e.parentElement) : 1);
+          const pinned = theme === 'classic' && same(border, btnEdge);
+          if (edge < 3 && !pinned) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
+          const ring = worst(focus, e.parentElement);
+          if (ring < 3) fails.push(`focus ring ${name(e)} ${ring.toFixed(2)}`);
+        }
+      }
+      for (const e of rings.flatMap((s) => [...document.querySelectorAll(s)]).filter(shown)) {
+        n.rings++;
+        const cs = getComputedStyle(e);
+        const r = worst(parse(cs.outlineColor), parseFloat(cs.outlineOffset) < 0 ? e : e.parentElement);
+        if (r < 3) fails.push(`ring ${name(e)} ${r.toFixed(2)}`);
+      }
+      return { ...n, fails };
+    },
+    [scopes, rings],
+  );
+
 async function pickTheme(page, id, where) {
   const panel = where === 'home' ? 'theme' : 'menu';
   if (!(await page.$(`[data-testid="${panel}-panel"]`))) await page.click(`[data-testid="${panel}"]`);
@@ -2781,6 +2896,35 @@ if (want('themes')) {
       // The table layout checks expect a table of 300px or more, which 320x700 does not leave room for in any theme.
       if (vh >= 740) await checkLayout(fp, `${L} ${id} game ${vw}x${vh}`, 4, vw, vh);
       await fp.screenshot({ path: `${OUT}themes-game-${id}-${vw}x${vh}.png` });
+    }
+
+    // Practice mode in every theme: the bar, its frame and the sketch marking, Keep this off with its reason (a lone
+    // tile is not a legal turn so far), then the multi-selection: all painted to the bar, all on screen.
+    await stageTurn(fp, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: `themepractice-${vw}` });
+    await fp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const press = (sel) => (phone ? fp.tap(sel) : fp.click(sel));
+    await press('[data-testid="practice-toggle"]');
+    const cell = await freeCell(fp);
+    await dragToCell(fp, rackTile('coral.5.1'), cell.r, cell.c);
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'game');
+      await fp.keyboard.press('Escape');
+      await fp.waitForTimeout(250);
+      const keep = await fp.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block, bg: getComputedStyle(e).backgroundColor, accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() }));
+      const why = await fp.textContent('[data-testid="practice-why"]').catch(() => '');
+      const paint = await paintAudit(fp, ['[data-testid="practice-bar"]', '[data-testid="practice-line"]'], ['[data-testid="board"].sketch']);
+      const fit = await controlsFit(fp, '[data-testid="game"]');
+      check(
+        keep.off && keep.block === 'invalid-set' && why.includes('Fix the invalid set') && paint.texts >= 3 && paint.edges >= 2 && paint.rings === 1 && paint.fails.length === 0 && fit.out.length === 0 && fit.sw <= vw,
+        `${L} ${id} practice ${vw}x${vh}: Keep this is off and says why ("${why.trim()}", fill ${keep.bg}); bar, frame and sketch marking readable (${paint.texts} texts, ${paint.edges} controls, ${paint.icons} icons${paint.fails.length ? `; ${paint.fails.join(', ')}` : ''}); all on screen${fit.out.length ? ` (${fit.out.join(', ')})` : ''}`,
+      );
+      await fp.screenshot({ path: `${OUT}themes-practice-${id}-${vw}x${vh}.png` });
+      // Multi-select: two rack tiles picked (a long-press on touch does the same), the selection line under the table.
+      for (const t of ['teal.10.1', 'teal.11.1']) await press(rackTile(t));
+      const sel = await paintAudit(fp, ['[data-testid="selection-line"]', '[data-testid="practice-bar"]'], ['[data-testid="rack"] .tile.selected']);
+      check(sel.rings === 2 && sel.texts >= 2 && sel.fails.length === 0, `${L} ${id} practice ${vw}x${vh}: the multi-selection's rings and line read in this theme (${sel.rings} rings${sel.fails.length ? `; ${sel.fails.join(', ')}` : ''})`);
+      await fp.keyboard.press('Escape');
+      await fp.waitForFunction(() => !document.querySelector('[data-testid="rack"] .tile.selected'));
     }
     check(ferrors.length === 0, `${L} ${vw}x${vh}: no page errors ${ferrors.join(' | ')}`);
     await fctx.close();

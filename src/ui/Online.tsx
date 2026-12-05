@@ -11,6 +11,7 @@ import { Popover, ReactionIcon, ReactionPicker, reactionLabel } from './Menu.tsx
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
+import { play } from './sound.ts';
 
 /** `watch`: join as a spectator (no seat). */
 export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string; watch?: boolean };
@@ -701,6 +702,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   useEffect(() => {
     const r = conn.reaction;
     if (!r || muted) return;
+    if (r.seat !== room.you) play('emote');
     setBubbles((b) => ({ ...b, [r.seat]: { text: reactionLabel(r.id, t), n: r.n, icon: <ReactionIcon id={r.id} /> } }));
     const id = window.setTimeout(() => setBubbles((b) => (b[r.seat]?.n === r.n ? Object.fromEntries(Object.entries(b).filter(([k]) => Number(k) !== r.seat)) : b)), 2600);
     return () => window.clearTimeout(id);
@@ -711,6 +713,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   useEffect(() => {
     const r = conn.watchReaction;
     if (!r || muted) return;
+    if (!room.watchers?.some((w) => w.me && w.id === r.watcher)) play('emote');
     setWatchBubble({ name: r.name, id: r.id, n: r.n });
     const id = window.setTimeout(() => setWatchBubble((b) => (b?.n === r.n ? null : b)), 2600);
     return () => window.clearTimeout(id);
@@ -957,6 +960,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
       round={room.round}
       cueKey={`tilewise.cue.${room.code}.${view.mySeat}`}
       practiceKey={turnKey}
+      offline={offline}
       remaining={remaining}
       turnLimit={view.clock ? Math.max(1, Math.round(view.clock.bankMs[view.current] / 1000)) : undefined}
       error={error}
@@ -973,6 +977,9 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
             <span className="watch-you">
               <Icon name="eye" /> {t('watch.youWatch')}
             </span>
+            <small className="watch-na" data-testid="watch-na">
+              {t('watch.playersOnly')}
+            </small>
             <span className="watch-actions">
               {sitBtn('watch-sit')}
               {toPin && (
@@ -1048,7 +1055,16 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
           onQuit={onLeave}
           quitLabel={t('results.leave')}
           onReview={watching ? undefined : openReview}
-          extra={sitBtn('results-sit')}
+          extra={
+            watching && (
+              <>
+                {sitBtn('results-sit')}
+                <small className="watch-na" data-testid="results-watch-na">
+                  {t('watch.reviewPlayersOnly')}
+                </small>
+              </>
+            )
+          }
           reviewBusy={reviewRound === room.round && !reviewReady}
           reviewOff={offline}
         />

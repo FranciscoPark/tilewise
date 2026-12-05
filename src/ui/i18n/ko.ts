@@ -161,6 +161,8 @@ export const ko: Record<keyof typeof en, string> = {
   'watch.remove': '내보내기',
   'watch.removeTitle': '{name} 님 내보내기',
   'watch.youWatch': '구경하는 중이에요.',
+  'watch.playersOnly': '힌트와 연습은 플레이어만 쓸 수 있어요.',
+  'watch.reviewPlayersOnly': '게임 돌아보기는 플레이어만 볼 수 있어요.',
   'watch.playing': '{name} 님 차례…',
   'watch.sit': '빈자리에 앉기',
   'watch.sitHint': '판이 끝나면 빈자리가 생길 수 있어요.',

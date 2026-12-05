@@ -1,4 +1,4 @@
-import { type Action, type GameState, type UndoHistory, type Working, reducer, sketchIssue } from '../engine/index.ts';
+import { type Action, type GameState, type UndoHistory, type Working, checkTurn, reducer, sketchIssue } from '../engine/index.ts';
 import { type PublicGame, localState } from '../net/protocol.ts';
 
 /*
@@ -55,9 +55,16 @@ export function sketchChanged(s: Sketch): boolean {
   return JSON.stringify(s.working) !== JSON.stringify(s.real);
 }
 
-/** Why "Keep this" is not possible (the engine's sketchIssue, under the real rules), or null when it is. */
-export function keepIssue(view: PublicGame, s: Sketch): { code: string; error: string } | null {
-  return sketchIssue(sketchState(view, s, false), s.working);
+/**
+ * Why "Keep this" is not possible, or null when it is: the engine's sketchIssue under the real rules, and every set on
+ * the sketch must be valid (a legal turn so far; the opening meld may still be short, more can follow).
+ */
+export function keepIssue(view: PublicGame, s: Sketch): { code: string; error: string; params?: Record<string, number> } | null {
+  const st = sketchState(view, s, false);
+  const issue = sketchIssue(st, s.working);
+  if (issue) return issue;
+  const bad = checkTurn(st, s.working).sets.length;
+  return bad ? { code: 'invalid-set', error: 'Invalid sets on the table', params: { count: bad } } : null;
 }
 
 /** The real action that takes the sketch over as your moves so far. */
