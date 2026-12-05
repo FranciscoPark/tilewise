@@ -9,3 +9,4 @@ export * from './layout.ts';
 export * from './scores.ts';
 export * from './hardBot.ts';
 export * from './levels.ts';
+export * from './hint.ts';

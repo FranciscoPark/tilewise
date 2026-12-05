@@ -287,4 +287,22 @@ export const en = {
   'level.normalHint': 'Plays everything it can and adds to table sets, but never rearranges the table.',
   'level.hardHint': 'Rearranges the table, frees jokers, keeps its own jokers back.',
   'level.substitute': 'Stand-ins for absent players and the Bot switch always play at Easy.',
+
+  /* ---- hints ---- */
+  'hint.button': 'Hint',
+  'hint.busy': 'Looking',
+  'hint.titleSolo': 'Show a move you can make now',
+  'hint.leftTitle': 'Show a move you can make now ({count} hints left this round)',
+  'hint.leftTitle_one': 'Show a move you can make now (1 hint left this round)',
+  'hint.none': 'No hints left this round',
+  'hint.title': 'Hint',
+  'hint.play': 'Play the {count} glowing tiles from your rack as these sets:',
+  'hint.play_one': 'Play the glowing tile from your rack like this:',
+  'hint.playTable': 'Play the {count} glowing tiles. The outlined table sets change into these:',
+  'hint.playTable_one': 'Play the glowing tile. The outlined table set changes into this:',
+  'hint.note': 'Tiles with a ring come from your rack. The hint starts from the beginning of your turn.',
+  'hint.draw': 'There is no move with your tiles right now. Draw a tile.',
+  'hint.pass': 'There is no move with your tiles, and the pool is empty. Pass.',
+  'hint.hide': 'Hide',
+  'err.no-hints': 'No hints left this round.',
 } as const;

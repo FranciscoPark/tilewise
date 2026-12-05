@@ -4,6 +4,7 @@ import { LEVEL_HINT_KEY, LEVEL_KEY, TimerFields, rulesFor } from './Setup.tsx';
 import { type ClientMsg, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
 import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.ts';
 import { Board, type UiError, engineErrorKey } from './Board.tsx';
+import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
 import { ReactionPicker, reactionLabel } from './Menu.tsx';
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
@@ -426,7 +427,20 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
     if (!conn.error) return;
     setError({ text: conn.error.message });
     setPending(false);
+    setHintAsked(null);
   }, [conn.error]);
+
+  // Hints are counted by the server: it sends the hint for this turn (and the number left) with the room.
+  const serverHint = myTurn ? room.hints.hint : null;
+  const [hintAsked, setHintAsked] = useState<number | null>(null);
+  const [hintHidden, setHintHidden] = useState<number | null>(null);
+  const shownHint = serverHint && hintHidden !== view.turn ? serverHint : null;
+  const askHint = () => {
+    setHintHidden(null);
+    if (serverHint) return;
+    setHintAsked(view.turn);
+    send({ t: 'hint', turn: view.turn });
+  };
 
   // Stream the rearrangement to the other players while it happens.
   useEffect(() => {
@@ -573,6 +587,17 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       seatExtra={seatExtra}
       bubbles={bubbles}
       notice={notice}
+      turnExtra={
+        <HintButton
+          left={room.hints.left}
+          disabled={!myTurn || autopilot || botHasMySeat || (!!serverHint && hintHidden !== view.turn)}
+          busy={hintAsked === view.turn && !serverHint}
+          reshow={!!serverHint}
+          onClick={askHint}
+        />
+      }
+      guide={hintGuide(shownHint, view.table)}
+      coach={shownHint && <HintCard hint={shownHint} onClose={() => setHintHidden(view.turn)} />}
       menu={() => (
         <>
           <div className="menu-row">

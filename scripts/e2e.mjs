@@ -57,7 +57,7 @@ async function oppBoxes(page) {
 }
 
 /** Every main element of the table screen: none may overlap another or leave the viewport. */
-const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]'];
+const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]', '[data-testid="hint"]'];
 
 async function checkLayout(page, label, n, vw, vh) {
   const boxes = await oppBoxes(page);
@@ -65,7 +65,7 @@ async function checkLayout(page, label, n, vw, vh) {
   const parts = await page.evaluate((sels) => sels.flatMap((sel) => [...document.querySelectorAll(sel)].map((e) => ({ sel: e.dataset.testid, ...e.getBoundingClientRect().toJSON() }))), LAYOUT_PARTS);
   const clashes = [];
   for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlaps(parts[i], parts[j])) clashes.push(`${parts[i].sel}/${parts[j].sel}`);
-  const expected = n - 1 + 8 + parts.filter((p) => p.sel === 'pass').length;
+  const expected = n - 1 + 9 + parts.filter((p) => p.sel === 'pass').length;
   check(parts.length === expected && clashes.length === 0, `${label}: player cards, table, rack and buttons do not overlap (${parts.length} parts${clashes.length ? `; ${clashes.join(', ')}` : ''})`);
   const outside = parts.filter((b) => !(b.x >= 0 && b.y >= 0 && b.x + b.width <= vw + 0.5 && b.y + b.height <= vh + 0.5)).map((b) => b.sel);
   check(outside.length === 0, `${label}: everything inside the ${vw}x${vh} viewport ${outside.join(', ')}`);
@@ -1800,6 +1800,71 @@ if (want('levels')) {
       pauses.push(Date.now() - t0);
     }
     check(pauses.length >= 2 && pauses.every((ms) => ms >= 700 && ms <= 4000), `${L}: computer players pause before each move like a person (${pauses.join(', ')} ms)`);
+    await page.close();
+  }
+}
+
+/**
+ * Stage a 2-player solo position (dev hook): seat 0 to move with `rack`, the computer holding the rest.
+ * The table is empty and nobody has opened.
+ */
+async function stage(page, rack) {
+  await page.evaluate((rack) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, turns: [] });
+  }, rack);
+  await myTurn(page);
+}
+
+if (want('hint')) {
+  const L = 'hint';
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: vw, height: vh } });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await openSolo(page, `${BASE}/?seed=hint&speed=fast`);
+    await page.click('[data-testid="count-2"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+    await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1']);
+    check(!(await page.$('[data-testid="hints-left"]')), `${L} ${vw}x${vh}: solo hints are unlimited (no counter on the button)`);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const glowing = (await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+    const shown = await page.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(kind === 'play' && JSON.stringify(glowing) === JSON.stringify(run) && run.every((x) => shown.includes(x)), `${L} ${vw}x${vh}: the hint points at the opening run ${glowing.join(' ')} and shows the set it makes`);
+    const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+    const inRack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+    check(onTable === 0 && inRack === 8, `${L} ${vw}x${vh}: the hint does not play the move for you (table ${onTable}, rack ${inRack})`);
+    const lines = await page.$eval('[data-testid="hint"] span', (e) => e.getClientRects().length);
+    check(lines === 1, `${L} ${vw}x${vh}: the Hint label stays on one line (${lines})`);
+    const card = await page.$eval('[data-testid="hint-card"]', (e) => e.getBoundingClientRect().toJSON());
+    check(card.x >= 0 && card.x + card.width <= vw && card.y >= 0 && card.y + card.height <= vh, `${L} ${vw}x${vh}: the hint panel is inside the viewport`);
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
+    await page.screenshot({ path: `${OUT}hint-${vw}x${vh}.png` });
+    // Following the hint is a legal opening.
+    for (const [k, id] of run.entries()) await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, 1, 2 + k);
+    await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+    const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+    await page.click('[data-testid="end-turn"]');
+    await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+    check(!(await page.$('[data-testid="hint-card"]')), `${L} ${vw}x${vh}: playing the hinted run ends the turn and the hint goes away`);
+    // Nothing to play: the hint says so and points at Draw.
+    await stage(page, ['teal.1.1', 'coral.5.1', 'amber.9.1', 'plum.13.1']);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const none = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const drawCue = await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided'));
+    check(none === 'draw' && drawCue, `${L} ${vw}x${vh}: with no move the hint says draw and points at the Draw button`);
+    check(errors.length === 0, `${L} ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
     await page.close();
   }
 }

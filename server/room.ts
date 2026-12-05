@@ -6,7 +6,9 @@ import {
   type RoundRecord,
   type ThinkClock,
   type Working,
+  type Hint,
   DEFAULT_BOT_LEVEL,
+  ONLINE_HINTS,
   REAL_THINK_CLOCK,
   STANDARD_RULES,
   SUBSTITUTE_LEVEL,
@@ -16,6 +18,7 @@ import {
   deal16Rules,
   isBotLevel,
   migrateLegacyLevel,
+  planHint,
   reducer,
   roundRecord,
   thinkTimeMs,
@@ -114,7 +117,17 @@ export interface RoomSnapshot {
   turnKey: string;
   /** How long the current turn had been running when saved (ms). */
   turnElapsedMs: number;
+  /** Hints used this round (absent in rooms saved before hints existed). */
+  hints?: HintLedger;
 }
+
+/** Hints per seat for the current round: how many each seat used, and the hint each got on its latest hinted turn. */
+export interface HintLedger {
+  used: number[];
+  last: ({ turn: number; hint: Hint } | null)[];
+}
+
+const freshHints = (seats: number): HintLedger => ({ used: Array(seats).fill(0), last: Array(seats).fill(null) });
 
 const rules = STANDARD_RULES;
 
@@ -139,6 +152,8 @@ export class Room {
   round = 0;
   /** Finished rounds of this room (the running scoreboard). */
   history: RoundRecord[] = [];
+  /** Hints used this round; the server is the only place they are counted. */
+  hints: HintLedger = freshHints(0);
   createdAt = Date.now();
   lastActive = Date.now();
   private turnStartedAt = 0;
@@ -401,6 +416,23 @@ export class Room {
         this.state = done;
         return this.afterMove();
       }
+      case 'hint': {
+        const s = this.state;
+        if (!s || s.phase !== 'playing') return fail('No game in progress.', 'no-game');
+        if (s.current !== seatIndex || msg.turn !== s.turn) return fail('It is not your turn.', 'turn');
+        if (seat.botControl) return fail('The computer is playing this seat.', 'bot-seat');
+        // Asking again on the same turn shows the same hint and costs nothing.
+        if (this.hints.last[seatIndex]?.turn === s.turn) return conn.send({ t: 'room', room: this.view(seatIndex) });
+        if ((this.hints.used[seatIndex] ?? 0) >= ONLINE_HINTS) return fail('No hints left this round.', 'no-hints');
+        // Computed from the turn-start position as this player sees it (planHint hides the pool and other racks).
+        const hint = planHint(s, seatIndex);
+        this.hints = {
+          used: this.hints.used.map((u, i) => (i === seatIndex ? u + 1 : u)),
+          last: this.hints.last.map((h, i) => (i === seatIndex ? { turn: s.turn, hint } : h)),
+        };
+        this.log(`${seat.name} used a hint (${this.hints.used[seatIndex]}/${ONLINE_HINTS})`);
+        return this.broadcast();
+      }
       case 'leave':
         return this.leave(conn);
       default:
@@ -425,6 +457,7 @@ export class Room {
     }
     const scores = this.state?.players.map((p) => p.score);
     this.round += 1;
+    this.hints = freshHints(this.seats.length);
     for (const s of this.seats) s.ready = false;
     this.state = createGame({
       seed: this.opts.seed ? `${this.opts.seed}-${this.round}` : randomBytes(8).toString('hex'),
@@ -550,6 +583,7 @@ export class Room {
       history: this.history,
       turnKey: this.turnKey,
       turnElapsedMs: this.state ? Math.max(0, now - this.turnStartedAt) : 0,
+      hints: this.hints,
     };
   }
 
@@ -566,6 +600,11 @@ export class Room {
     room.round = snap.round;
     room.history = snap.history ?? [];
     room.turnKey = snap.turnKey;
+    const seats = migrated.state?.players.length ?? 0;
+    room.hints = {
+      used: Array.from({ length: seats }, (_, i) => Math.max(0, Number(snap.hints?.used?.[i]) || 0)),
+      last: Array.from({ length: seats }, (_, i) => snap.hints?.last?.[i] ?? null),
+    };
     const s = migrated.state;
     if (s && s.phase === 'playing') {
       const limit = (s.clock ? s.clock.bankMs[s.current] : s.turnTimeLimit * 1000) * opts.timeScale;
@@ -610,7 +649,17 @@ export class Room {
       turnMsLeft: this.deadline && this.state?.turn === this.deadline.turn ? Math.max(0, this.deadline.at - Date.now()) : null,
       round: this.round,
       history: this.history,
+      hints: this.hintsFor(forSeat),
     };
+  }
+
+  /** A seat's hints left this round, and its hint for the turn it is playing now. */
+  private hintsFor(seat: number): RoomView['hints'] {
+    const s = this.state;
+    const left = Math.max(0, ONLINE_HINTS - (this.hints.used[seat] ?? 0));
+    const last = this.hints.last[seat];
+    const now = !!s && s.phase === 'playing' && s.current === seat && last?.turn === s.turn;
+    return { left, hint: now ? last!.hint : null };
   }
 
   private broadcast(): void {

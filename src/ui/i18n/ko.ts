@@ -288,4 +288,22 @@ export const ko: Record<keyof typeof en, string> = {
   'level.normalHint': '낼 수 있는 건 다 내고 테이블 세트에 붙이기도 하지만, 테이블을 다시 짜지는 않아요.',
   'level.hardHint': '테이블을 다시 짜고 조커를 빼 쓰며, 자기 조커는 아껴 둬요.',
   'level.substitute': '자리를 비운 플레이어 대신 두는 컴퓨터와 봇 스위치는 항상 쉬움으로 둬요.',
+
+  /* ---- 힌트 ---- */
+  'hint.button': '힌트',
+  'hint.busy': '찾는 중',
+  'hint.titleSolo': '지금 낼 수 있는 수 보기',
+  'hint.leftTitle': '지금 낼 수 있는 수 보기 (이번 판 {count}번 남음)',
+  'hint.leftTitle_one': '지금 낼 수 있는 수 보기 (이번 판 1번 남음)',
+  'hint.none': '이번 판에 남은 힌트가 없어요',
+  'hint.title': '힌트',
+  'hint.play': '빛나는 타일 {count}장을 이렇게 세트로 내 보세요:',
+  'hint.play_one': '빛나는 타일을 이렇게 내 보세요:',
+  'hint.playTable': '빛나는 타일 {count}장을 내면 테두리 친 테이블 세트가 이렇게 바뀌어요:',
+  'hint.playTable_one': '빛나는 타일을 내면 테두리 친 테이블 세트가 이렇게 바뀌어요:',
+  'hint.note': '고리가 있는 타일이 내 타일이에요. 힌트는 이번 턴을 시작할 때 기준이에요.',
+  'hint.draw': '지금은 내 타일로 낼 수 있는 수가 없어요. 한 장 뽑으세요.',
+  'hint.pass': '낼 수 있는 수가 없고 더미도 비었어요. 패스하세요.',
+  'hint.hide': '숨기기',
+  'err.no-hints': '이번 판에 남은 힌트가 없어요.',
 };

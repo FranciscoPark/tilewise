@@ -10,6 +10,7 @@
  * DOM-free: imported by the Node server and by the browser client.
  */
 import type { BotLevel, GameResult, GameState, LastMove, LogEntry, UndoHistory, Working } from '../engine/game.ts';
+import type { Hint } from '../engine/hint.ts';
 import { type Cell, layoutIssue } from '../engine/layout.ts';
 import type { RuleSet } from '../engine/rules.ts';
 import type { RoundRecord } from '../engine/scores.ts';
@@ -200,6 +201,11 @@ export interface RoomView {
   round: number;
   /** Finished rounds in this room: the running scoreboard. */
   history: RoundRecord[];
+  /**
+   * The viewer's hints this round: how many are left, and the one they asked
+   * for on their current turn (so it shows again after a reload). Counted by the server.
+   */
+  hints: { left: number; hint: Hint | null };
 }
 
 /** Preset reactions: emojis shown as they are, phrases translated on each client. No free text. */
@@ -226,7 +232,8 @@ export type ErrorCode =
   | 'pin'
   | 'rate-pin'
   | 'rate-create'
-  | 'rate-react';
+  | 'rate-react'
+  | 'no-hints';
 
 export type ClientMsg =
   | { t: 'create'; name: string }
@@ -246,6 +253,8 @@ export type ClientMsg =
   /** Take back a seat the computer is playing (effective at the seat's next turn). */
   | { t: 'reclaim' }
   | { t: 'react'; id: string }
+  /** A hint for the viewer's current turn (counts against their hints unless they already got one this turn). */
+  | { t: 'hint'; turn: number }
   | { t: 'leave' };
 
 export type ServerMsg =

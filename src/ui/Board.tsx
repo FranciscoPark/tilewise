@@ -153,6 +153,18 @@ export interface BoardProps {
   round: number;
   /** sessionStorage key remembering the last "your turn" cue (online: per room and seat), so a reconnect does not repeat it. */
   cueKey?: string | null;
+  /** Tiles to point at (a hint, a tutorial step, a missed play): `tiles` glow, `sets` mark the table sets they use. */
+  guide?: { tiles: TileId[]; sets: TileId[]; draw?: boolean } | null;
+  /** A panel over the table (tutorial step, hint, review). */
+  coach?: ReactNode;
+  /** An extra button under the turn buttons (Hint). */
+  turnExtra?: ReactNode;
+  /** Replaces the turn buttons and the draw column (the review's own controls). */
+  controls?: ReactNode;
+  /** A replay (review): no "your turn" cue and no sounds. */
+  quiet?: boolean;
+  /** Hide the Bot (autoplay) switch. */
+  noAutopilot?: boolean;
 }
 
 export function Board(props: BoardProps) {
@@ -409,6 +421,7 @@ export function Board(props: BoardProps) {
     return () => window.clearTimeout(id);
   }, [shake]);
   useEffect(() => {
+    if (props.quiet) return;
     const r = nextCue(lastCue.current ?? null, turnNow);
     if (!r.fire) return;
     lastCue.current = r.last;
@@ -458,7 +471,7 @@ export function Board(props: BoardProps) {
   };
   const soundPrev = useRef<SoundSnapshot | null>(null);
   useEffect(() => {
-    emitSoundCues(soundPrev.current, soundNow);
+    if (!props.quiet) emitSoundCues(soundPrev.current, soundNow);
     soundPrev.current = soundNow;
   });
 
@@ -601,10 +614,12 @@ export function Board(props: BoardProps) {
   const endReady = !!(canAct && check?.ok);
 
   const blockGhost = ghost && !setDrag && ghost.tiles.length > 1 ? ghost : null;
+  const guided = useMemo(() => new Set(props.guide?.tiles ?? []), [props.guide]);
+  const guidedSets = useMemo(() => new Set(props.guide?.sets ?? []), [props.guide]);
 
   return (
     <div
-      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''}`}
+      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''} ${props.quiet ? 'replay' : ''}`}
       style={{ '--tw': `${tileSize}px`, '--players': n, '--opps': n - 1 } as React.CSSProperties}
       data-testid="game"
       data-players={n}
@@ -645,10 +660,12 @@ export function Board(props: BoardProps) {
             <input type="checkbox" data-testid="auto-fit" checked={autoFit} onChange={(e) => props.onAutoFit(e.target.checked)} />
             <span>{t('game.auto')}</span>
           </label>
-          <label className="toggle" title={t('game.botTitle')}>
-            <input type="checkbox" data-testid="autopilot" checked={autopilot} onChange={(e) => props.onAutopilot(e.target.checked)} />
-            <span>{t('game.bot')}</span>
-          </label>
+          {!props.noAutopilot && (
+            <label className="toggle" title={t('game.botTitle')}>
+              <input type="checkbox" data-testid="autopilot" checked={autopilot} onChange={(e) => props.onAutopilot(e.target.checked)} />
+              <span>{t('game.bot')}</span>
+            </label>
+          )}
           <SoundToggle />
           {(
             <Popover
@@ -694,6 +711,7 @@ export function Board(props: BoardProps) {
 
       {/* Over the table, but outside its scroll area so it never changes the table's size. */}
       {props.notice && <div className="seat-notice">{props.notice}</div>}
+      {props.coach && <div className="coach-slot">{props.coach}</div>}
       <section className={`board ${liveChanged ? 'live' : ''}`} ref={boardRef} data-testid="board" data-autoscroll aria-label={t('game.table')}>
         {liveChanged && <div className="live-tag">{t('game.rearranging', { name: view.players[view.current].name })}</div>}
         <div
@@ -747,10 +765,12 @@ export function Board(props: BoardProps) {
                 {set.map((id) => {
                   const fresh = (myTurn || othersLive) && !startTable.has(id);
                   const glowing = !!glow?.tiles.has(id);
+                  const guide = guided.has(id) ? 'guided' : guidedSets.has(id) ? 'guided-set' : '';
                   return (
                     <div
                       key={id}
-                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''}`}
+                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide}`}
+                      data-guide={guide || undefined}
                       data-fresh={fresh ? 'true' : undefined}
                       data-glow={glowing ? 'true' : undefined}
                     >
@@ -820,7 +840,8 @@ export function Board(props: BoardProps) {
                     return (
                       <div
                         key={key}
-                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''}`}
+                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''}`}
+                        data-guide={id && guided.has(id) ? 'guided' : undefined}
                         data-slot={`${r}-${c}`}
                         data-testid={`slot-${r}-${c}`}
                         onClick={(e) => {
@@ -841,6 +862,8 @@ export function Board(props: BoardProps) {
             </div>
           </div>
         </div>
+        {props.controls ?? (
+        <>
         <div className="turn-btns">
           <button
             className={`primary end-btn ${endReady ? 'ready' : ''}`}
@@ -860,10 +883,11 @@ export function Board(props: BoardProps) {
             </button>
           </div>
           {poolEmpty && playing && (
-            <button disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
+            <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
               {t('game.pass')}
             </button>
           )}
+          {props.turnExtra}
         </div>
         <div className="draw-col">
           <div className="sort-stack" role="group" aria-label={t('game.sortLabel')}>
@@ -875,7 +899,7 @@ export function Board(props: BoardProps) {
             </button>
           </div>
           <button
-            className="draw-btn"
+            className={`draw-btn ${props.guide?.draw ? 'guided' : ''}`}
             disabled={!canAct || poolEmpty}
             onClick={() => dispatch({ type: 'draw' })}
             data-testid="draw"
@@ -890,6 +914,8 @@ export function Board(props: BoardProps) {
             </span>
           </button>
         </div>
+        </>
+        )}
       </footer>
 
       {banner > 0 && (
