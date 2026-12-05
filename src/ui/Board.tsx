@@ -165,6 +165,8 @@ export interface BoardProps {
   quiet?: boolean;
   /** Hide the Bot (autoplay) switch. */
   noAutopilot?: boolean;
+  /** Replaces the status line under the table (the review says which turn it shows). */
+  statusText?: string;
 }
 
 export function Board(props: BoardProps) {
@@ -600,7 +602,8 @@ export function Board(props: BoardProps) {
   const showMeld = playing && myTurn && !autopilot && !me.hasMelded;
   const meldMet = meldPoints >= need;
   const status =
-    view.phase !== 'playing'
+    props.statusText ??
+    (view.phase !== 'playing'
       ? t('game.roundOver')
       : view.current !== mySeat
         ? props.waitingText(view.players[view.current].name)
@@ -608,7 +611,7 @@ export function Board(props: BoardProps) {
           ? t('game.autoPlaying')
           : !me.hasMelded
             ? `${t('game.yourTurn')} · ${t('game.meld').toLowerCase()} ${meldPoints}/${need}`
-            : t('game.yourTurn');
+            : t('game.yourTurn'));
   /** Why End turn is disabled, once the player has changed something. */
   const blockedReason = canAct && changed && check && !check.ok && check.code ? t(`turn.${check.code}` as MessageKey, { ...check.params, count: check.code === 'invalid-set' ? check.sets.length : undefined }) : null;
   const endReady = !!(canAct && check?.ok);

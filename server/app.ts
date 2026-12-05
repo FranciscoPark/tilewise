@@ -35,7 +35,7 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
-const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'hint', 'leave']);
+const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'hint', 'review', 'leave']);
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 

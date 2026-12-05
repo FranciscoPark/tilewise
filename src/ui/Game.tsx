@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { type Action, type GameState, type Hint, type RoundRecord, SUBSTITUTE_LEVEL, addRound, botActions, checkTurn, createGame, planHint, reducer, roundRecord, thinkTimeMs } from '../engine/index.ts';
+import { type Action, type GameReview, type GameState, type Hint, type RoundRecord, SUBSTITUTE_LEVEL, addRound, botActions, checkTurn, createGame, planHint, reducer, reviewFor, roundRecord, thinkTimeMs } from '../engine/index.ts';
 import { publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
 import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { useI18n } from './i18n.ts';
 import { Results } from './Results.tsx';
+import { Review } from './Review.tsx';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
 import { SPEED_THINK, type Settings, rulesFor } from './Setup.tsx';
@@ -121,8 +122,13 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
     }, 30);
   };
 
+  /** The post-game review, while it is open. */
+  const [review, setReview] = useState<GameReview | null>(null);
+
   // A finished turn charges the mover's chess-clock bank with the time it took.
   const boardDispatch = useCallback((a: Action) => dispatch(a.type === 'endTurn' || a.type === 'draw' ? { ...a, elapsedMs: Date.now() - turnStart.current } : a), []);
+
+  if (review) return <Review review={review} onClose={() => setReview(null)} />;
 
   return (
     <Board
@@ -158,6 +164,7 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
           }}
           onClose={close}
           onQuit={onQuit}
+          onReview={() => setReview(reviewFor(state, HUMAN))}
         />
       )}
     />

@@ -11,6 +11,7 @@
  */
 import type { BotLevel, GameResult, GameState, LastMove, LogEntry, UndoHistory, Working } from '../engine/game.ts';
 import type { Hint } from '../engine/hint.ts';
+import type { GameReview } from '../engine/review.ts';
 import { type Cell, layoutIssue } from '../engine/layout.ts';
 import type { RuleSet } from '../engine/rules.ts';
 import type { RoundRecord } from '../engine/scores.ts';
@@ -255,6 +256,8 @@ export type ClientMsg =
   | { t: 'react'; id: string }
   /** A hint for the viewer's current turn (counts against their hints unless they already got one this turn). */
   | { t: 'hint'; turn: number }
+  /** The finished round's review (the viewer's own racks only). */
+  | { t: 'review' }
   | { t: 'leave' };
 
 export type ServerMsg =
@@ -264,6 +267,8 @@ export type ServerMsg =
   | { t: 'live'; turn: number; seat: number; table: TileId[][]; pos: Cell[] }
   /** A preset reaction from a seat (`n` increases, so a repeat still shows). */
   | { t: 'react'; seat: number; id: string; n: number }
+  /** Answer to `review`: only after the round is over, and only to the asking player. */
+  | { t: 'review'; review: GameReview }
   /** `message` is English (logs, old clients); clients translate `code` (+ `params`). */
   | { t: 'error'; message: string; code?: ErrorCode; params?: Record<string, string | number> };
 

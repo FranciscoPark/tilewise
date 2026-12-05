@@ -54,6 +54,7 @@ export function hintState(state: GameState, seat: number): GameState {
     working: { table: state.table.map((s) => [...s]), rack: [...players[seat].rack], pos: state.tablePos.map((p) => ({ ...p })) },
     current: seat,
     undo: undefined,
+    turns: undefined,
     log: [],
     error: null,
   };

@@ -118,6 +118,7 @@ These are the rules as the game implements them.
 - **Following other players.** Tiles another player placed or moved glow for about 3 seconds. The game log in the top bar keeps the whole round.
 - **Reactions.** Online, the reaction button sends one of a few preset emojis or phrases (no free text). They can be hidden from the menu.
 - **Play again.** After a round the results show a scoreboard for the room: each round's score, rounds won and totals. Guests press **I'm ready** and the host deals the next round with the same seats.
+- **Post-game review.** The results offer **Review game** (it never opens by itself). It steps through the finished round turn by turn on the real table, with the tiles each turn put down glowing. On your own turns it points out missed plays: turns where you drew, or played fewer tiles, while a legal move with more of your tiles was available. It only claims a miss when the engine finds that concrete move on that turn's position, and **Show the better move** puts it on the table. Online the review works too: the server records every turn with the mover's rack, but sends each player only the tables and their own racks, and only after the round is over.
 - **Korean and English.** Switch on the home screen or in the in-game menu. The default follows the browser language. Online, every player sees messages in their own language.
 
 ![An invalid set with its reason, and the opening meld meter at 33/30](docs/screenshots/set-reasons.png)
@@ -202,6 +203,8 @@ src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and 
   layout.ts      table grid positions, drops, spacing-only compaction
   bot.ts         Normal computer player
   hardBot.ts     Hard computer player
+  hint.ts        hints: the best legal move from what the player can see
+  review.ts      post-game review: the round turn by turn, missed plays
   levels.ts      the four levels, Beginner/Easy handicaps, think time
   simulate.ts    computer-vs-computer games for the balance report
 src/net/       wire protocol and the per-player view that hides other racks and the pool

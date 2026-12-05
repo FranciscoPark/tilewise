@@ -7,7 +7,7 @@ import { type GameState, type TileId, ONLINE_HINTS, arrangeTable } from '../../s
 import type { ClientMsg, RoomView, ServerMsg } from '../../src/net/protocol.ts';
 import { type Host, type HostOptions, startHost } from '../app.ts';
 
-/* Online hints: 3 per player per round, counted on the server. */
+/* Online hints (3 per player per round, counted on the server) and the post-game review. */
 
 class Client {
   ws!: WebSocket;
@@ -245,3 +245,34 @@ function rig(r: NonNullable<ReturnType<Host['rooms']['get']>>) {
   const l = arrangeTable([set], { table: [], pos: [] });
   r.state = { ...s, players, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [tile], pos: l.pos.map((p) => ({ ...p })) } } as GameState;
 }
+
+describe('online review', () => {
+  it('only once the round is over, and only with your own racks', async () => {
+    const h = await boot();
+    const [a, b] = await startTwo(h);
+    a.send({ t: 'review' });
+    expect((await a.next('error')).code).toBe('not-over');
+    // A few turns, then the round ends.
+    for (let k = 0; k < 4; k++) await draw([a, b]);
+    const c = [a, b].find(myTurn)!;
+    rig(h.rooms.get(a.room!.code)!);
+    c.send({ t: 'endTurn', turn: c.game!.turn, working: { table: [['teal.1.1', 'teal.2.1', 'teal.3.1', 'teal.4.1']], rack: [], pos: [{ r: 0, c: 0 }] } });
+    await a.waitFor(() => a.game!.phase === 'finished');
+    await b.waitFor(() => b.game!.phase === 'finished');
+    for (const me of [a, b]) {
+      me.send({ t: 'review' });
+      const { review } = await me.next('review');
+      expect(review.seat).toBe(me.seat);
+      expect(review.steps.length).toBe(5);
+      for (const step of review.steps) expect(!!step.rack).toBe(step.seat === me.seat);
+      // Nothing about the other player's racks or the pool is in the message.
+      const other = [a, b].find((x) => x !== me)!;
+      const theirFirstRack = h.rooms.get(a.room!.code)!.state!.turns!.find((t) => t.seat === other.seat)!.rack;
+      const text = JSON.stringify(review);
+      expect(theirFirstRack.filter((x) => !text.includes(`"${x}"`)).length).toBeGreaterThan(0);
+      expect(text).not.toContain('"pool"');
+    }
+    // Room views never carry the turn records.
+    expect(JSON.stringify(a.room)).not.toContain('"turns"');
+  });
+});

@@ -9,6 +9,7 @@ import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
 import { ReactionPicker, reactionLabel } from './Menu.tsx';
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
 import { Results } from './Results.tsx';
+import { Review } from './Review.tsx';
 
 export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string };
 
@@ -31,6 +32,8 @@ interface Connection {
   live: Extract<ServerMsg, { t: 'live' }> | null;
   /** The latest reaction received. */
   reaction: Extract<ServerMsg, { t: 'react' }> | null;
+  /** The finished round's review, once asked for (with the round it belongs to). */
+  review: { review: Extract<ServerMsg, { t: 'review' }>['review']; round: number } | null;
   status: 'connecting' | 'open' | 'lost';
   fatal: string | null;
   error: { message: string; at: number } | null;
@@ -42,6 +45,8 @@ function useRoomConnection(intent: OnlineIntent): Connection {
   const [room, setRoom] = useState<{ room: RoomView; at: number } | null>(null);
   const [live, setLive] = useState<Connection['live']>(null);
   const [reaction, setReaction] = useState<Connection['reaction']>(null);
+  const [review, setReview] = useState<Connection['review']>(null);
+  const roundRef = useRef(0);
   const [status, setStatus] = useState<Connection['status']>('connecting');
   const [fatal, setFatal] = useState<string | null>(null);
   const [error, setError] = useState<Connection['error']>(null);
@@ -76,7 +81,10 @@ function useRoomConnection(intent: OnlineIntent): Connection {
           const url = `/?room=${msg.room}`;
           if (location.pathname + location.search !== url) history.replaceState(null, '', url);
         } else if (msg.t === 'room') {
+          roundRef.current = msg.room.round;
           setRoom({ room: msg.room, at: Date.now() });
+        } else if (msg.t === 'review') {
+          setReview({ review: msg.review, round: roundRef.current });
         } else if (msg.t === 'live') {
           setLive(msg);
         } else if (msg.t === 'react') {
@@ -118,7 +126,7 @@ function useRoomConnection(intent: OnlineIntent): Connection {
     ws.current?.close();
   }, []);
 
-  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, status, fatal, error, send, stop };
+  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, review, status, fatal, error, send, stop };
 }
 
 /* ================================================================== shell */
@@ -524,6 +532,14 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   const check = myTurn && working ? checkTurn(localState(view, working)) : null;
   const hostName = room.seats[room.hostSeat]?.name ?? 'the host';
 
+  // Post-game review: asked for when opened (the server only answers once the round is over), shown until closed or the next deal.
+  const [reviewRound, setReviewRound] = useState<number | null>(null);
+  const reviewReady = conn.review?.round === room.round ? conn.review.review : null;
+  const openReview = () => {
+    setReviewRound(room.round);
+    if (!reviewReady) send({ t: 'review' });
+  };
+
   const seatExtra = (seat: number) => {
     const s = room.seats[seat];
     if (!s || s.kind !== 'human') return null;
@@ -560,6 +576,8 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       )}
     </span>
   ) : null;
+
+  if (reviewRound === room.round && reviewReady && view.phase === 'finished') return <Review review={reviewReady} onClose={() => setReviewRound(null)} />;
 
   return (
     <Board
@@ -632,6 +650,8 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
           onClose={close}
           onQuit={onLeave}
           quitLabel={t('results.leave')}
+          onReview={openReview}
+          reviewBusy={reviewRound === room.round && !reviewReady}
         />
       )}
     />

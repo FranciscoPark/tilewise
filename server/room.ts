@@ -20,6 +20,7 @@ import {
   migrateLegacyLevel,
   planHint,
   reducer,
+  reviewFor,
   roundRecord,
   thinkTimeMs,
 } from '../src/engine/index.ts';
@@ -432,6 +433,12 @@ export class Room {
         };
         this.log(`${seat.name} used a hint (${this.hints.used[seatIndex]}/${ONLINE_HINTS})`);
         return this.broadcast();
+      }
+      case 'review': {
+        // Only once the round is over, and only this player's own racks (reviewFor).
+        const review = this.state ? reviewFor(this.state, seatIndex) : null;
+        if (!review) return fail('The round is not over yet.', 'not-over');
+        return conn.send({ t: 'review', review });
       }
       case 'leave':
         return this.leave(conn);

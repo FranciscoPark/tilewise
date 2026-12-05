@@ -1869,6 +1869,84 @@ if (want('hint')) {
   }
 }
 
+if (want('review')) {
+  const L = 'review';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openSolo(page, `${BASE}/?seed=review&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  // A deliberate miss: the rack opens with teal 10-11-12, but we draw.
+  const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+  await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1', 'plum.6.1', 'teal.1.1']);
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="draw"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+  check(!(await page.$('[data-testid="review"]')), `${L}: no review is offered while the round is being played`);
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  check(!(await page.$('[data-testid="review-screen"]')), `${L}: the review does not open by itself when the round ends`);
+  const actions = await page.$$eval('.results-actions button', (b) => b.map((x) => x.dataset.testid ?? x.textContent));
+  check(actions.includes('review') && actions.includes('again') && actions.includes('new-setup'), `${L}: the results offer Review game beside the other actions (${actions.join(', ')})`);
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  const total = await page.$eval('[data-testid="review-pos"]', (e) => Number(e.textContent.match(/of (\d+)/)[1]));
+  const logged = await page.evaluate(() => window.__tilewise.getState().turns.length);
+  check(total === logged && total > 2, `${L}: the review steps through every turn of the round (${total} of ${logged})`);
+  // Step 1 is our draw: a missed play, with the move we could have made.
+  await page.waitForSelector('[data-testid="review-verdict"][data-miss]', { timeout: 20000 });
+  const first = await page.$eval('[data-testid="review-screen"]', (e) => ({ mine: e.dataset.mine, step: e.dataset.step }));
+  const verdict = await page.$eval('[data-testid="review-verdict"]', (e) => ({ miss: e.dataset.miss, text: e.textContent }));
+  const sets = await page.$$eval('[data-testid="review-card"] [data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(first.mine === 'true' && verdict.miss === 'true' && run.every((x) => sets.includes(x)), `${L}: our draw on turn 1 is flagged as a missed play with the opening run (${verdict.text})`);
+  await page.click('[data-testid="review-better"]');
+  await page.waitForSelector('[data-testid="review-actual"]');
+  const shownOnTable = (await page.$$eval('[data-testid="board"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+  check(run.every((x) => shownOnTable.includes(x)), `${L}: "Show the better move" puts that move on the board (${shownOnTable.join(' ')})`);
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}review-miss-1440x900.png` });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  const fits = await page.evaluate(() => {
+    const out = [...document.querySelectorAll('[data-testid="review-card"], .review-ctrls button')].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.left < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
+    }).length;
+    const wraps = [...document.querySelectorAll('.review-ctrls button span, .review-ctrls > button')].filter((e) => e.getClientRects().length > 1 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1)).length;
+    return { out, wraps, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.out === 0 && fits.wraps === 0 && fits.sw <= 390, `${L} 390x844: the review panel and controls fit, labels on one line (${JSON.stringify(fits)})`);
+  await page.screenshot({ path: `${OUT}review-miss-390x844.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Stepping: next, back, next missed play.
+  await page.click('[data-testid="review-next"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '1');
+  const pos = await page.textContent('[data-testid="review-pos"]');
+  await page.click('[data-testid="review-prev"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '0');
+  check(pos.startsWith('Turn 2 of'), `${L}: Next and Back step through the turns (${pos})`);
+  await page.waitForSelector('[data-testid="review-summary"][data-done="true"]', { timeout: 120000 });
+  const summary = await page.$eval('[data-testid="review-summary"]', (e) => ({ text: e.textContent, misses: Number(e.dataset.misses) }));
+  check(summary.misses >= 1, `${L}: every turn of ours was checked (${summary.text})`);
+  // Walk all steps: a miss is only ever claimed on our own turns.
+  let badClaim = 0;
+  for (let i = 1; i < total; i++) {
+    await page.click('[data-testid="review-next"]');
+    await page.waitForFunction((i) => document.querySelector('[data-testid="review-screen"]').dataset.step === String(i), i);
+    const st = await page.$eval('[data-testid="review-screen"]', (e) => e.dataset.mine);
+    const claims = await page.$('[data-testid="review-verdict"][data-miss="true"]');
+    if (st !== 'true' && claims) badClaim++;
+  }
+  check(badClaim === 0, `${L}: misses are only claimed on your own turns`);
+  await page.click('[data-testid="review-close"]');
+  await page.waitForSelector('[data-testid="results"]');
+  check(true, `${L}: closing the review returns to the results`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
 await browser.close();
 server.kill();
 const failed = results.filter((r) => r.startsWith('FAIL'));

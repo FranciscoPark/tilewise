@@ -56,6 +56,29 @@ export interface LogEntry {
   tiles: number;
 }
 
+/**
+ * One finished turn, kept for the post-game review: what the mover held and
+ * the table it left. Only ever sent to the mover themselves (see reviewFor).
+ */
+export interface TurnRecord {
+  turn: number;
+  seat: number;
+  kind: LogKind;
+  /** Rack tiles the turn put on the table. */
+  tiles: number;
+  /** The mover's rack at the start of the turn. */
+  rack: TileId[];
+  /** Whether the mover had made the opening meld before this turn. */
+  melded: boolean;
+  /** Every player's tile count at the start of the turn (public: the player cards show it). */
+  counts: number[];
+  /** Committed table after the turn; absent when the turn left it unchanged (a draw, pass or timeout). */
+  table?: TileId[][];
+  pos?: Cell[];
+  /** The table at the start of the turn, only when it is not the one the records before left (a staged position). */
+  start?: { table: TileId[][]; pos: Cell[] };
+}
+
 export interface Standing {
   seat: number;
   name: string;
@@ -100,6 +123,8 @@ export interface GameState {
   errorCode?: ErrorCode | null;
   errorParams?: Record<string, number> | null;
   log: LogEntry[];
+  /** Every finished turn with the mover's rack (post-game review; absent in states saved before it existed). */
+  turns?: TurnRecord[];
   result: GameResult | null;
   /**
    * The last committed play: who, which global turn, and every tile it put
@@ -247,6 +272,7 @@ export function createGame(opts: NewGameOptions): GameState {
     phase: 'playing',
     error: null,
     log: [],
+    turns: [],
     result: null,
   };
 }
@@ -390,6 +416,32 @@ function pushLog(state: GameState, entry: Omit<LogEntry, 'turn' | 'seat'>): LogE
   return log.length > LOG_LIMIT ? log.slice(log.length - LOG_LIMIT) : log;
 }
 
+function pushTurn(state: GameState, kind: LogKind, tiles: number, after?: { table: TileId[][]; pos: Cell[] }): TurnRecord[] {
+  const p = state.players[state.current];
+  const prev = state.turns ?? [];
+  let left: TileId[][] = [];
+  for (let i = prev.length - 1; i >= 0; i--) {
+    if (prev[i].table) {
+      left = prev[i].table!;
+      break;
+    }
+  }
+  const staged = left.map(setKey).join('|') !== state.table.map(setKey).join('|');
+  const rec: TurnRecord = {
+    turn: state.turn,
+    seat: state.current,
+    kind,
+    tiles,
+    rack: [...p.rack],
+    melded: p.hasMelded,
+    counts: state.players.map((x) => x.rack.length),
+    ...(after ? { table: after.table, pos: after.pos } : {}),
+    ...(staged ? { start: { table: state.table, pos: state.tablePos } } : {}),
+  };
+  const turns = [...prev, rec];
+  return turns.length > LOG_LIMIT ? turns.slice(turns.length - LOG_LIMIT) : turns;
+}
+
 function advance(state: GameState): GameState {
   const next = (state.current + 1) % state.players.length;
   const players = state.players.map((p, i) => (i === next ? { ...p, turnsTaken: p.turnsTaken + 1 } : p));
@@ -463,6 +515,7 @@ function drawAndPass(state: GameState, kind: 'draw' | 'timeout', elapsedMs?: num
   const pool = state.pool.slice(0, state.pool.length - take);
   const players = state.players.map((p, i) => (i === state.current ? { ...p, rack: [...player.rack, ...drawn] } : p));
   const passes = take === 0 ? state.passesWithEmptyPool + 1 : 0;
+  const logKind = take === 0 ? (kind === 'timeout' ? 'timeout' : 'pass') : kind;
   let next: GameState = {
     ...state,
     clock: chargeClock(state, elapsedMs),
@@ -470,7 +523,8 @@ function drawAndPass(state: GameState, kind: 'draw' | 'timeout', elapsedMs?: num
     pool,
     working: freshWorking(state, players[state.current].rack),
     passesWithEmptyPool: passes,
-    log: pushLog(state, { kind: take === 0 ? (kind === 'timeout' ? 'timeout' : 'pass') : kind, tiles: take }),
+    log: pushLog(state, { kind: logKind, tiles: take }),
+    turns: pushTurn(state, logKind, 0),
   };
   if (passes >= state.players.length) return finish(next, 'blocked');
   return advance(next);
@@ -739,6 +793,7 @@ export function reducer(state: GameState, action: Action): GameState {
         clock: chargeClock(state, action.elapsedMs),
         passesWithEmptyPool: 0,
         log: pushLog(state, { kind: firstMeld ? 'meld' : 'play', tiles: check.played.length }),
+        turns: pushTurn(state, firstMeld ? 'meld' : 'play', check.played.length, { table, pos: tablePos }),
       };
       if (state.working.rack.length === 0) return finish(next, 'out');
       return advance(next);
