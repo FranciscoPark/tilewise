@@ -164,6 +164,12 @@ export class Room {
   /** The computer's planned move for the current turn (planned before its think time, played after). */
   private botPlan: { key: string; actions: Action[] } | null = null;
   private reactSeq = 0;
+  /**
+   * When someone last started watching the table (the first human connected
+   * while nobody was). An away player's turn is only skipped while another
+   * player is connected and waiting, counted from that moment at the earliest.
+   */
+  private watchedSince = 0;
   /** Called whenever the last connected human leaves (the manager may expire the room). */
   onEmpty: (() => void) | null = null;
   /** Called after every change worth saving. */
@@ -205,6 +211,7 @@ export class Room {
   /** Seat a new player (lobby only) or re-attach a returning one by token. */
   join(conn: Conn, rawName: unknown, token?: unknown): void {
     this.lastActive = Date.now();
+    if (this.connectedHumans() === 0) this.watchedSince = Date.now();
     const existing = typeof token === 'string' ? this.seats.find((s) => s.kind === 'human' && s.token === token) : undefined;
     if (existing) {
       if (existing.conn && existing.conn !== conn) {
@@ -517,7 +524,7 @@ export class Room {
     if (s.turnTimeLimit > 0) candidates.push(this.turnStartedAt + s.turnTimeLimit * scale);
     // Chess clock: the turn ends (draw) when the mover's bank runs out.
     if (s.clock) candidates.push(this.turnStartedAt + s.clock.bankMs[s.current] * this.opts.timeScale);
-    if (!seat.conn) candidates.push(Math.max(this.turnStartedAt, seat.awaySince ?? 0) + this.opts.awayTimeoutSec * scale);
+    if (!seat.conn && this.connectedHumans() > 0) candidates.push(Math.max(this.turnStartedAt, seat.awaySince ?? 0, this.watchedSince) + this.opts.awayTimeoutSec * scale);
     if (candidates.length === 0) return;
     const at = Math.min(...candidates);
     this.deadline = { turn, at };

@@ -27,7 +27,8 @@ function initialSettings(): Settings {
 
 const roomParam = () => new URLSearchParams(location.search).get('room')?.trim().toUpperCase() || '';
 
-type Screen = { kind: 'home' } | { kind: 'solo' } | { kind: 'friends' } | { kind: 'game' } | { kind: 'online'; intent: OnlineIntent } | { kind: 'tutorial' };
+/** `pinFor`: the room turned the player away because its game has started; the join form asks for the seat PIN. */
+type Screen = { kind: 'home' } | { kind: 'solo' } | { kind: 'friends'; pinFor?: string } | { kind: 'game' } | { kind: 'online'; intent: OnlineIntent } | { kind: 'tutorial' };
 
 /**
  * A /?room=CODE link from a browser that already holds that room's seat token rejoins straight away;
@@ -90,6 +91,7 @@ export function App() {
         <Friends
           initialName={isDefaultName(settings.name) ? '' : settings.name}
           initialCode={roomParam()}
+          pinFor={screen.pinFor}
           onBack={home}
           onCreateRoom={(name) => goOnline({ kind: 'create', name })}
           onJoinRoom={(code, name, pin) => goOnline({ kind: 'join', code, name, pin })}
@@ -97,7 +99,17 @@ export function App() {
       );
     }
     case 'online':
-      return <Online key={gameKey} intent={screen.intent} onExit={home} />;
+      return (
+        <Online
+          key={gameKey}
+          intent={screen.intent}
+          onExit={home}
+          onNeedPin={(code) => {
+            history.replaceState(null, '', `/?room=${code}`);
+            setScreen({ kind: 'friends', pinFor: code });
+          }}
+        />
+      );
     case 'game':
       return <Game key={gameKey} settings={settings} onQuit={home} />;
     case 'tutorial':

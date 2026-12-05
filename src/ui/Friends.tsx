@@ -6,12 +6,15 @@ import { type MessageKey, isDefaultName, useI18n } from './i18n.ts';
 export function Friends({
   initialName,
   initialCode = '',
+  pinFor,
   onCreateRoom,
   onJoinRoom,
   onBack,
 }: {
   initialName: string;
   initialCode?: string;
+  /** The room's game has started: ask for the seat PIN to take a seat back. */
+  pinFor?: string;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (code: string, name: string, pin?: string) => void;
   onBack: () => void;
@@ -38,7 +41,12 @@ export function Friends({
           <BackButton onBack={onBack} />
           <h1 className="small-title">{t('home.friends')}</h1>
         </div>
-        {invited && (
+        {pinFor && (
+          <p className="notice invite" data-testid="pin-needed">
+            {t('friends.pinNeeded', { code: pinFor })}
+          </p>
+        )}
+        {invited && !pinFor && (
           <p className="notice invite" data-testid="invite">
             {t('friends.invited', { code: initialCode.toUpperCase() })}
           </p>
@@ -103,10 +111,13 @@ export function Friends({
             value={pin}
             inputMode="numeric"
             maxLength={4}
+            autoFocus={!!pinFor}
             data-testid="room-pin"
             onChange={(e) => (setPin(e.target.value.replace(/\D/g, '')), setNetError(null))}
           />
-          <small className="hint">{t('friends.pinHint')}</small>
+          <small className="hint" data-testid="pin-hint">
+            {t('friends.pinHint')}
+          </small>
         </form>
 
         {netError && (

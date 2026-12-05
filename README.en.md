@@ -69,9 +69,10 @@ The page opens its WebSocket on its own address (`ws://` on http, `wss://` on ht
 
 ### Rejoining, disconnects and restarts
 
-- **Same browser.** Each browser keeps a seat token. Reopening the link or refreshing the page puts you back in your seat, and the page reconnects by itself after a short network drop.
-- **Another device.** Every player gets a 4-digit seat PIN, shown in the lobby and in the in-game menu. On any browser, choose **Play with friends** and enter your name, the room code and the PIN to take your seat back. Wrong PINs are limited to 5 per address and 15 per room every 10 minutes.
-- **When someone drops out.** Their turn is skipped with a draw after 20 seconds (sooner if the turn timer runs out first). The host can press **Bot** on their card to let the computer play their seat. When they return they see **Take my seat back** and get the seat at the start of its next turn. If the host leaves, the next player becomes host and the game goes on.
+- **Same browser.** Each browser keeps a seat token. Reopening the link or refreshing the page puts you back in your seat. When the connection drops (Wi-Fi changes, a phone locks), the page shows **Reconnecting** and gets back in by itself, without a reload; a move you were in the middle of comes back exactly as the server has it. If the host stays out of reach for about 45 seconds, the page says so and offers **Try again** and **Leave**.
+- **Two windows, one seat.** A seat is open in one place at a time: the newest window or device takes it, and the older one says so and stops (with a button to take the seat back there).
+- **Another device.** Every player gets a 4-digit seat PIN, shown in the lobby and in the in-game menu. On any browser, choose **Play with friends** and enter your name, the room code and the PIN to take your seat back (joining a started game without the PIN leads straight back to the form, asking for it). Wrong PINs are limited to 5 per address and 15 per room every 10 minutes.
+- **When someone drops out.** The others see **away** on their card, a countdown when it is their turn, and **back** when they return. Their turn is skipped with a draw after 20 seconds (sooner if the turn timer runs out first); a shorter drop costs nothing. While nobody else is connected nobody is waiting, so no turn is skipped. The host can press **Bot** on their card to let the computer play their seat. When they return they see **Take my seat back** and get the seat at the start of its next turn. If the host leaves, the next player becomes host and the game goes on.
 - **When the host restarts.** The server saves every room to disk. After a restart the rooms are loaded again, browsers reconnect on their own, and the player on turn keeps the time they had left (at least 15 seconds). The host keeps the host role for 30 seconds while everyone reconnects. Rooms nobody has touched for 24 hours are deleted.
 
 The server owns the game. It deals, keeps the draw pool and every rack, and checks each turn with the same rules engine as solo play before accepting it. A browser only receives its own rack; the others appear as tile counts. While a player rearranges the table, everyone else sees the table change live, but not that player's rack.
@@ -225,7 +226,7 @@ All game state is plain JSON and every change goes through `reducer(state, actio
 | `npm test` | unit and integration tests (Vitest): rules, computer players, table layout, server rooms, i18n |
 | `npm run simulate` | balance report from computer-vs-computer games (a little over a minute) |
 | `npm run e2e` | drives the solo game in Google Chrome and saves screenshots to `screenshots/` |
-| `npm run e2e:online` | after `npm run build`: several browser players and computer players play an online game, including a host restart and a PIN rejoin |
+| `npm run e2e:online` | after `npm run build`: several browser players and computer players play an online game, including a host restart, a PIN rejoin and dropped connections (`E2E_ONLY=reconnect` runs only those) |
 | `npm run host` | builds, then serves the game and the multiplayer server |
 
 The two browser checks need Google Chrome installed; they run it headless through `playwright-core`. `E2E_PORT` picks their port and `E2E_ONLY=core,levels` runs only some sections of `npm run e2e`. Their screenshots go to `screenshots/`, which git ignores; the images in this README are in `docs/screenshots/`.

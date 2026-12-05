@@ -2555,3 +2555,69 @@ button.guided {
     transition: none;
   }
 }
+
+/* ---- reconnecting ---- */
+.net-banner.net-calm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 400;
+  border-bottom: 1px solid var(--line);
+}
+.net-banner.net-calm b {
+  color: var(--accent);
+}
+.net-pulse {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: net-pulse 1.4s ease-in-out infinite;
+}
+@keyframes net-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .net-pulse {
+    animation: none;
+  }
+}
+.net-banner.net-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 400;
+  border-bottom: 1px solid var(--bad);
+}
+.net-banner.net-failed b {
+  color: var(--bad);
+}
+.net-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+.seat-offline {
+  display: contents;
+}
+/* Phones hide card badges for room; the offline and back badges stay. */
+.game.compact .pcard .seat-offline .badge,
+.game.compact .pcard .badge.back {
+  display: inline-block;
+}
+.pcard:has(.seat-offline) .avatar {
+  opacity: 0.45;
+}
+/* While a seat is offline, that matters more than its meld status (and the card has no room for both). */
+.pcard:has(.seat-offline) .pcard-meta > .badge:not(.few) {
+  display: none;
+}
