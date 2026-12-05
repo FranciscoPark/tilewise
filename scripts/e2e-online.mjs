@@ -74,6 +74,15 @@ const check = (cond, msg) => {
 const TILE_RE = /\b(?:teal|coral|amber|plum)\.\d+\.\d+\b|\bJ\.\d+\b/g;
 
 /** A player = its own browser context (separate localStorage) + page, recording every WebSocket frame it receives. */
+/**
+ * Lobby checkboxes show the room's config, so a click only sticks once the host has echoed it back:
+ * click, then wait for the confirmed state (page.check would verify before the round trip ends).
+ */
+async function setLobbyBox(page, sel, on) {
+  if ((await page.isChecked(sel)) !== on) await page.click(sel);
+  await page.waitForFunction(([s, v]) => document.querySelector(s)?.checked === v, [sel, on], { timeout: 5000 });
+}
+
 async function player(name, viewport = { width: 1280, height: 720 }, extra = {}) {
   const ctx = await browser.newContext({ viewport, ...extra });
   const p = { name, ctx, frames: [], errors: [] };
@@ -531,7 +540,8 @@ for (const p of [ana, ben, cy]) {
   await dee.page.waitForSelector('[data-testid="lobby"]');
   // Room settings: a Hard computer seat, the 16-tile deal, and a chess clock; the game starts with all three.
   await dee.page.click('[data-testid="lobby-count-6"]');
-  await dee.page.waitForSelector('[data-testid="bot-level-3"]');
+  // A new room already has computer seats 1-3 (4 players, empty seats filled), so wait for the 6-player update itself.
+  await dee.page.waitForSelector('[data-testid="bot-level-5"]');
   // Every computer seat offers the four levels, Easy by default; the host sets each seat on its own.
   const levelOpts = await dee.page.$$eval('[data-testid="bot-level-1"] option', (e) => e.map((x) => `${x.value}:${x.textContent}`));
   const defaults = await dee.page.$$eval('[data-testid^="bot-level-"]', (e) => e.map((x) => x.value));
@@ -545,7 +555,7 @@ for (const p of [ana, ben, cy]) {
   const perSeat = await dee.page.$$eval('[data-testid^="bot-level-"]', (e) => e.map((x) => x.value));
   check(perSeat.join(',') === 'beginner,easy,hard,normal,easy', `lobby: the host sets a level per computer seat (${perSeat.join(',')})`);
   check(await dee.page.isVisible('[data-testid="substitute-note"]'), 'lobby: a note says stand-ins for absent players play at Easy');
-  await dee.page.check('[data-testid="lobby-deal16"]');
+  await setLobbyBox(dee.page, '[data-testid="lobby-deal16"]', true);
   await dee.page.selectOption('[data-testid="lobby-timer"]', 'bank');
   await dee.page.selectOption('[data-testid="lobby-timer-bank"]', '180');
   await dee.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.includes('16 each'));
@@ -614,7 +624,7 @@ for (const p of [ana, ben, cy]) {
     await d.page.fill('[data-testid="name"]', 'Dot');
     await d.page.click('[data-testid="join-room"]');
     await d.page.waitForSelector('[data-testid="lobby"]');
-    await a.page.uncheck('[data-testid="lobby-bots"]');
+    await setLobbyBox(a.page, '[data-testid="lobby-bots"]', false);
     await a.page.click('[data-testid="lobby-count-2"]');
     await a.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
     await a.page.click('[data-testid="lobby-start"]');

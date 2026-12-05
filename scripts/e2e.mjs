@@ -490,6 +490,36 @@ if (want('core')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- narrow phones: every top-bar control stays on screen
+if (want('topbar')) {
+  for (const [vw, vh] of [
+    [320, 700],
+    [360, 740],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const page = await ctx.newPage();
+    await openSolo(page, `${BASE}/?seed=e2enarrow&speed=fast`);
+    await page.click('[data-testid="count-4"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const bar = await page.evaluate(() =>
+      [...document.querySelectorAll('.topbar button, .topbar input, .topbar label')]
+        .filter((e) => e.getClientRects().length)
+        .map((e) => {
+          const b = e.getBoundingClientRect();
+          // Reachable: inside the viewport, and the control itself is what a tap at its centre hits.
+          const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+          return { id: e.dataset.testid || e.className, inside: b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, hit: !!hit && (hit === e || e.contains(hit) || hit.contains(e)) };
+        }),
+    );
+    const bad = bar.filter((c) => !c.inside || !c.hit).map((c) => c.id);
+    const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+    check(bar.length >= 8 && bad.length === 0 && docW <= vw, `top bar ${vw}x${vh}: all ${bar.length} controls inside the viewport and tappable, no sideways scroll (${docW}px${bad.length ? `; off: ${bad.join(', ')}` : ''})`);
+    await page.screenshot({ path: `${OUT}topbar-${vw}x${vh}.png` });
+    await ctx.close();
+  }
+}
+
 // ---------------------------------------------------------------- home: mode choice, Back, invite link
 async function homeChecks(page, vw, vh) {
   const label = `home ${vw}x${vh}`;
@@ -1111,6 +1141,9 @@ async function followDemo(page) {
   });
   await myTurn(page);
   // Low-tile warning: Basil (seat 2) holds 2 tiles, Ada (seat 1) 7.
+  // His card may have been on turn a moment ago: let its border transition finish before reading the colour.
+  await page.waitForSelector('[data-testid="opp-2"][data-few="low"]');
+  await page.$eval('[data-testid="opp-2"]', (e) => Promise.all(e.getAnimations().map((a) => a.finished)));
   const few = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, border: getComputedStyle(e).borderTopColor, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
   check(few.few === 'low' && few.badge === '2 left' && few.border.includes('180, 140, 255') && few.bg === 'rgb(180, 140, 255)' && !(await page.$('[data-testid="opp-1"][data-few]')), `${L}: a player with 3 or fewer tiles gets a violet card accent and a violet "2 left" badge (${JSON.stringify(few)})`);
   // Draw; Ada then opens with 6 tiles: they glow once the table has settled.
@@ -1138,13 +1171,16 @@ async function followDemo(page) {
   await page.keyboard.press('Escape');
   check(await page.waitForSelector('[data-testid="log-panel"]', { state: 'detached', timeout: 2000 }).then(() => true, () => false), `${L}: Escape closes the log panel`);
 
-  // One tile left: the strongest state.
+  // One tile left: the strongest state. Wait for your turn first, so no computer move changes Basil's rack meanwhile.
+  await myTurn(page);
   await page.evaluate(() => {
     const T = window.__tilewise;
     const s = T.getState();
     const players = s.players.map((p, i) => (i === 2 ? { ...p, rack: p.rack.slice(0, 1) } : p));
     T.replace({ ...s, players });
   });
+  // The replaced state renders on React's next pass: wait for it rather than reading the card too early.
+  await page.waitForSelector('[data-testid="opp-2"][data-few="last"]', { timeout: 5000 }).catch(() => {});
   const last = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, anim: getComputedStyle(e).animationName, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
   await page.screenshot({ path: `${OUT}feature-low-tiles-1280x720.png` });
   check(last.few === 'last' && last.badge === 'last tile!' && last.anim === 'last-tile' && last.bg === 'rgb(165, 110, 255)', `${L}: at 1 tile the card turns a stronger violet and pulses ("${last.badge}", ${last.bg})`);

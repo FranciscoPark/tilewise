@@ -1349,8 +1349,13 @@ h2 {
   order: 5;
   flex-basis: 100%;
 }
+/* The controls wrap among themselves, so the bar fits from 320px up without a sideways scroll. */
 .game.compact .top-actions {
-  margin-left: auto;
+  flex: 1 1 240px;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
 }
 .opp-strip {
   grid-area: strip;
