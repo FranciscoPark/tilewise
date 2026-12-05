@@ -58,6 +58,58 @@
   --c-coral: #e0532f;
   --c-amber: #b9800a;
   --c-plum: #7a3ea1;
+  /* Translucent tints of the colours above (name-aN = N% opacity); a theme swaps them with their base. */
+  --shade-a18: rgba(0, 0, 0, 0.18);
+  --shade-a28: rgba(0, 0, 0, 0.28);
+  --shade-a30: rgba(0, 0, 0, 0.3);
+  --shade-a35: rgba(0, 0, 0, 0.35);
+  --shade-a45: rgba(0, 0, 0, 0.45);
+  --shade-a50: rgba(0, 0, 0, 0.5);
+  --shade-a55: rgba(0, 0, 0, 0.55);
+  --sheen-a2_5: rgba(255, 255, 255, 0.025);
+  --sheen-a4: rgba(255, 255, 255, 0.04);
+  --sheen-a5: rgba(255, 255, 255, 0.05);
+  --sheen-a6: rgba(255, 255, 255, 0.06);
+  --sheen-a7: rgba(255, 255, 255, 0.07);
+  --sheen-a8: rgba(255, 255, 255, 0.08);
+  --sheen-a12: rgba(255, 255, 255, 0.12);
+  --sheen-a28: rgba(255, 255, 255, 0.28);
+  --sheen-a42: rgba(255, 255, 255, 0.42);
+  --sheen-a70: rgba(255, 255, 255, 0.7);
+  --accent-a8: rgba(240, 184, 74, 0.08);
+  --accent-a12: rgba(240, 184, 74, 0.12);
+  --accent-a14: rgba(240, 184, 74, 0.14);
+  --accent-a22: rgba(240, 184, 74, 0.22);
+  --accent-a24: rgba(240, 184, 74, 0.24);
+  --accent-a25: rgba(240, 184, 74, 0.25);
+  --accent-a28: rgba(240, 184, 74, 0.28);
+  --accent-a30: rgba(240, 184, 74, 0.3);
+  --accent-a35: rgba(240, 184, 74, 0.35);
+  --accent-a45: rgba(240, 184, 74, 0.45);
+  --accent-a50: rgba(240, 184, 74, 0.5);
+  --accent-a60: rgba(240, 184, 74, 0.6);
+  --accent-a70: rgba(240, 184, 74, 0.7);
+  --accent-a75: rgba(240, 184, 74, 0.75);
+  --accent-a85: rgba(240, 184, 74, 0.85);
+  --good-a40: rgba(88, 201, 154, 0.4);
+  --good-a45: rgba(88, 201, 154, 0.45);
+  --good-a55: rgba(88, 201, 154, 0.55);
+  --good-a95: rgba(88, 201, 154, 0.95);
+  --bad-a18: rgba(255, 107, 107, 0.18);
+  --bad-a20: rgba(255, 107, 107, 0.2);
+  --bad-a45: rgba(255, 107, 107, 0.45);
+  --bad-a70: rgba(255, 107, 107, 0.7);
+  --bg-a85: rgba(15, 26, 36, 0.85);
+  --bg-a92: rgba(15, 26, 36, 0.92);
+  --glow-a0: rgba(255, 214, 102, 0);
+  --glow-a45: rgba(255, 214, 102, 0.45);
+  --glow-a75: rgba(255, 214, 102, 0.75);
+  --glow-a90: rgba(255, 214, 102, 0.9);
+  --few-a16: rgba(180, 140, 255, 0.16);
+  --few-a70: rgba(180, 140, 255, 0.7);
+  --few-strong-a30: rgba(165, 110, 255, 0.3);
+  --few-strong-a40: rgba(165, 110, 255, 0.4);
+  --few-strong-a45: rgba(165, 110, 255, 0.45);
   --tw: 40px;
   --rtw: 42px;
   font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -148,7 +200,7 @@ button.primary:disabled {
   background: linear-gradient(180deg, var(--face-hi), var(--face));
   box-shadow:
     0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-    0 calc(var(--tw) * 0.1) calc(var(--tw) * 0.18) color-mix(in srgb, var(--shade) 35%, transparent);
+    0 calc(var(--tw) * 0.1) calc(var(--tw) * 0.18) var(--shade-a35);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -208,7 +260,7 @@ button.primary:disabled {
   fill: var(--joker-mark);
   stroke: var(--joker-mark-edge);
   stroke-width: 0.8;
-  filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--sheen) 70%, transparent));
+  filter: drop-shadow(0 1px 0 var(--sheen-a70));
 }
 .tile.selected {
   outline: 3px solid var(--accent);
@@ -376,8 +428,8 @@ h2 {
 }
 .notice.invite {
   color: var(--text);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-a14);
+  border: 1px solid var(--accent-a45);
   border-radius: 9px;
   padding: 10px 12px;
 }
@@ -566,7 +618,7 @@ h2 {
 .pcard.active {
   border-color: var(--accent);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent),
+    0 0 0 3px var(--accent-a25),
     inset 4px 0 0 var(--accent);
 }
 .pcard.mine {
@@ -593,7 +645,7 @@ h2 {
 }
 .ring-track {
   fill: none;
-  stroke: color-mix(in srgb, var(--sheen) 8%, transparent);
+  stroke: var(--sheen-a8);
   stroke-width: 3;
 }
 .ring-prog {
@@ -607,7 +659,7 @@ h2 {
   stroke: var(--bad);
 }
 .ring.on:not(.low) .ring-prog {
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 60%, transparent));
+  filter: drop-shadow(0 0 3px var(--accent-a60));
 }
 .avatar {
   flex: none;
@@ -669,7 +721,7 @@ h2 {
 }
 .badge.in {
   color: var(--good);
-  border-color: color-mix(in srgb, var(--good) 40%, transparent);
+  border-color: var(--good-a40);
 }
 .timer {
   font-variant-numeric: tabular-nums;
@@ -699,9 +751,9 @@ h2 {
   overflow: auto;
   border-radius: 16px;
   background:
-    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--sheen) 5%, transparent) 1px, transparent 0) 0 0 / 18px 18px,
+    radial-gradient(circle at 1px 1px, var(--sheen-a5) 1px, transparent 0) 0 0 / 18px 18px,
     radial-gradient(ellipse at 50% 40%, var(--felt-1), var(--felt-2));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sheen) 6%, transparent), inset 0 10px 40px color-mix(in srgb, var(--shade) 35%, transparent);
+  box-shadow: inset 0 0 0 1px var(--sheen-a6), inset 0 10px 40px var(--shade-a35);
 }
 .table-grid {
   /* A free placement surface: a grid of tile-sized cells (--cw x --ch). Sets are absolutely placed on it. */
@@ -711,8 +763,8 @@ h2 {
 }
 .table-grid.editing.dragging {
   background-image:
-    linear-gradient(90deg, color-mix(in srgb, var(--sheen) 7%, transparent) 1px, transparent 1px),
-    linear-gradient(180deg, color-mix(in srgb, var(--sheen) 7%, transparent) 1px, transparent 1px);
+    linear-gradient(90deg, var(--sheen-a7) 1px, transparent 1px),
+    linear-gradient(180deg, var(--sheen-a7) 1px, transparent 1px);
   background-size: var(--cw) var(--ch);
 }
 .set {
@@ -730,7 +782,7 @@ h2 {
   position: absolute;
   inset: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16) 1px 0 1px;
   border-radius: calc(var(--tw) * 0.2);
-  background: color-mix(in srgb, var(--shade) 18%, transparent);
+  background: var(--shade-a18);
   border: 1px dashed transparent;
   pointer-events: none;
 }
@@ -742,7 +794,7 @@ h2 {
 }
 .set.invalid::before {
   border-color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 20%, transparent);
+  background: var(--bad-a20);
 }
 .set.invalid::after {
   content: '!';
@@ -768,7 +820,7 @@ h2 {
   top: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16 - max(10px, var(--tw) * 0.26) - 2px);
   height: max(10px, var(--tw) * 0.26);
   border-radius: 6px;
-  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--sheen) 28%, transparent) 0 2px, transparent 2px 5px) center / 60% 3px no-repeat, color-mix(in srgb, var(--sheen) 7%, transparent);
+  background: repeating-linear-gradient(90deg, var(--sheen-a28) 0 2px, transparent 2px 5px) center / 60% 3px no-repeat, var(--sheen-a7);
   cursor: grab;
   touch-action: none;
   opacity: 0.55;
@@ -782,7 +834,7 @@ h2 {
   pointer-events: none;
   border-radius: calc(var(--tw) * 0.2);
   border: 2px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--accent-a22);
   z-index: 2;
 }
 .drop-hint.insert {
@@ -791,30 +843,30 @@ h2 {
   border: none;
   border-left: 4px solid var(--accent);
   border-radius: 0;
-  box-shadow: -6px 0 12px color-mix(in srgb, var(--accent) 50%, transparent);
+  box-shadow: -6px 0 12px var(--accent-a50);
 }
 .drop-hint[data-join='left'] {
   /* A drop into the gap between two sets joins the set on this side. */
   border-left-width: 5px;
-  box-shadow: -6px 0 12px color-mix(in srgb, var(--accent) 50%, transparent);
+  box-shadow: -6px 0 12px var(--accent-a50);
 }
 .drop-hint[data-join='right'] {
   border-right-width: 5px;
-  box-shadow: 6px 0 12px color-mix(in srgb, var(--accent) 50%, transparent);
+  box-shadow: 6px 0 12px var(--accent-a50);
 }
 .drop-hint.set-hint.bad {
   border-color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 18%, transparent);
+  background: var(--bad-a18);
 }
 .slot.recent .tile {
   box-shadow:
     0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-    0 0 0 2px color-mix(in srgb, var(--accent) 85%, transparent);
+    0 0 0 2px var(--accent-a85);
 }
 .slot.fresh .tile {
   box-shadow:
     0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-    0 0 0 2px color-mix(in srgb, var(--good) 95%, transparent);
+    0 0 0 2px var(--good-a95);
 }
 /* Placed this turn: a green ring plus a small corner dot, so it reads without colour too. */
 .slot.fresh::after {
@@ -849,7 +901,7 @@ h2 {
   color: var(--bad-ink);
 }
 .set-note {
-  background: color-mix(in srgb, var(--shade) 55%, transparent);
+  background: var(--shade-a55);
   color: var(--note-ink);
   font-weight: 500;
 }
@@ -857,7 +909,7 @@ h2 {
   position: fixed;
   z-index: 40;
   border: 1.5px dashed var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--accent-a12);
   pointer-events: none;
 }
 .drop-hint.block-hint {
@@ -869,7 +921,7 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: color-mix(in srgb, var(--sheen) 42%, transparent);
+  color: var(--sheen-a42);
   padding: 30px;
   text-align: center;
   pointer-events: none;
@@ -935,7 +987,7 @@ h2 {
   width: 120px;
   height: 8px;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--sheen) 12%, transparent);
+  background: var(--sheen-a12);
   overflow: hidden;
 }
 .meld-fill {
@@ -988,9 +1040,9 @@ h2 {
   border-radius: 14px;
   background: linear-gradient(180deg, var(--rack-1), var(--rack-2));
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--sheen) 6%, transparent),
-    inset 0 -2px 6px color-mix(in srgb, var(--shade) 35%, transparent),
-    0 2px 8px color-mix(in srgb, var(--shade) 30%, transparent);
+    inset 0 1px 0 var(--sheen-a6),
+    inset 0 -2px 6px var(--shade-a35),
+    0 2px 8px var(--shade-a30);
   scrollbar-width: thin;
 }
 .rack.hover {
@@ -1010,12 +1062,12 @@ h2 {
   padding: 4px 0 7px;
   border-radius: 8px;
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--sheen) 7%, transparent), color-mix(in srgb, var(--sheen) 7%, transparent)) bottom / 100% 1px no-repeat,
-    linear-gradient(180deg, transparent, color-mix(in srgb, var(--shade) 28%, transparent)) bottom / 100% 7px no-repeat;
+    linear-gradient(180deg, var(--sheen-a7), var(--sheen-a7)) bottom / 100% 1px no-repeat,
+    linear-gradient(180deg, transparent, var(--shade-a28)) bottom / 100% 7px no-repeat;
   transition: background-color 0.12s ease;
 }
 .rack-row.hover {
-  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+  background-color: var(--accent-a8);
 }
 .rack-slot {
   position: relative;
@@ -1034,8 +1086,8 @@ h2 {
   height: var(--row);
   transform: translateX(-50%);
   border-radius: calc(var(--tw) * 0.16);
-  border: 2px dashed color-mix(in srgb, var(--accent) 75%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 2px dashed var(--accent-a75);
+  background: var(--accent-a14);
   pointer-events: none;
 }
 /* ...and an occupied one an insertion bar before the tile that will shift right. */
@@ -1049,7 +1101,7 @@ h2 {
   width: 3px;
   border-radius: 3px;
   background: var(--accent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 0 8px var(--accent-a70);
   pointer-events: none;
 }
 
@@ -1087,7 +1139,7 @@ h2 {
   display: none;
 }
 .end-btn.ready {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 55%, transparent);
+  box-shadow: 0 0 0 3px var(--good-a55);
 }
 .end-btn {
   padding-block: 14px !important;
@@ -1119,7 +1171,7 @@ h2 {
   padding: 4px;
   border-radius: 14px;
   border: 2px solid var(--accent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 24%, transparent), color-mix(in srgb, var(--accent) 8%, transparent));
+  background: linear-gradient(180deg, var(--accent-a24), var(--accent-a8));
   color: var(--accent);
 }
 .draw-btn .plus {
@@ -1165,7 +1217,7 @@ h2 {
   --tw: 44px;
 }
 .drag-ghost .tile {
-  box-shadow: 0 12px 24px color-mix(in srgb, var(--shade) 50%, transparent);
+  box-shadow: 0 12px 24px var(--shade-a50);
 }
 .drag-ghost.set-ghost {
   display: flex;
@@ -1225,7 +1277,7 @@ h2 {
   background: var(--panel-2);
 }
 .standings li.first {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 28%, transparent), var(--panel-2));
+  background: linear-gradient(90deg, var(--accent-a28), var(--panel-2));
 }
 .you-tag {
   font-weight: 400;
@@ -1517,16 +1569,16 @@ h2 {
 }
 .chip.you {
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  border-color: var(--accent-a50);
 }
 .chip.host {
   color: var(--good);
-  border-color: color-mix(in srgb, var(--good) 45%, transparent);
+  border-color: var(--good-a45);
 }
 .chip.warn,
 .badge.warn {
   color: var(--bad);
-  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  border-color: var(--bad-a45);
 }
 .tiny {
   padding: 2px 7px;
@@ -1551,7 +1603,7 @@ h2 {
   background: transparent;
 }
 .board.live {
-  outline: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 2px dashed var(--accent-a45);
   outline-offset: -4px;
 }
 .live-tag {
@@ -1564,7 +1616,7 @@ h2 {
   font-size: 12px;
   padding: 2px 10px;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  background: var(--bg-a85);
   color: var(--accent);
 }
 .net-banner {
@@ -1626,8 +1678,8 @@ h2 {
   color: var(--accent-ink);
   background: linear-gradient(180deg, var(--accent-hi), var(--accent));
   box-shadow:
-    0 10px 40px color-mix(in srgb, var(--shade) 45%, transparent),
-    0 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent);
+    0 10px 40px var(--shade-a45),
+    0 0 0 4px var(--accent-a30);
   animation: turn-banner 1.45s ease forwards;
 }
 @keyframes turn-banner {
@@ -1688,9 +1740,9 @@ h2 {
 /* For the whole turn the rack keeps a glowing border, so it is still obvious after the banner is gone. */
 .game.my-turn .rack {
   box-shadow:
-    inset 0 2px 6px color-mix(in srgb, var(--shade) 50%, transparent),
+    inset 0 2px 6px var(--shade-a50),
     0 0 0 2px var(--accent),
-    0 0 18px color-mix(in srgb, var(--accent) 35%, transparent);
+    0 0 18px var(--accent-a35);
 }
 /* Ten seconds left: the countdown pulses. */
 .ring.low,
@@ -1700,7 +1752,7 @@ h2 {
 @keyframes low-pulse {
   50% {
     transform: scale(1.12);
-    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--bad) 70%, transparent));
+    filter: drop-shadow(0 0 6px var(--bad-a70));
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1742,24 +1794,24 @@ h2 {
   0% {
     box-shadow:
       0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-      0 0 0 0 color-mix(in srgb, var(--glow) 0%, transparent);
+      0 0 0 0 var(--glow-a0);
   }
   12% {
     box-shadow:
       0 calc(var(--tw) * 0.06) 0 var(--face-edge),
       0 0 0 3px var(--glow),
-      0 0 22px 6px color-mix(in srgb, var(--glow) 75%, transparent);
+      0 0 22px 6px var(--glow-a75);
   }
   70% {
     box-shadow:
       0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-      0 0 0 3px color-mix(in srgb, var(--glow) 90%, transparent),
-      0 0 14px 3px color-mix(in srgb, var(--glow) 45%, transparent);
+      0 0 0 3px var(--glow-a90),
+      0 0 14px 3px var(--glow-a45);
   }
   100% {
     box-shadow:
       0 calc(var(--tw) * 0.06) 0 var(--face-edge),
-      0 0 0 2px color-mix(in srgb, var(--accent) 85%, transparent);
+      0 0 0 2px var(--accent-a85);
   }
 }
 button.log {
@@ -1773,7 +1825,7 @@ button.log {
   font-size: 13px;
 }
 button.log:hover {
-  background: color-mix(in srgb, var(--sheen) 4%, transparent);
+  background: var(--sheen-a4);
 }
 .log-btn {
   padding: 5px 10px;
@@ -1793,7 +1845,7 @@ button.log:hover {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: 0 18px 50px color-mix(in srgb, var(--shade) 50%, transparent);
+  box-shadow: 0 18px 50px var(--shade-a50);
 }
 .log-panel header {
   display: flex;
@@ -1821,7 +1873,7 @@ button.log:hover {
   font-size: 14px;
 }
 .log-panel li:nth-child(odd) {
-  background: color-mix(in srgb, var(--sheen) 2.5%, transparent);
+  background: var(--sheen-a2_5);
 }
 .log-panel li.k-out,
 .log-panel li.k-blocked {
@@ -1857,15 +1909,15 @@ button.log:hover {
   --few-c: var(--few);
   --few-bar: inset -4px 0 0 var(--few-c);
   --turn-glow: 0 0 0 0 transparent;
-  border-color: color-mix(in srgb, var(--few) 70%, transparent);
-  background: linear-gradient(270deg, color-mix(in srgb, var(--few) 16%, transparent), transparent 70%), var(--panel);
+  border-color: var(--few-a70);
+  background: linear-gradient(270deg, var(--few-a16), transparent 70%), var(--panel);
   box-shadow: var(--turn-glow), var(--few-bar);
 }
 .pcard.few-last {
   --few-c: var(--few-strong);
   --few-bar: inset -6px 0 0 var(--few-c);
   border-color: var(--few-strong);
-  background: linear-gradient(270deg, color-mix(in srgb, var(--few-strong) 30%, transparent), transparent 75%), var(--panel);
+  background: linear-gradient(270deg, var(--few-strong-a30), transparent 75%), var(--panel);
   animation: last-tile 1.4s ease-in-out infinite;
 }
 .pcard.mine.few-low,
@@ -1875,11 +1927,11 @@ button.log:hover {
 .pcard.active.few-low,
 .pcard.active.few-last {
   border-color: var(--accent);
-  --turn-glow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), inset 4px 0 0 var(--accent);
+  --turn-glow: 0 0 0 3px var(--accent-a25), inset 4px 0 0 var(--accent);
 }
 @keyframes last-tile {
   50% {
-    box-shadow: var(--turn-glow), var(--few-bar), 0 0 0 3px color-mix(in srgb, var(--few-strong) 45%, transparent), 0 0 18px color-mix(in srgb, var(--few-strong) 40%, transparent);
+    box-shadow: var(--turn-glow), var(--few-bar), 0 0 0 3px var(--few-strong-a45), 0 0 18px var(--few-strong-a40);
   }
 }
 .badge.few.low {
@@ -1909,7 +1961,7 @@ button.log:hover {
   }
   .pcard.few-last {
     animation: none;
-    box-shadow: var(--turn-glow), var(--few-bar), 0 0 0 3px color-mix(in srgb, var(--few-strong) 45%, transparent);
+    box-shadow: var(--turn-glow), var(--few-bar), 0 0 0 3px var(--few-strong-a45);
   }
 }
 
@@ -1953,7 +2005,7 @@ button.log:hover {
   border-radius: 12px;
   background: var(--panel);
   border: 1px solid var(--line);
-  box-shadow: 0 14px 40px color-mix(in srgb, var(--shade) 50%, transparent);
+  box-shadow: 0 14px 40px var(--shade-a50);
 }
 .menu-items {
   display: grid;
@@ -2002,7 +2054,7 @@ button.log:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--shade) 35%, transparent);
+  box-shadow: 0 4px 12px var(--shade-a35);
   animation: bubble-pop 2.6s ease forwards;
   pointer-events: none;
 }
@@ -2036,7 +2088,7 @@ button.log:hover {
   gap: 10px;
   padding: 8px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--bg-a92);
   border: 1px solid var(--accent);
   font-size: 14px;
   white-space: nowrap;
