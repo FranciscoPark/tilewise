@@ -622,7 +622,7 @@ export function Board(props: BoardProps) {
 
   return (
     <div
-      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''} ${props.quiet ? 'replay' : ''}`}
+      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''}`}
       style={{ '--tw': `${tileSize}px`, '--players': n, '--opps': n - 1 } as React.CSSProperties}
       data-testid="game"
       data-players={n}
