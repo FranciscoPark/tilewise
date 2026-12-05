@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { REACTIONS, REACTION_EMOJI } from '../net/protocol.ts';
+import { Icon } from './Icon.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
 
 /** A small popover anchored to a top-bar button; closes on outside click or Escape. */
@@ -37,7 +38,7 @@ export function Popover({ label, title, testid, children, className = '' }: { la
 export function ReactionPicker({ onPick, disabled }: { onPick: (id: string) => void; disabled?: boolean }) {
   const { t } = useI18n();
   return (
-    <Popover label="😊" title={t('react.title')} testid="react" className="react-wrap">
+    <Popover label={<Icon name="smile" />} title={t('react.title')} testid="react" className="react-wrap">
       {(close) => (
         <div className="react-grid">
           {REACTIONS.map((id) => (

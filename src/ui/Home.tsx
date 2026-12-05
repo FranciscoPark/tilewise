@@ -1,4 +1,5 @@
 import { LANGS, useI18n } from './i18n.ts';
+import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
 import { Tile } from './Tile.tsx';
 
@@ -36,7 +37,7 @@ export function Home({ onSolo, onFriends }: { onSolo: () => void; onFriends: () 
   const { t } = useI18n();
   return (
     <main className="setup" data-testid="home">
-      <div className="setup-card home-card">
+      <div className="home-panel">
         <div className="home-prefs">
           <LanguageSwitch compact />
           <SoundToggle />
@@ -45,14 +46,14 @@ export function Home({ onSolo, onFriends }: { onSolo: () => void; onFriends: () 
         <div className="mode-grid">
           <button className="mode-card" data-testid="mode-solo" onClick={onSolo}>
             <span className="mode-icon" aria-hidden>
-              ♟
+              <Icon name="pawn" />
             </span>
             <span className="mode-title">{t('home.solo')}</span>
             <span className="mode-desc">{t('home.soloDesc')}</span>
           </button>
           <button className="mode-card" data-testid="mode-friends" onClick={onFriends}>
             <span className="mode-icon" aria-hidden>
-              ☻
+              <Icon name="smile" />
             </span>
             <span className="mode-title">{t('home.friends')}</span>
             <span className="mode-desc">{t('home.friendsDesc')}</span>
@@ -67,6 +68,7 @@ export function BackButton({ onBack }: { onBack: () => void }) {
   const { t } = useI18n();
   return (
     <button className="ghost-btn back-btn" data-testid="back" onClick={onBack}>
+      <Icon name="back" />
       {t('common.back')}
     </button>
   );
