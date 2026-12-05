@@ -7,6 +7,7 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer as createNetServer, connect as connectNet } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -131,6 +132,16 @@ async function dragSet(page, idx, r, c) {
 const tableSets = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.map((e) => `${e.dataset.pos}:${[...e.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile).join(',')}`).sort());
 /** A free spot (row with nothing in it) below everything on the table. */
 const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.reduce((m, e) => Math.max(m, Number(e.dataset.pos.split('-')[0]) + 2), 1));
+
+// E2E_ONLY=reconnect: only the dropped-connection checks (they bring their own host), then the summary.
+if (process.env.E2E_ONLY === 'reconnect') {
+  await reconnectChecks();
+  await browser.close();
+  server.kill();
+  const failed = results.filter((r) => r.startsWith('FAIL'));
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${OUT}`);
+  process.exit(failed.length ? 1 : 0);
+}
 
 // ------------------------------------------------------------------ server banner
 check(/Same Wi-Fi:\s+http:\/\/\d+\.\d+\.\d+\.\d+:(\d+)/.test(printed) || printed.includes('no network address'), `server prints a LAN URL (${(printed.match(/Same Wi-Fi:\s+(\S+)/) ?? [])[1]})`);
@@ -762,6 +773,323 @@ for (const p of [ana, ben, cy]) {
     await d.ctx.close();
   }
   host2.kill();
+}
+
+// ------------------------------------------------------------------ dropped connections
+await reconnectChecks();
+
+/**
+ * A third host with a short away grace (8 s). Each player reaches it through their own small TCP proxy, which can
+ * "cut" that player's line the way a phone losing Wi-Fi does: the host sees the connection close, the browser sees
+ * nothing at all (no close event), so only the client's keep-alive can notice. Runs alone with E2E_ONLY=reconnect.
+ */
+async function reconnectChecks() {
+  const PORT3 = PORT + 2;
+  const B3 = `http://localhost:${PORT3}`;
+  const AWAY_SEC = 8;
+  const DATA3 = mkdtempSync(join(tmpdir(), 'tilewise-e2e-rc-'));
+  let host3 = null;
+  const startHost3 = () => {
+    host3 = spawn(process.execPath, ['server/main.ts'], {
+      env: { ...process.env, PORT: String(PORT3), TILEWISE_BOT_DELAY_MS: '300', TILEWISE_AWAY_SEC: String(AWAY_SEC), TILEWISE_DATA_DIR: DATA3 },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    host3.stderr.on('data', (d) => process.stderr.write(d));
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('reconnect host did not start')), 15000);
+      let log = '';
+      host3.stdout.on('data', (d) => ((log += d), log.includes('Ctrl+C stops') && (clearTimeout(t), resolve())));
+    });
+  };
+  process.on('exit', () => {
+    host3?.kill();
+    rmSync(DATA3, { recursive: true, force: true });
+  });
+  await startHost3();
+
+  /** A TCP proxy in front of host3. cut(): the host's side closes, the browser's side goes silent. heal(): back to normal. */
+  async function lineTo(port) {
+    const pairs = new Set();
+    let cut = false;
+    const srv = createNetServer((down) => {
+      if (cut) return void pairs.add({ down, up: null }); // a new connection during the cut just hangs
+      const up = connectNet(PORT3, '127.0.0.1');
+      const pair = { down, up };
+      pairs.add(pair);
+      down.on('data', (d) => !cut && up.write(d));
+      up.on('data', (d) => !cut && down.write(d));
+      const end = () => (pairs.delete(pair), down.destroy(), up.destroy());
+      down.on('error', end).on('close', () => !cut && end());
+      up.on('error', () => {}).on('close', () => !cut && end());
+    });
+    await new Promise((r) => srv.listen(port, '127.0.0.1', r));
+    process.on('exit', () => srv.close());
+    return {
+      base: `http://localhost:${port}`,
+      cut() {
+        cut = true;
+        for (const p of pairs) p.up?.destroy();
+      },
+      heal() {
+        cut = false;
+        for (const p of pairs) p.down.destroy();
+        pairs.clear();
+      },
+    };
+  }
+  const lineE = await lineTo(PORT3 + 1);
+  const lineF = await lineTo(PORT3 + 2);
+
+  // Short keep-alive and give-up times for these pages (players get 10 s / 5 s / 45 s).
+  const quickNet = () => {
+    window.__TILEWISE_NET__ = { pingEvery: 1000, pongWithin: 1500, connectWithin: 2000, maxBackoff: 1000, giveUpAfter: 12000 };
+    // Lets the check close the page's socket the way a network change does, and tell a reload from a resume.
+    const W = window.WebSocket;
+    window.__socks = [];
+    window.WebSocket = class extends W {
+      constructor(...a) {
+        super(...a);
+        window.__socks.push(this);
+      }
+    };
+    window.__pageId ??= Math.random();
+  };
+  const rcPlayer = async (name, line, viewport, extra = {}) => {
+    const p = await player(name, viewport, extra);
+    await p.ctx.addInitScript(quickNet);
+    p.line = line;
+    return p;
+  };
+  const eve = await rcPlayer('Eve', lineE, { width: 1440, height: 900 });
+  let fay = await rcPlayer('Fay', lineF, { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await eve.page.goto(lineE.base);
+  await eve.page.click('[data-testid="mode-friends"]');
+  await eve.page.fill('[data-testid="name"]', 'Eve');
+  await eve.page.click('[data-testid="create-room"]');
+  await eve.page.waitForSelector('[data-testid="lobby"]');
+  const code3 = (await eve.page.textContent('[data-testid="room-code-display"]')).trim();
+  const link3 = (line) => `${line.base}/?room=${code3}`;
+  await fay.page.goto(link3(lineF));
+  await fay.page.fill('[data-testid="name"]', 'Fay');
+  await fay.page.click('[data-testid="join-room"]');
+  await fay.page.waitForSelector('[data-testid="lobby"]');
+  await eve.page.click('[data-testid="lobby-bots"]');
+  await eve.page.waitForFunction(() => !document.querySelector('[data-testid="lobby-bots"]').checked);
+  await eve.page.click('[data-testid="lobby-count-2"]');
+  await eve.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+  await eve.page.click('[data-testid="lobby-start"]');
+  for (const p of [eve, fay]) await p.page.waitForSelector('[data-testid="game"]');
+  const seatOf = (p) => p.page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+  const rackOf = (p) => p.page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
+  const tableTiles = (p) => p.page.$$eval('[data-testid="board"] [data-testid="set"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
+  const moverNow = async () => {
+    for (let i = 0; i < 100; i++) {
+      for (const p of [eve, fay]) if (await isMyTurn(p.page)) return p;
+      await eve.page.waitForTimeout(100);
+    }
+    throw new Error('no turn');
+  };
+  /** Stage one rack tile on an empty row of the table (not committed). */
+  const stageOne = async (p) => {
+    const id = await p.page.$eval('[data-testid="rack"] [data-tile]', (e) => e.dataset.tile);
+    await p.page.click(`[data-testid="rack"] [data-tile="${id}"]`);
+    const at = await cellPoint(p.page, (await freeRow(p.page)) + 1, 3);
+    await p.page.mouse.click(at.x, at.y);
+    await p.page.waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id);
+    await p.page.waitForTimeout(400); // the live update is sent 120 ms after the last change
+    return id;
+  };
+  /** Both pages are past `turn`. */
+  const passed = (turn) => Promise.all([eve, fay].map((p) => p.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 30000 })));
+  const size = (p) => `${p.page.viewportSize().width}x${p.page.viewportSize().height}`;
+  const shot = (p, what) => p.page.screenshot({ path: `${OUT}online-${what}-${size(p)}.png` });
+
+  // --- The player on turn loses the line for a few seconds (twice: Eve on a laptop, then Fay on a phone).
+  for (let round = 0; round < 2; round++) {
+    let mover = await moverNow();
+    if ((round === 0 && mover !== eve) || (round === 1 && mover !== fay)) {
+      const t = await turnOf(mover.page);
+      await mover.page.click('[data-testid="draw"]');
+      await passed(t);
+      mover = mover === eve ? fay : eve;
+      await waitMyTurn(mover.page, 10000);
+    }
+    const other = mover === eve ? fay : eve;
+    const seat = await seatOf(mover);
+    const turn = await turnOf(mover.page);
+    const staged = await stageOne(mover);
+    const pageId = await mover.page.evaluate(() => window.__pageId);
+    mover.line.cut();
+    const t0 = Date.now();
+    const noticed = await mover.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 6000 }).then(() => Date.now() - t0, () => null);
+    const offlineSeen = await other.page.waitForSelector(`[data-testid="seat-offline-${seat}"]`, { timeout: 5000 }).then(() => true, () => false);
+    const locked = await mover.page.isDisabled('[data-testid="draw"]');
+    await shot(mover, 'reconnecting');
+    await shot(other, 'seat-offline');
+    check(noticed !== null && noticed < 5000, `${mover.name} (${size(mover)}): a silent line is noticed by the keep-alive and shows "Reconnecting" (${noticed} ms), with the turn buttons locked (${locked})`);
+    check(offlineSeen, `${other.name} (${size(other)}): sees ${mover.name}'s seat marked offline`);
+    check(locked, `${mover.name}: nothing can be moved while reconnecting`);
+    await mover.page.waitForTimeout(1500);
+    mover.line.heal();
+    const resumed = await mover.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 8000 }).then(() => Date.now() - t0, () => null);
+    const backSeen = await other.page.waitForSelector(`[data-testid="seat-back-${seat}"]`, { timeout: 5000 }).then(() => true, () => false);
+    if (backSeen) await shot(other, 'seat-back');
+    const sameTurn = (await turnOf(mover.page)) === turn && (await isMyTurn(mover.page));
+    const mine = await tableTiles(mover);
+    const theirs = await tableTiles(other);
+    const rack = await rackOf(mover);
+    const samePage = (await mover.page.evaluate(() => window.__pageId)) === pageId;
+    check(resumed !== null && samePage, `${mover.name}: reconnects by itself without a reload (${resumed} ms after the cut)`);
+    check(backSeen, `${other.name}: sees ${mover.name} come back`);
+    check(sameTurn, `${mover.name}: a short drop on their turn costs nothing: still their turn ${turn}`);
+    check(mine.includes(staged) && !rack.includes(staged) && JSON.stringify(mine) === JSON.stringify(theirs), `${mover.name}: the staged tile ${staged} is still on the table, not on the rack, and both players see the same table`);
+    // Take it back and pass.
+    await mover.page.click('[data-testid="undo"]');
+    await mover.page.waitForFunction((id) => !!document.querySelector(`[data-testid="rack"] [data-tile="${id}"]`), staged);
+    await mover.page.click('[data-testid="draw"]');
+    await passed(turn);
+  }
+
+  // --- Reload mid-turn with a staged move: the table comes back as the server has it, for everyone.
+  {
+    const mover = await moverNow();
+    const other = mover === eve ? fay : eve;
+    const staged = await stageOne(mover);
+    const total = (await rackOf(mover)).length + (await tableTiles(mover)).length;
+    await mover.page.reload();
+    await mover.page.waitForSelector('[data-testid="game"]', { timeout: 15000 });
+    await mover.page.waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), staged, { timeout: 5000 }).catch(() => {});
+    const mine = await tableTiles(mover);
+    const theirs = await tableTiles(other);
+    const rack = await rackOf(mover);
+    check(mine.includes(staged) && !rack.includes(staged) && JSON.stringify(mine) === JSON.stringify(theirs) && rack.length + mine.length === total, `${mover.name} reloads mid-turn: the staged tile ${staged} is still on the table and matches what ${other.name} sees; no tile lost or doubled (${rack.length}+${mine.length})`);
+    check(await isMyTurn(mover.page), `${mover.name}: still their turn after the reload`);
+    await mover.page.click('[data-testid="undo"]');
+    await mover.page.waitForFunction((id) => !!document.querySelector(`[data-testid="rack"] [data-tile="${id}"]`), staged);
+    const turn = await turnOf(mover.page);
+    await mover.page.click('[data-testid="draw"]');
+    await passed(turn);
+  }
+
+  // --- Off turn, the socket closes (network change): back on its own, same page.
+  {
+    const off = (await isMyTurn(fay.page)) ? eve : fay;
+    const pageId = await off.page.evaluate(() => window.__pageId);
+    await off.page.evaluate(() => window.__socks.at(-1).close());
+    const shown = await off.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 3000 }).then(() => true, () => false);
+    const back = await off.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 8000 }).then(() => true, () => false);
+    const same = (await off.page.evaluate(() => window.__pageId)) === pageId;
+    check(shown && back && same, `${off.name}: a closed socket off turn shows "Reconnecting" and resumes by itself without a reload`);
+  }
+
+  // --- The player on turn stays away: the turn passes after the grace (drawing a tile, as the timer would);
+  //     after the give-up time their page offers Retry and Leave, and Retry brings them back.
+  {
+    const mover = await moverNow();
+    const other = mover === eve ? fay : eve;
+    const seat = await seatOf(mover);
+    const turn = await turnOf(mover.page);
+    const rack = (await rackOf(mover)).length;
+    mover.line.cut();
+    const t0 = Date.now();
+    const countdown = await other.page.waitForSelector(`[data-testid="away-countdown-${seat}"]`, { timeout: 6000 }).then((e) => e.textContent(), () => null);
+    await shot(other, 'away-countdown');
+    await other.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 30000 });
+    const passedAfter = (Date.now() - t0) / 1000;
+    const passedLog = await other.page.$eval('[data-testid="status"]', (e) => e.textContent).catch(() => '');
+    check(/^\d+s$/.test(countdown ?? '') && passedAfter >= AWAY_SEC - 1 && passedAfter < AWAY_SEC + 6, `${mover.name} stays away on their turn: ${other.name} sees "away" with a countdown (${countdown}) and the turn passes after ${passedAfter.toFixed(1)} s (grace ${AWAY_SEC} s; now "${passedLog}")`);
+    const failed = await mover.page.waitForSelector('[data-testid="reconnect-failed"]', { timeout: 20000 }).then(() => (Date.now() - t0) / 1000, () => null);
+    const buttons = (await mover.page.isVisible('[data-testid="reconnect-retry"]')) && (await mover.page.isVisible('[data-testid="reconnect-leave"]'));
+    await shot(mover, 'reconnect-failed');
+    check(failed !== null && buttons, `${mover.name}: after ${failed?.toFixed(1)} s without the host the page says so and offers Try again and Leave`);
+    mover.line.heal();
+    await mover.page.click('[data-testid="reconnect-retry"]');
+    const back = await mover.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 8000 }).then(() => true, () => false);
+    await mover.page.waitForTimeout(300);
+    const rackNow = (await rackOf(mover)).length;
+    check(back && rackNow === rack + 1 && !(await isMyTurn(mover.page)), `${mover.name}: Try again brings them back to their seat with the current game (rack ${rack} -> ${rackNow}, the turn moved on)`);
+  }
+
+  // --- Same seat in a second tab: the newest one takes it; the older one says so plainly and stays stopped.
+  {
+    const seat = await seatOf(fay);
+    const tab2 = await fay.ctx.newPage();
+    await tab2.goto(link3(lineF));
+    await tab2.waitForSelector('[data-testid="game"]', { timeout: 15000 });
+    const told = await fay.page.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then((e) => e.textContent(), () => null);
+    await fay.page.waitForTimeout(3000);
+    const stillStopped = (await fay.page.$('[data-testid="fatal"]')) !== null && (await fay.page.$('[data-testid="game"]')) === null;
+    const tab2Seat = await tab2.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+    await fay.page.screenshot({ path: `${OUT}online-seat-elsewhere-390x844.png` });
+    check(!!told && told.includes('another window') && stillStopped && tab2Seat === seat, `a second tab takes Fay's seat ${tab2Seat}; the first says "${told}" and does not fight back`);
+    // "Use my seat in this window" takes it back on purpose.
+    await fay.page.click('[data-testid="take-seat-here"]');
+    await fay.page.waitForSelector('[data-testid="game"]', { timeout: 15000 });
+    const tab2Told = await tab2.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then(() => true, () => false);
+    check(tab2Told && (await seatOf(fay)) === seat, 'the first tab takes the seat back on request; the second tab is told');
+    await tab2.close();
+  }
+
+  // --- Close the tab, open the invite link again later in the same browser.
+  {
+    const seat = await seatOf(fay);
+    await fay.page.close();
+    await eve.page.waitForSelector(`[data-testid="seat-offline-${seat}"]`, { timeout: 5000 });
+    fay.attach(await fay.ctx.newPage());
+    await fay.page.goto(link3(lineF));
+    await fay.page.waitForSelector('[data-testid="game"]', { timeout: 15000 });
+    check((await seatOf(fay)) === seat, `Fay closes the tab and opens the link again: straight back to seat ${seat}, no name or PIN asked`);
+  }
+
+  // --- Another device: the room code without the PIN explains what to do, then name + PIN takes the seat back.
+  {
+    const seat = await seatOf(fay);
+    await fay.page.click('[data-testid="menu"]');
+    const pin = (await fay.page.textContent('[data-testid="menu-pin"]')).trim();
+    await fay.page.keyboard.press('Escape');
+    const rack = await rackOf(fay);
+    const phone2 = await rcPlayer('Fay2', lineF, { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await phone2.page.goto(link3(lineF));
+    await phone2.page.fill('[data-testid="name"]', 'Fay');
+    await phone2.page.click('[data-testid="join-room"]');
+    await phone2.page.waitForSelector('[data-testid="pin-retry"]', { timeout: 5000 });
+    await phone2.page.click('[data-testid="pin-retry"]');
+    const notice = await phone2.page.waitForSelector('[data-testid="pin-needed"]', { timeout: 5000 }).then((e) => e.textContent(), () => '');
+    const hint = await phone2.page.textContent('[data-testid="pin-hint"]');
+    const prefilled = await phone2.page.inputValue('[data-testid="room-code"]');
+    await phone2.page.fill('[data-testid="name"]', 'Fay');
+    await phone2.page.screenshot({ path: `${OUT}online-pin-needed-390x844.png` });
+    check(notice.includes(code3) && notice.includes('seat PIN') && hint.includes('game menu') && prefilled === code3, `a second device without the PIN is told the game has started and where to find the PIN ("${notice}" / "${hint}")`);
+    await phone2.page.fill('[data-testid="room-pin"]', pin);
+    await phone2.page.click('[data-testid="join-room"]');
+    await phone2.page.waitForSelector('[data-testid="game"]', { timeout: 15000 });
+    const told = await fay.page.waitForSelector('[data-testid="fatal"]', { timeout: 5000 }).then(() => true, () => false);
+    check((await seatOf(phone2)) === seat && JSON.stringify(await rackOf(phone2)) === JSON.stringify(rack) && told, `with name + PIN ${pin} the second device has Fay's seat ${seat} and rack; the first device is told`);
+    await fay.ctx.close();
+    fay = phone2;
+  }
+
+  // --- The host restarts mid-game: both pages show the calm reconnecting state and come back to their seats.
+  {
+    const mover = await moverNow();
+    const staged = await stageOne(mover);
+    await eve.page.waitForTimeout(600); // let the debounced save land
+    const before = await Promise.all([eve, fay].map(async (p) => ({ seat: await seatOf(p), turn: await turnOf(p.page), rack: (await rackOf(p)).join(), table: (await tableTiles(p)).join() })));
+    host3.kill('SIGKILL');
+    const shown = await Promise.all([eve, fay].map((p) => p.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 8000 }).then(() => true, () => false)));
+    await startHost3();
+    const back = await Promise.all([eve, fay].map((p) => p.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 15000 }).then(() => true, () => false)));
+    await eve.page.waitForTimeout(500);
+    const after = await Promise.all([eve, fay].map(async (p) => ({ seat: await seatOf(p), turn: await turnOf(p.page), rack: (await rackOf(p)).join(), table: (await tableTiles(p)).join() })));
+    check(shown.every(Boolean) && back.every(Boolean), `host restart: both pages show "Reconnecting" and come back by themselves (${shown.join(',')} / ${back.join(',')})`);
+    check(JSON.stringify(after) === JSON.stringify(before) && after.every((a) => a.table.includes(staged)), `after the restart both are in their seats with the same turn, racks and table, staged tile ${staged} included`);
+    const offline = await eve.page.$$('[data-testid^="seat-offline-"]');
+    check(offline.length === 0, 'and nobody is shown offline any more');
+  }
+  check(eve.errors.length === 0 && fay.errors.length === 0, `no page errors in the reconnect checks ${[...eve.errors, ...fay.errors].join(' | ')}`);
+  await eve.ctx.close();
+  await fay.ctx.close();
+  host3.kill();
 }
 
 await browser.close();

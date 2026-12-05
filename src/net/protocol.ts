@@ -260,3 +260,12 @@ export type ServerMsg =
 
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const NAME_MAX = 16;
+
+/*
+ * Keep-alive, kept apart from ClientMsg/ServerMsg: browsers cannot see
+ * WebSocket ping frames, so the client sends { t: 'ping' } now and then (and
+ * whenever the page wakes up or the network comes back) and treats a missing
+ * pong as a dead connection. The server answers it without touching any room.
+ */
+export type PingMsg = { t: 'ping'; n: number };
+export type PongMsg = { t: 'pong'; n: number };

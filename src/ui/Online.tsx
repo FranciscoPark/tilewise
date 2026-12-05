@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Action, type BotLevel, type TileId, type UndoHistory, type Working, BOT_LEVELS, DEFAULT_BOT_LEVEL, STANDARD_RULES, SUBSTITUTE_LEVEL, checkTurn, handSizeFor, placeWorking, planTurn, reducer, thinkTimeMs, tileSetSize, tileSetSpec } from '../engine/index.ts';
 import { LEVEL_HINT_KEY, LEVEL_KEY, TimerFields, rulesFor } from './Setup.tsx';
-import { type ClientMsg, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
+import { type ClientMsg, type PongMsg, type PublicGame, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
 import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.ts';
 import { Board, type UiError, engineErrorKey } from './Board.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
@@ -30,11 +30,27 @@ interface Connection {
   live: Extract<ServerMsg, { t: 'live' }> | null;
   /** The latest reaction received. */
   reaction: Extract<ServerMsg, { t: 'react' }> | null;
-  status: 'connecting' | 'open' | 'lost';
+  /** 'lost': reconnecting by itself; 'failed': gave up after a while (Retry and Leave are offered). */
+  status: 'connecting' | 'open' | 'lost' | 'failed';
+  /** Bumped by the first room update after every (re)join: the table then takes the server's state as it is. */
+  session: number;
   fatal: string | null;
+  fatalCode: string | null;
   error: { message: string; at: number } | null;
   send: (msg: ClientMsg) => void;
   stop: () => void;
+  /** Try to reconnect now (after giving up, or to skip the wait). */
+  retry: () => void;
+}
+
+/**
+ * Reconnect timing (ms). Browser checks shrink it through window.__TILEWISE_NET__;
+ * players always get these values.
+ */
+const NET = { pingEvery: 10000, pongWithin: 5000, connectWithin: 8000, maxBackoff: 5000, giveUpAfter: 45000 };
+function netTiming(): typeof NET {
+  const o = (globalThis as { __TILEWISE_NET__?: Partial<typeof NET> }).__TILEWISE_NET__;
+  return { ...NET, ...(o && typeof o === 'object' ? o : {}) };
 }
 
 function useRoomConnection(intent: OnlineIntent): Connection {
@@ -42,24 +58,77 @@ function useRoomConnection(intent: OnlineIntent): Connection {
   const [live, setLive] = useState<Connection['live']>(null);
   const [reaction, setReaction] = useState<Connection['reaction']>(null);
   const [status, setStatus] = useState<Connection['status']>('connecting');
-  const [fatal, setFatal] = useState<string | null>(null);
+  const [session, setSession] = useState(0);
+  const [fatal, setFatal] = useState<{ text: string; code: string | null } | null>(null);
   const [error, setError] = useState<Connection['error']>(null);
   const ws = useRef<WebSocket | null>(null);
   const code = useRef<string | null>(intent.kind === 'join' ? intent.code.toUpperCase() : null);
   const stopped = useRef(false);
   const joinedOnce = useRef(false);
+  const retryRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     stopped.current = false;
-    let retry = 0;
+    const net = netTiming();
+    let attempt = 0;
     let timer = 0;
+    /** Next keep-alive ping. */
+    let pingTimer = 0;
+    /** Deadline for the socket to open, or for any answer to a ping. */
+    let deadTimer = 0;
+    let pingSeq = 0;
+    /** When the connection was lost (the give-up clock), or null while connected. */
+    let lostSince: number | null = null;
+    /** Waiting for the first room update after a join (then the table resyncs). */
+    let resync = false;
+    const clearTimers = () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(pingTimer);
+      window.clearTimeout(deadTimer);
+    };
+    // The socket is gone: closed, or silent past a deadline (a phone that slept or changed networks often
+    // never delivers "close"). Drop it and try again with backoff; after giveUpAfter, stop and offer Retry.
+    const lost = (sock: WebSocket) => {
+      if (ws.current !== sock || stopped.current) return;
+      ws.current = null;
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onclose = null;
+      sock.close();
+      clearTimers();
+      lostSince ??= Date.now();
+      if (Date.now() - lostSince >= net.giveUpAfter) return setStatus('failed');
+      setStatus('lost');
+      attempt += 1;
+      const wait = Math.min(net.maxBackoff, 500 * 2 ** (attempt - 1));
+      timer = window.setTimeout(connect, wait * (0.8 + Math.random() * 0.4));
+    };
+    // A deadline that fires late (a busy or just-unfrozen page) may have the answer queued behind it:
+    // give queued messages one more moment before calling the line dead.
+    const deadline = (sock: WebSocket, ms: number) => {
+      window.clearTimeout(deadTimer);
+      deadTimer = window.setTimeout(() => (deadTimer = window.setTimeout(() => lost(sock), 300)), ms);
+    };
+    const probe = (within = net.pongWithin) => {
+      const sock = ws.current;
+      if (!sock || sock.readyState !== WebSocket.OPEN) return;
+      sock.send(JSON.stringify({ t: 'ping', n: ++pingSeq }));
+      deadline(sock, within);
+    };
+    // Anything from the server proves the connection works: push the next ping out.
+    const heard = () => {
+      window.clearTimeout(deadTimer);
+      window.clearTimeout(pingTimer);
+      pingTimer = window.setTimeout(() => probe(), net.pingEvery);
+    };
     const connect = () => {
+      if (stopped.current) return;
+      clearTimers();
       const sock = new WebSocket(socketUrl());
       ws.current = sock;
-      setStatus('connecting');
+      deadline(sock, net.connectWithin);
       sock.onopen = () => {
-        retry = 0;
-        setStatus('open');
+        heard();
         // A PIN (rejoining from another device) is only needed until this browser holds the seat token.
         const token = code.current ? seatToken.load(code.current) : null;
         const pin = !token && intent.kind === 'join' ? intent.pin : undefined;
@@ -67,14 +136,24 @@ function useRoomConnection(intent: OnlineIntent): Connection {
         else sock.send(JSON.stringify({ t: 'create', name: intent.name }));
       };
       sock.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data) as ServerMsg;
+        heard();
+        const msg = JSON.parse(ev.data) as ServerMsg | PongMsg;
+        if (msg.t === 'pong') return;
         if (msg.t === 'joined') {
           joinedOnce.current = true;
+          resync = true;
           code.current = msg.room;
           seatToken.save(msg.room, msg.token);
           const url = `/?room=${msg.room}`;
           if (location.pathname + location.search !== url) history.replaceState(null, '', url);
         } else if (msg.t === 'room') {
+          attempt = 0;
+          lostSince = null;
+          setStatus('open');
+          if (resync) {
+            resync = false;
+            setSession((n) => n + 1);
+          }
           setRoom({ room: msg.room, at: Date.now() });
         } else if (msg.t === 'live') {
           setLive(msg);
@@ -87,22 +166,47 @@ function useRoomConnection(intent: OnlineIntent): Connection {
           if (seatless) {
             if (code.current && msg.code === 'no-room') seatToken.clear(code.current);
             stopped.current = true;
-            setFatal(serverErrorText(msg));
+            clearTimers();
+            setFatal({ text: serverErrorText(msg), code: msg.code ?? null });
             sock.close();
           } else setError({ message: serverErrorText(msg), at: Date.now() });
         }
       };
-      sock.onclose = () => {
-        if (ws.current !== sock || stopped.current) return;
-        setStatus('lost');
-        retry += 1;
-        timer = window.setTimeout(connect, Math.min(8000, 500 * 2 ** Math.min(retry, 4)));
-      };
+      sock.onclose = () => lost(sock);
     };
+    const retry = () => {
+      if (stopped.current) return;
+      if (ws.current) {
+        const sock = ws.current;
+        ws.current = null;
+        sock.onclose = null;
+        sock.close();
+      }
+      attempt = 0;
+      lostSince = Date.now();
+      setStatus('lost');
+      connect();
+    };
+    retryRef.current = retry;
+    // The page woke up (unlocked phone, tab back in front) or the network came back: check the
+    // connection at once instead of waiting for the next ping or backoff step.
+    const wake = () => {
+      if (stopped.current || document.visibilityState === 'hidden') return;
+      const sock = ws.current;
+      if (sock?.readyState === WebSocket.OPEN) return probe(Math.min(3000, net.pongWithin));
+      if (sock?.readyState === WebSocket.CONNECTING) return;
+      retry();
+    };
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', wake);
+    document.addEventListener('visibilitychange', wake);
     connect();
     return () => {
       stopped.current = true;
-      window.clearTimeout(timer);
+      clearTimers();
+      window.removeEventListener('online', wake);
+      window.removeEventListener('pageshow', wake);
+      document.removeEventListener('visibilitychange', wake);
       ws.current?.close();
     };
     // The intent is fixed for the lifetime of this component.
@@ -116,13 +220,14 @@ function useRoomConnection(intent: OnlineIntent): Connection {
     stopped.current = true;
     ws.current?.close();
   }, []);
+  const retry = useCallback(() => retryRef.current(), []);
 
-  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, status, fatal, error, send, stop };
+  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, status, session, fatal: fatal?.text ?? null, fatalCode: fatal?.code ?? null, error, send, stop, retry };
 }
 
 /* ================================================================== shell */
 
-export function Online({ intent, onExit }: { intent: OnlineIntent; onExit: () => void }) {
+export function Online({ intent, onExit, onNeedPin }: { intent: OnlineIntent; onExit: () => void; onNeedPin?: (code: string) => void }) {
   const { t } = useI18n();
   const c = useRoomConnection(intent);
   const leave = () => {
@@ -144,6 +249,19 @@ export function Online({ intent, onExit }: { intent: OnlineIntent; onExit: () =>
           <p className="notice" data-testid="fatal">
             {c.fatal}
           </p>
+          {c.fatalCode === 'replaced' && (
+            <>
+              <small className="hint">{t('online.replacedHint')}</small>
+              <button className="big" onClick={() => location.reload()} data-testid="take-seat-here">
+                {t('online.takeSeatHere')}
+              </button>
+            </>
+          )}
+          {onNeedPin && intent.kind === 'join' && (c.fatalCode === 'started' || c.fatalCode === 'pin') && (
+            <button className="big" onClick={() => onNeedPin(intent.code.toUpperCase())} data-testid="pin-retry">
+              {t('online.enterPin')}
+            </button>
+          )}
           <button className="primary big" onClick={leave}>
             {t('results.home')}
           </button>
@@ -151,16 +269,43 @@ export function Online({ intent, onExit }: { intent: OnlineIntent; onExit: () =>
       </main>
     );
   }
-  const banner = c.status !== 'open' && c.room && (
-    <div className="net-banner" role="status" data-testid="net-banner">
-      {t('online.lost')}
-    </div>
-  );
+  const banner =
+    c.status !== 'open' &&
+    c.room &&
+    (c.status === 'failed' ? (
+      <div className="net-banner net-failed" role="alert" data-testid="net-banner">
+        <span data-testid="reconnect-failed">
+          <b>{t('online.failed')}</b> {t('online.failedHint')}
+        </span>
+        <span className="net-actions">
+          <button className="primary tiny" onClick={c.retry} data-testid="reconnect-retry">
+            {t('online.retry')}
+          </button>
+          <button className="ghost-btn tiny" onClick={leave} data-testid="reconnect-leave">
+            {t('online.leave')}
+          </button>
+        </span>
+      </div>
+    ) : (
+      <div className="net-banner net-calm" role="status" data-testid="net-banner">
+        <span className="net-pulse" aria-hidden />
+        <span data-testid="reconnecting">
+          <b>{t('online.lost')}</b> {t('online.lostHint')}
+        </span>
+      </div>
+    ));
   if (!c.room) {
     return (
       <main className="setup">
         <div className="setup-card">
-          <p className="notice">{c.status === 'lost' ? t('online.cannotReach') : t('online.connecting')}</p>
+          <p className="notice" data-testid={c.status === 'failed' ? 'reconnect-failed' : undefined}>
+            {c.status === 'failed' ? t('online.cannotReachFailed') : c.status === 'lost' ? t('online.cannotReach') : t('online.connecting')}
+          </p>
+          {c.status === 'failed' && (
+            <button className="primary big" onClick={c.retry} data-testid="reconnect-retry">
+              {t('online.retry')}
+            </button>
+          )}
           <button className="ghost-btn" onClick={leave}>
             {t('online.cancel')}
           </button>
@@ -367,12 +512,16 @@ function clientThinkScale(): number {
 }
 
 const cloneTable = (t: TileId[][]) => t.map((s) => [...s]);
-/** The committed table (with positions) plus the viewer's rack: a fresh turn's working copy. */
-const freshWorking = (view: { table: TileId[][]; tablePos: { r: number; c: number }[]; myRack: TileId[] }): Working => ({
-  table: cloneTable(view.table),
-  rack: [...view.myRack],
-  pos: view.tablePos.map((p) => ({ ...p })),
-});
+/**
+ * The viewer's turn as the server holds it: the live table (what the player staged so far, which the server keeps
+ * across reloads, reconnects and restarts) and the committed rack minus the tiles staged from it. A fresh turn is
+ * just the committed table and rack.
+ */
+const serverWorking = (view: PublicGame): Working => {
+  const committed = new Set(view.table.flat());
+  const staged = new Set(view.liveTable.flat().filter((t) => !committed.has(t)));
+  return { table: cloneTable(view.liveTable), rack: view.myRack.filter((t) => !staged.has(t)), pos: view.livePos.map((p) => ({ ...p })) };
+};
 
 function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView; onLeave: () => void }) {
   const base = room.game!;
@@ -383,6 +532,8 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
     [base, conn.live],
   );
   const myTurn = view.phase === 'playing' && view.current === view.mySeat;
+  /** Reconnecting: the table is shown as it was, but nothing can be moved until the server is back. */
+  const offline = conn.status !== 'open';
   const isHost = room.hostSeat === room.you;
   const mySeatView = room.seats[room.you];
   /** The computer is playing my seat (the host handed it over while I was away). */
@@ -411,10 +562,10 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   }, [muted]);
   const dirty = useRef(false);
 
-  // A new turn (or round) resets the local working copy from the server's committed state.
-  const turnKey = `${room.round}:${view.turn}:${myTurn}`;
+  // A new turn (or round), and every reconnect, resets the local working copy to the server's state of the turn.
+  const turnKey = `${room.round}:${view.turn}:${myTurn}:${conn.session}`;
   useEffect(() => {
-    setWorking(myTurn ? freshWorking(view) : null);
+    setWorking(myTurn ? serverWorking(view) : null);
     setUndo(undefined);
     setPending(false);
     dirty.current = false;
@@ -438,7 +589,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   // Auto: plan with the built-in computer player on what this client can see, then submit like a human.
   // It always plays at the substitute level (Easy) and pauses like the server's computer players do.
   useEffect(() => {
-    if (!myTurn || !autopilot || pending || botHasMySeat) return;
+    if (!myTurn || !autopilot || pending || botHasMySeat || offline) return;
     const state = localState(view);
     const plan = planTurn(state, SUBSTITUTE_LEVEL, { poolCount: view.poolCount });
     const actions: Action[] = plan ? [{ type: 'setWorking', working: plan }, { type: 'endTurn' }] : [{ type: 'draw' }];
@@ -452,7 +603,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
     }, think);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [myTurn, autopilot, pending, view, send, autoFit]);
+  }, [myTurn, autopilot, pending, view, send, autoFit, offline]);
 
   // Turn clock (runs on the server; this is only the display).
   const [now, setNow] = useState(() => Date.now());
@@ -510,6 +661,19 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   const check = myTurn && working ? checkTurn(localState(view, working)) : null;
   const hostName = room.seats[room.hostSeat]?.name ?? 'the host';
 
+  // A seat that comes back online says so for a moment.
+  const [backSeats, setBackSeats] = useState<number[]>([]);
+  const wasOnline = useRef<boolean[] | null>(null);
+  useEffect(() => {
+    const online = room.seats.map((s) => s.kind !== 'human' || s.connected);
+    const before = wasOnline.current;
+    wasOnline.current = online;
+    const back = before ? online.flatMap((on, i) => (on && before[i] === false ? [i] : [])) : [];
+    if (!back.length) return;
+    setBackSeats((b) => [...b.filter((x) => !back.includes(x)), ...back]);
+    window.setTimeout(() => setBackSeats((b) => b.filter((x) => !back.includes(x))), 4000);
+  }, [room.seats]);
+
   const seatExtra = (seat: number) => {
     const s = room.seats[seat];
     if (!s || s.kind !== 'human') return null;
@@ -520,18 +684,29 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
           {s.level ? ` · ${t(LEVEL_KEY[s.level])}` : ''}
         </span>
       );
-    if (s.connected) return null;
+    if (s.connected)
+      return backSeats.includes(seat) ? (
+        <span className="badge in back" data-testid={`seat-back-${seat}`}>
+          {t('seat.back')}
+        </span>
+      ) : null;
     return (
-      <>
-        <span className="badge warn" data-testid={`away-${seat}`}>
+      <span className="seat-offline" data-testid={`seat-offline-${seat}`}>
+        <span className="badge warn" data-testid={`away-${seat}`} title={t('seat.awayTitle')}>
           {t('seat.away')}
         </span>
+        {/* Without a turn timer the card shows no clock: show when the away player's turn passes. */}
+        {view.current === seat && remaining !== null && !view.turnTimeLimit && !view.clock && (
+          <span className="timer" data-testid={`away-countdown-${seat}`} title={t('seat.awayTitle')}>
+            {remaining}s
+          </span>
+        )}
         {isHost && (
           <button className="ghost-btn tiny" onClick={() => send({ t: 'botSeat', seat, on: true })} title={t('seat.botBtnTitle')} data-testid={`bot-seat-${seat}`}>
             {t('seat.botBtn')}
           </button>
         )}
-      </>
+      </span>
     );
   };
   const notice = botHasMySeat ? (
@@ -554,7 +729,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       working={myTurn ? working : null}
       idleRack={view.myRack}
       rackKey={rackArrangement.key(room.code, view.mySeat)}
-      canAct={myTurn && !!working && !pending && !autopilot && !botHasMySeat}
+      canAct={myTurn && !!working && !pending && !autopilot && !botHasMySeat && !offline}
       autopilot={autopilot}
       onAutopilot={setAutopilot}
       autoFit={autoFit}
