@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { type Action, type GameState, checkTurn, reducer } from '../engine/index.ts';
 import { publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
-import { CapIcon, CoachPanel } from './Hint.tsx';
+import { CoachPanel } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
+import { Icon } from './Icon.tsx';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
 import { TUTORIAL_STEPS, nextStep, opponentTurn, stackDeck, tutorialGame } from './tutorial.ts';
@@ -77,7 +78,7 @@ export function Tutorial({ name, onExit, onPlay }: { name: string; onExit: () =>
       tone={last ? 'good' : 'info'}
       title={
         <>
-          <CapIcon /> {t(`tutorial.${current.id}.title` as MessageKey)}
+          <Icon name="cap" /> {t(`tutorial.${current.id}.title` as MessageKey)}
         </>
       }
       actions={

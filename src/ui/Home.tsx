@@ -1,4 +1,3 @@
-import { CapIcon } from './Hint.tsx';
 import { LANGS, useI18n } from './i18n.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
@@ -61,7 +60,7 @@ export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; on
           </button>
         </div>
         <button className="tutorial-entry guide-btn" data-testid="tutorial" onClick={onTutorial}>
-          <CapIcon />
+          <Icon name="cap" />
           <span className="tutorial-entry-title">{t('home.tutorial')}</span>
           <span className="tutorial-entry-desc">{t('home.tutorialDesc')}</span>
         </button>

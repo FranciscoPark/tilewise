@@ -867,62 +867,62 @@ export function Board(props: BoardProps) {
           </div>
         </div>
         {props.controls ?? (
-        <>
-        <div className="turn-btns">
-          <button
-            className={`primary end-btn ${endReady ? 'ready' : ''} ${props.guide?.end ? 'guided' : ''}`}
-            disabled={!endReady}
-            onClick={() => dispatch({ type: 'endTurn', compact: autoFit })}
-            data-testid="end-turn"
-            title={blockedReason ?? undefined}
-          >
-            {t('game.endTurn')}
-          </button>
-          <div className="btn-pair">
-            <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')} aria-label={t('game.undoMove')}>
-              <Icon name="undo" />
-              <span className="lbl-long">{t('game.undoMove')}</span>
-              <span className="lbl-short">{t('game.undoMoveShort')}</span>
-            </button>
-            <button disabled={!canAct || !changed} onClick={() => dispatch({ type: 'undoTurn' })} data-testid="undo" aria-label={t('game.undoTurn')}>
-              <Icon name="undo" />
-              <span className="lbl-long">{t('game.undoTurn')}</span>
-              <span className="lbl-short">{t('game.undoTurnShort')}</span>
-            </button>
-          </div>
-          {poolEmpty && playing && (
-            <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
-              {t('game.pass')}
-            </button>
-          )}
-          {props.turnExtra}
-        </div>
-        <div className="draw-col">
-          <div className="sort-stack" role="group" aria-label={t('game.sortLabel')}>
-            <button className="sort-btn" onClick={() => sort('color')} data-testid="sort-runs" title={t('game.sortRuns')}>
-              789
-            </button>
-            <button className="sort-btn" onClick={() => sort('number')} data-testid="sort-groups" title={t('game.sortGroups')}>
-              777
-            </button>
-          </div>
-          <button
-            className={`draw-btn ${props.guide?.draw ? 'guided' : ''}`}
-            disabled={!canAct || poolEmpty}
-            onClick={() => dispatch({ type: 'draw' })}
-            data-testid="draw"
-            aria-label={t('game.draw', { count: view.poolCount })}
-            title={t('game.drawTitle', { count: view.poolCount })}
-          >
-            <span className="plus" aria-hidden>
-              +
-            </span>
-            <span className="draw-count" data-testid="pool">
-              {view.poolCount}
-            </span>
-          </button>
-        </div>
-        </>
+          <>
+            <div className="turn-btns">
+              <button
+                className={`primary end-btn ${endReady ? 'ready' : ''} ${props.guide?.end ? 'guided' : ''}`}
+                disabled={!endReady}
+                onClick={() => dispatch({ type: 'endTurn', compact: autoFit })}
+                data-testid="end-turn"
+                title={blockedReason ?? undefined}
+              >
+                {t('game.endTurn')}
+              </button>
+              <div className="btn-pair">
+                <button disabled={!canAct || !props.canUndoStep} onClick={() => dispatch({ type: 'undoStep' })} data-testid="undo-move" title={t('game.undoMoveTitle')} aria-label={t('game.undoMove')}>
+                  <Icon name="undo" />
+                  <span className="lbl-long">{t('game.undoMove')}</span>
+                  <span className="lbl-short">{t('game.undoMoveShort')}</span>
+                </button>
+                <button disabled={!canAct || !changed} onClick={() => dispatch({ type: 'undoTurn' })} data-testid="undo" aria-label={t('game.undoTurn')}>
+                  <Icon name="undo" />
+                  <span className="lbl-long">{t('game.undoTurn')}</span>
+                  <span className="lbl-short">{t('game.undoTurnShort')}</span>
+                </button>
+              </div>
+              {poolEmpty && playing && (
+                <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
+                  {t('game.pass')}
+                </button>
+              )}
+              {props.turnExtra}
+            </div>
+            <div className="draw-col">
+              <div className="sort-stack" role="group" aria-label={t('game.sortLabel')}>
+                <button className="sort-btn" onClick={() => sort('color')} data-testid="sort-runs" title={t('game.sortRuns')}>
+                  789
+                </button>
+                <button className="sort-btn" onClick={() => sort('number')} data-testid="sort-groups" title={t('game.sortGroups')}>
+                  777
+                </button>
+              </div>
+              <button
+                className={`draw-btn ${props.guide?.draw ? 'guided' : ''}`}
+                disabled={!canAct || poolEmpty}
+                onClick={() => dispatch({ type: 'draw' })}
+                data-testid="draw"
+                aria-label={t('game.draw', { count: view.poolCount })}
+                title={t('game.drawTitle', { count: view.poolCount })}
+              >
+                <span className="plus" aria-hidden>
+                  +
+                </span>
+                <span className="draw-count" data-testid="pool">
+                  {view.poolCount}
+                </span>
+              </button>
+            </div>
+          </>
         )}
       </footer>
 

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { Hint, HintMove, TileId } from '../engine/index.ts';
 import { useI18n } from './i18n.ts';
+import { Icon } from './Icon.tsx';
 import { Tile } from './Tile.tsx';
 
 /*
@@ -15,24 +16,6 @@ export function hintGuide(hint: Hint | null, table: TileId[][]): { tiles: TileId
   return { tiles: hint.move.tiles, sets: hint.move.from.flatMap((i) => table[i] ?? []) };
 }
 
-export function BulbIcon() {
-  return (
-    <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden>
-      <path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z" />
-    </svg>
-  );
-}
-
-/** A mortarboard: the tutorial's icon. */
-export function CapIcon() {
-  return (
-    <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden>
-      <path d="M2 9l10-5 10 5-10 5z" />
-      <path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5M22 9v6" />
-    </svg>
-  );
-}
-
 /**
  * The Hint button under the turn buttons. `left` (online) shows the hints left and disables it at 0,
  * unless `reshow`: this turn's hint was hidden and can come back without using another.
@@ -43,7 +26,7 @@ export function HintButton({ left, disabled, busy, reshow, onClick }: { left?: n
   const title = left === undefined ? t('hint.titleSolo') : out ? t('hint.none') : t('hint.leftTitle', { count: left });
   return (
     <button className="hint-btn" data-testid="hint" disabled={disabled || out || busy} aria-busy={busy || undefined} onClick={onClick} title={title} aria-label={title}>
-      <BulbIcon />
+      <Icon name="bulb" />
       <span>{busy ? t('hint.busy') : t('hint.button')}</span>
       {left !== undefined && (
         <span className="hint-count" data-testid="hints-left" data-left={Math.max(0, left)}>
@@ -98,7 +81,7 @@ export function HintCard({ hint, onClose }: { hint: Hint; onClose: () => void })
       testid="hint-card"
       title={
         <>
-          <BulbIcon /> {t('hint.title')}
+          <Icon name="bulb" /> {t('hint.title')}
         </>
       }
       actions={

@@ -1862,6 +1862,8 @@ if (want('hint')) {
   for (const [vw, vh] of [
     [1440, 900],
     [390, 844],
+    [360, 740],
+    [320, 700],
   ]) {
     const page = await browser.newPage({ viewport: { width: vw, height: vh } });
     const errors = [];
@@ -1884,6 +1886,16 @@ if (want('hint')) {
     check(onTable === 0 && inRack === 8, `${L} ${vw}x${vh}: the hint does not play the move for you (table ${onTable}, rack ${inRack})`);
     const lines = await page.$eval('[data-testid="hint"] span', (e) => e.getClientRects().length);
     check(lines === 1, `${L} ${vw}x${vh}: the Hint label stays on one line (${lines})`);
+    // The dock holds the Hint button too: every turn button is on screen, apart from the others, and shows its whole label.
+    const dock = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.dock .turn-btns button, .dock .draw-col button')].filter((b) => b.getClientRects().length);
+      const boxes = els.map((b) => b.getBoundingClientRect());
+      const overlap = boxes.some((a, i) => boxes.some((b, j) => j > i && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5));
+      const outside = boxes.filter((r) => r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5).length;
+      const clipped = els.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.dataset.testid);
+      return { n: els.length, overlap, outside, clipped };
+    });
+    check(!dock.overlap && dock.outside === 0 && dock.clipped.length === 0, `${L} ${vw}x${vh}: the dock fits with the Hint button: no overlap, nothing off screen or cut short (${JSON.stringify(dock)})`);
     const card = await page.$eval('[data-testid="hint-card"]', (e) => e.getBoundingClientRect().toJSON());
     check(card.x >= 0 && card.x + card.width <= vw && card.y >= 0 && card.y + card.height <= vh, `${L} ${vw}x${vh}: the hint panel is inside the viewport`);
     await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
@@ -2011,6 +2023,9 @@ if (want('tutorial')) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // The tutorial is local: it never opens the online game's socket (the dev server's own reload socket does not count).
+  const gameSockets = [];
+  page.on('websocket', (ws) => new URL(ws.url()).pathname === '/ws' && gameSockets.push(ws.url()));
   const stepNow = () => page.$eval('[data-testid="tutorial-screen"]', (e) => e.dataset.step);
   const waitStep = (id, timeout = 15000) => page.waitForFunction((id) => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === id, id, { timeout });
   const glowing = () => page.$$eval('[data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
@@ -2075,6 +2090,7 @@ if (want('tutorial')) {
   await page.click('[data-testid="quit"]');
   await page.waitForSelector('[data-testid="home"]');
   check(true, `${L}: it can be left at any time (Quit returns home)`);
+  check(gameSockets.length === 0, `${L}: the whole tutorial runs without connecting to a host (${gameSockets.length} game sockets)`);
   check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
   await page.close();
 

@@ -9,3 +9,5 @@ dist
 /data/
 # Screenshots written by the Hallmark design linter (sloplint --render)
 /.hallmark/
+# Local Claude Code session state
+/.claude/

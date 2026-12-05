@@ -275,4 +275,40 @@ describe('online review', () => {
     // Room views never carry the turn records.
     expect(JSON.stringify(a.room)).not.toContain('"turns"');
   });
+
+  it('a finished round can still be reviewed after a reconnect and a host restart', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'tilewise-review-'));
+    dirs.push(dataDir);
+    const h1 = await boot({ dataDir, saveDebounceMs: 5 });
+    const [a, b] = await startTwo(h1);
+    const code = a.room!.code;
+    for (let k = 0; k < 3; k++) await draw([a, b]);
+    const c = [a, b].find(myTurn)!;
+    rig(h1.rooms.get(code)!);
+    c.send({ t: 'endTurn', turn: c.game!.turn, working: { table: [['teal.1.1', 'teal.2.1', 'teal.3.1', 'teal.4.1']], rack: [], pos: [{ r: 0, c: 0 }] } });
+    await a.waitFor(() => a.game!.phase === 'finished');
+    a.send({ t: 'review' });
+    const before = (await a.next('review')).review;
+
+    // Reconnect: same review.
+    a.close();
+    const a2 = await client(h1);
+    a2.send({ t: 'join', room: code, name: 'Ana', token: a.token });
+    await a2.waitFor(() => a2.game);
+    a2.send({ t: 'review' });
+    expect((await a2.next('review')).review).toEqual(before);
+
+    // Host restart: the turn records are saved with the room, so the review is the same.
+    await new Promise((r) => setTimeout(r, 50));
+    const port = h1.port;
+    await h1.close();
+    hosts = hosts.filter((x) => x !== h1);
+    const h2 = await boot({ dataDir, port, saveDebounceMs: 5 });
+    const a3 = await client(h2);
+    a3.send({ t: 'join', room: code, name: 'Ana', token: a.token });
+    await a3.waitFor(() => a3.game);
+    expect(a3.game!.phase).toBe('finished');
+    a3.send({ t: 'review' });
+    expect((await a3.next('review')).review).toEqual(before);
+  });
 });

@@ -41,6 +41,8 @@ process.on('exit', () => {
   server?.kill();
   rmSync(DATA, { recursive: true, force: true });
 });
+/** Stop a host and wait until it has exited: it saves its rooms on the way out, so its data directory can only be removed after that. */
+const stopHost = (child) => new Promise((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : (child.once('exit', resolve), child.kill())));
 process.on('unhandledRejection', (e) => {
   console.error(e);
   process.exit(1);
@@ -150,7 +152,7 @@ const ONLY = process.env.E2E_ONLY;
 const want = (name) => !ONLY || ONLY.split(',').includes(name);
 async function finish() {
   await browser.close();
-  server.kill();
+  await stopHost(server);
   const failed = results.filter((r) => r.startsWith('FAIL'));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${OUT}`);
   process.exit(failed.length ? 1 : 0);
@@ -249,6 +251,18 @@ async function reviewSection() {
   const L = 'online review';
   const r = await player('Rui', { width: 1440, height: 900 });
   const page = r.page;
+  // Lets the check hold the line down: while __hold is set, new sockets go nowhere, so the page stays "Reconnecting".
+  await r.ctx.addInitScript(() => {
+    window.__TILEWISE_NET__ = { pingEvery: 1000, pongWithin: 1500, connectWithin: 1000, maxBackoff: 500, giveUpAfter: 60000 };
+    const W = window.WebSocket;
+    window.__socks = [];
+    window.WebSocket = class extends W {
+      constructor(url, ...a) {
+        super(window.__hold ? 'ws://127.0.0.1:9/ws' : url, ...a);
+        window.__socks.push(this);
+      }
+    };
+  });
   await page.goto(BASE);
   await page.click('[data-testid="mode-friends"]');
   await page.fill('[data-testid="name"]', 'Rui');
@@ -263,6 +277,13 @@ async function reviewSection() {
   await page.waitForSelector('[data-testid="results"]', { timeout: 300000 });
   const early = r.frames.filter((f) => f.startsWith('{"t":"review"'));
   check(early.length === 0 && !(await page.$('[data-testid="review-screen"]')), `${L}: nothing about the review is sent or opened before it is asked for`);
+  // The line drops on the results screen: Review game is locked until the room is back.
+  await page.evaluate(() => ((window.__hold = true), window.__socks.at(-1).close()));
+  await page.waitForSelector('[data-testid="reconnecting"]', { timeout: 5000 });
+  const reviewLocked = await page.isDisabled('[data-testid="review"]');
+  await page.evaluate(() => (window.__hold = false));
+  await page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 10000 });
+  check(reviewLocked && !(await page.isDisabled('[data-testid="review"]')), `${L}: Review game is locked while reconnecting and works again once the room is back`);
   await page.click('[data-testid="review"]');
   await page.waitForSelector('[data-testid="review-screen"]', { timeout: 15000 });
   const frame = r.frames.find((f) => f.startsWith('{"t":"review"'));
@@ -273,6 +294,12 @@ async function reviewSection() {
   check(total === review?.steps.length, `${L}: the review steps through every turn (${total})`);
   await page.click('[data-testid="review-next"]');
   await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '1');
+  // A reconnect while reading the review leaves it open where it was.
+  await page.evaluate(() => window.__socks.at(-1).close());
+  await page.waitForSelector('[data-testid="reconnecting"]', { timeout: 5000 });
+  await page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 10000 });
+  const kept = await page.$eval('[data-testid="review-screen"]', (e) => e.dataset.step).catch(() => null);
+  check(kept === '1', `${L}: the review stays open on the same step through a reconnect (step ${kept})`);
   await page.click('[data-testid="review-close"]');
   await page.waitForSelector('[data-testid="results"]');
   check(true, `${L}: Next steps on and Close returns to the results`);
@@ -1070,6 +1097,14 @@ async function reconnectChecks() {
     const other = mover === eve ? fay : eve;
     const seat = await seatOf(mover);
     const turn = await turnOf(mover.page);
+    const hintsLeft = () => mover.page.$eval('[data-testid="hints-left"]', (e) => Number(e.dataset.left));
+    // On the laptop, a hint first: it has to come through the drop with the turn.
+    if (round === 0) {
+      await mover.page.click('[data-testid="hint"]');
+      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
+      await mover.page.click('[data-testid="hint-close"]');
+    }
+    const leftBefore = await hintsLeft();
     const staged = await stageOne(mover);
     const pageId = await mover.page.evaluate(() => window.__pageId);
     mover.line.cut();
@@ -1077,11 +1112,13 @@ async function reconnectChecks() {
     const noticed = await mover.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 6000 }).then(() => Date.now() - t0, () => null);
     const offlineSeen = await other.page.waitForSelector(`[data-testid="seat-offline-${seat}"]`, { timeout: 5000 }).then(() => true, () => false);
     const locked = await mover.page.isDisabled('[data-testid="draw"]');
+    const hintLocked = await mover.page.isDisabled('[data-testid="hint"]');
     await shot(mover, 'reconnecting');
     await shot(other, 'seat-offline');
     check(noticed !== null && noticed < 5000, `${mover.name} (${size(mover)}): a silent line is noticed by the keep-alive and shows "Reconnecting" (${noticed} ms), with the turn buttons locked (${locked})`);
     check(offlineSeen, `${other.name} (${size(other)}): sees ${mover.name}'s seat marked offline`);
     check(locked, `${mover.name}: nothing can be moved while reconnecting`);
+    check(hintLocked, `${mover.name}: the Hint button is locked with the board while reconnecting`);
     await mover.page.waitForTimeout(1500);
     mover.line.heal();
     const resumed = await mover.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 8000 }).then(() => Date.now() - t0, () => null);
@@ -1095,6 +1132,15 @@ async function reconnectChecks() {
     check(resumed !== null && samePage, `${mover.name}: reconnects by itself without a reload (${resumed} ms after the cut)`);
     check(backSeen, `${other.name}: sees ${mover.name} come back`);
     check(sameTurn, `${mover.name}: a short drop on their turn costs nothing: still their turn ${turn}`);
+    const leftAfter = await hintsLeft();
+    const hintEnabled = !(await mover.page.isDisabled('[data-testid="hint"]'));
+    if (round === 0) {
+      // This turn's hint was already counted: showing it again is free, and it is the same one.
+      await mover.page.click('[data-testid="hint"]');
+      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 5000 });
+    }
+    check(leftAfter === leftBefore && (round === 1 || leftAfter === 2) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
+    if (round === 0) await mover.page.click('[data-testid="hint-close"]');
     check(mine.includes(staged) && !rack.includes(staged) && JSON.stringify(mine) === JSON.stringify(theirs), `${mover.name}: the staged tile ${staged} is still on the table, not on the rack, and both players see the same table`);
     // Take it back and pass.
     await mover.page.click('[data-testid="undo"]');
@@ -1227,20 +1273,21 @@ async function reconnectChecks() {
     const mover = await moverNow();
     const staged = await stageOne(mover);
     await eve.page.waitForTimeout(600); // let the debounced save land
-    const before = await Promise.all([eve, fay].map(async (p) => ({ seat: await seatOf(p), turn: await turnOf(p.page), rack: (await rackOf(p)).join(), table: (await tableTiles(p)).join() })));
+    const snap = (p) => Promise.all([seatOf(p), turnOf(p.page), rackOf(p), tableTiles(p), p.page.$eval('[data-testid="hints-left"]', (e) => Number(e.dataset.left))]).then(([seat, turn, rack, table, hints]) => ({ seat, turn, rack: rack.join(), table: table.join(), hints }));
+    const before = await Promise.all([eve, fay].map(snap));
     host3.kill('SIGKILL');
     const shown = await Promise.all([eve, fay].map((p) => p.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 8000 }).then(() => true, () => false)));
     await startHost3();
     const back = await Promise.all([eve, fay].map((p) => p.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 15000 }).then(() => true, () => false)));
     await eve.page.waitForTimeout(500);
-    const after = await Promise.all([eve, fay].map(async (p) => ({ seat: await seatOf(p), turn: await turnOf(p.page), rack: (await rackOf(p)).join(), table: (await tableTiles(p)).join() })));
+    const after = await Promise.all([eve, fay].map(snap));
     check(shown.every(Boolean) && back.every(Boolean), `host restart: both pages show "Reconnecting" and come back by themselves (${shown.join(',')} / ${back.join(',')})`);
-    check(JSON.stringify(after) === JSON.stringify(before) && after.every((a) => a.table.includes(staged)), `after the restart both are in their seats with the same turn, racks and table, staged tile ${staged} included`);
+    check(JSON.stringify(after) === JSON.stringify(before) && after.every((a) => a.table.includes(staged)), `after the restart both are in their seats with the same turn, racks, table and hints left (${after.map((a) => a.hints).join(', ')}), staged tile ${staged} included`);
     const offline = await eve.page.$$('[data-testid^="seat-offline-"]');
     check(offline.length === 0, 'and nobody is shown offline any more');
   }
   check(eve.errors.length === 0 && fay.errors.length === 0, `no page errors in the reconnect checks ${[...eve.errors, ...fay.errors].join(' | ')}`);
   await eve.ctx.close();
   await fay.ctx.close();
-  host3.kill();
+  await stopHost(host3);
 }

@@ -577,6 +577,8 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
     setWorking(myTurn ? serverWorking(view) : null);
     setUndo(undefined);
     setPending(false);
+    // A hint asked for just before the line dropped may never be answered; the room view after a rejoin carries it if it was.
+    setHintAsked(null);
     dirty.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [turnKey]);
@@ -690,6 +692,11 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
     setReviewRound(room.round);
     if (!reviewReady) send({ t: 'review' });
   };
+  // A review asked for just before the line dropped is asked for again once the room is back.
+  useEffect(() => {
+    if (reviewRound === room.round && !reviewReady && view.phase === 'finished') send({ t: 'review' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn.session]);
 
   // A seat that comes back online says so for a moment.
   const [backSeats, setBackSeats] = useState<number[]>([]);
@@ -783,7 +790,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       turnExtra={
         <HintButton
           left={room.hints.left}
-          disabled={!myTurn || autopilot || botHasMySeat || (!!serverHint && hintHidden !== view.turn)}
+          disabled={!myTurn || autopilot || botHasMySeat || offline || (!!serverHint && hintHidden !== view.turn)}
           busy={hintAsked === view.turn && !serverHint}
           reshow={!!serverHint}
           onClick={askHint}
@@ -827,6 +834,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
           quitLabel={t('results.leave')}
           onReview={openReview}
           reviewBusy={reviewRound === room.round && !reviewReady}
+          reviewOff={offline}
         />
       )}
     />

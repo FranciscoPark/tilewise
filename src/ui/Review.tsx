@@ -4,6 +4,7 @@ import type { PublicGame } from '../net/protocol.ts';
 import { Board } from './Board.tsx';
 import { CoachPanel, MoveSets } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
+import { Icon } from './Icon.tsx';
 
 /*
  * Post-game review: the finished round on the real table, one turn at a time.
@@ -17,14 +18,6 @@ import { type MessageKey, useI18n } from './i18n.ts';
 const REVIEW_BUDGET_MS = 150;
 
 const noop = () => {};
-
-function ArrowIcon({ dir }: { dir: 'left' | 'right' }) {
-  return (
-    <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden>
-      <path d={dir === 'left' ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7'} />
-    </svg>
-  );
-}
 
 /** The viewer's rack to show on step `i`: their rack at that turn, else the closest earlier (or later) one. */
 function rackAt(steps: ReviewStep[], i: number): TileId[] {
@@ -187,12 +180,12 @@ export function Review({ review, onClose }: { review: GameReview; onClose: () =>
       </span>
       <div className="review-pair">
         <button className="guide-btn" onClick={() => go(index - 1)} disabled={index === 0} data-testid="review-prev" aria-label={t('review.prev')}>
-          <ArrowIcon dir="left" />
+          <Icon name="prev" />
           <span>{t('review.prev')}</span>
         </button>
         <button className="guide-btn" onClick={() => go(index + 1)} disabled={index >= steps.length - 1} data-testid="review-next" aria-label={t('review.next')}>
           <span>{t('review.next')}</span>
-          <ArrowIcon dir="right" />
+          <Icon name="next" />
         </button>
       </div>
       <button className="guide-btn" onClick={() => nextMiss !== undefined && go(nextMiss)} disabled={nextMiss === undefined} data-testid="review-next-miss">

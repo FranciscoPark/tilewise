@@ -16,6 +16,7 @@ export function Results({
   quitLabel,
   onReview,
   reviewBusy,
+  reviewOff,
 }: {
   view: PublicGame;
   /** Start the next round with the same seats; when absent (online, not the host) `waitingText` is shown instead. */
@@ -29,9 +30,10 @@ export function Results({
   onClose: () => void;
   onQuit: () => void;
   quitLabel?: string;
-  /** Step through the finished round (post-game review); `reviewBusy` while it loads (online). */
+  /** Step through the finished round (post-game review); `reviewBusy` while it loads, `reviewOff` while reconnecting (online). */
   onReview?: () => void;
   reviewBusy?: boolean;
+  reviewOff?: boolean;
 }) {
   const { t } = useI18n();
   const r = view.result!;
@@ -92,7 +94,7 @@ export function Results({
             {t('results.viewTable')}
           </button>
           {onReview && (
-            <button className="ghost-btn guide-btn" onClick={onReview} disabled={reviewBusy} aria-busy={reviewBusy || undefined} data-testid="review">
+            <button className="ghost-btn guide-btn" onClick={onReview} disabled={reviewBusy || reviewOff} aria-busy={reviewBusy || undefined} data-testid="review">
               {t('results.review')}
             </button>
           )}
