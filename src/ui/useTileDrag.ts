@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Cell, DropTarget, TileId } from '../engine/index.ts';
+import { LONG_PRESS_MS, type LongPress, type Sample, isFlick } from './touchGestures.ts';
 
 /*
  * Pointer-events drag and drop: one code path for mouse, pen and touch.
@@ -11,6 +12,9 @@ import type { Cell, DropTarget, TileId } from '../engine/index.ts';
  *   a tile             any [data-tile];
  *   a whole set        by its grip bar ([data-set-handle="<index>"]), or by any of its tiles with Shift held.
  * A press without movement counts as a tap (used for tap-to-select).
+ * Touch and pen also long-press (hold still, see touchGestures.ts): the caller
+ * either turns the press into a set drag or starts a multi-selection. A drag of
+ * table tiles that ends in a downward flick can be sent back to the rack.
  */
 
 export interface Ghost {
@@ -82,6 +86,14 @@ function edgeScroll(x: number, y: number): boolean {
   return dx !== 0 || dy !== 0;
 }
 
+/** Which tile (cell) of a set of `len` tiles is under the pointer at `x`. */
+function grabOf(el: HTMLElement, len: number, x: number): number {
+  const setEl = el.closest<HTMLElement>('[data-set]');
+  const cw = Number(document.querySelector<HTMLElement>('[data-drop="table"]')?.dataset.cw ?? 40);
+  const left = setEl?.getBoundingClientRect().left ?? x;
+  return Math.max(0, Math.min(len - 1, Math.floor((x - left) / cw)));
+}
+
 export interface SetDrag {
   set: number;
   tiles: TileId[];
@@ -107,6 +119,10 @@ export function useTileDrag(opts: {
   onDrop: (id: TileId, hit: DropHit) => void;
   onSetDrop: (drag: SetDrag, hit: DropHit) => void;
   onTap: (id: TileId, mods: TapMods) => void;
+  /** A touch / pen press held still on a tile: 'set' picks up its set, 'select' was handled (no tap follows), null does nothing. */
+  onLongPress?: (id: TileId) => LongPress;
+  /** A tile (or block) drag ended in a downward flick: return true when it was sent back to the rack (no drop follows). */
+  onFlick?: (tiles: TileId[]) => boolean;
 }) {
   const [ghost, setGhost] = useState<Ghost | null>(null);
   const [hover, setHover] = useState<DropHit | null>(null);
@@ -130,20 +146,13 @@ export function useTileDrag(opts: {
     if (handleEl || (tileEl && e.shiftKey && tileEl.closest('[data-drop="table"]'))) {
       const s = o.setFor(handleEl ? Number(handleEl.dataset.setHandle) : null, tileEl?.dataset.tile ?? null);
       if (!s) return;
-      // Which cell of the set is under the pointer.
-      const setEl = (handleEl ?? tileEl)!.closest<HTMLElement>('[data-set]');
-      const cw = Number(document.querySelector<HTMLElement>('[data-drop="table"]')?.dataset.cw ?? 40);
-      const left = setEl?.getBoundingClientRect().left ?? e.clientX;
-      const grab = Math.max(0, Math.min(s.tiles.length - 1, Math.floor((e.clientX - left) / cw)));
-      drag = { ...s, grab };
+      drag = { ...s, grab: grabOf((handleEl ?? tileEl)!, s.tiles.length, e.clientX) };
     } else if (tileEl) {
       id = tileEl.dataset.tile!;
       if (!o.canDrag(id)) {
         // Locked tiles can still be tapped (tap-to-insert onto them is handled by the table's click).
         return;
       }
-      const g = o.groupFor?.(id) ?? null;
-      group = g && g.length > 1 ? g : null;
     } else return;
     e.preventDefault();
     const sx = e.clientX;
@@ -158,6 +167,33 @@ export function useTileDrag(opts: {
     };
 
     let last = { x: sx, y: sy };
+    /** Recent pointer positions (flick detection). */
+    const samples: Sample[] = [{ x: sx, y: sy, t: performance.now() }];
+    /** A long-press fired: the release is not a tap. */
+    let held = false;
+    const lift = (x: number, y: number) => {
+      active = true;
+      setGhost({ x, y, tiles: drag ? drag.tiles : (group ?? [id!]), grab: drag ? drag.grab : group ? group.indexOf(id!) : 0 });
+      setSetDrag(drag);
+      const h = hitFor(x, y);
+      setHover((prev) => (prev?.key === h?.key ? prev : h));
+    };
+    const press =
+      id && e.pointerType !== 'mouse' && o.onLongPress
+        ? window.setTimeout(() => {
+            if (active || !id) return;
+            const kind = optsRef.current.onLongPress!(id);
+            if (!kind) return;
+            held = true;
+            if (kind !== 'set') return;
+            const s = optsRef.current.setFor(null, id);
+            if (!s || !tileEl) return;
+            // The whole set comes up under the finger at once.
+            drag = { ...s, grab: grabOf(tileEl, s.tiles.length, last.x) };
+            id = null;
+            lift(last.x, last.y);
+          }, LONG_PRESS_MS)
+        : 0;
     // Keep scrolling while the pointer rests near the table's edge, not only while it moves.
     const tick = window.setInterval(() => {
       if (!active || !edgeScroll(last.x, last.y)) return;
@@ -166,28 +202,37 @@ export function useTileDrag(opts: {
     }, 40);
 
     const move = (ev: PointerEvent) => {
-      if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) < THRESHOLD) return;
-      active = true;
       last = { x: ev.clientX, y: ev.clientY };
+      samples.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
+      if (samples.length > 8) samples.shift();
+      if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) < THRESHOLD) return;
+      if (!active) {
+        window.clearTimeout(press);
+        // The block is decided when the drag starts (a long-press may just have grown the selection).
+        if (id && !drag) {
+          const g = optsRef.current.groupFor?.(id) ?? null;
+          group = g && g.length > 1 ? g : null;
+        }
+      }
       edgeScroll(ev.clientX, ev.clientY);
-      setGhost({ x: ev.clientX, y: ev.clientY, tiles: drag ? drag.tiles : (group ?? [id!]), grab: drag ? drag.grab : group ? group.indexOf(id!) : 0 });
-      setSetDrag(drag);
-      const h = hitFor(ev.clientX, ev.clientY);
-      setHover((prev) => (prev?.key === h?.key ? prev : h));
+      lift(ev.clientX, ev.clientY);
     };
     const up = (ev: PointerEvent) => {
       done();
       if (active) {
+        samples.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
+        if (!drag && id && isFlick(samples) && optsRef.current.onFlick?.(group ?? [id])) return;
         const hit = hitFor(ev.clientX, ev.clientY);
         if (hit && drag) optsRef.current.onSetDrop(drag, hit);
         else if (hit && group) optsRef.current.onGroupDrop?.(group, groupHit(hit, group.indexOf(id!)));
         else if (hit && id) optsRef.current.onDrop(id, hit);
-      } else if (id) {
+      } else if (id && !held) {
         optsRef.current.onTap(id, mods);
       }
     };
     const done = () => {
       window.clearInterval(tick);
+      window.clearTimeout(press);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', done);

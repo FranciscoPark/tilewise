@@ -94,6 +94,8 @@ export const en = {
   'game.players': 'Players',
   'game.selected': '{count} tiles selected: drag them together, or tap a spot',
   'game.selected_one': '1 tile selected: drag it, or tap a spot',
+  'game.selecting': '{count} selected: tap more, or a spot',
+  'game.selecting_one': '1 selected: tap more, or a spot',
   'game.clearSelection': 'Clear',
 
   /* ---- player cards ---- */

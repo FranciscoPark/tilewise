@@ -95,6 +95,8 @@ export const ko: Record<keyof typeof en, string> = {
   'game.players': '플레이어',
   'game.selected': '{count}장 선택됨: 함께 끌거나 놓을 곳을 누르세요',
   'game.selected_one': '1장 선택됨: 끌거나 놓을 곳을 누르세요',
+  'game.selecting': '{count}장 선택 중: 더 고르거나 놓을 곳 누르기',
+  'game.selecting_one': '1장 선택 중: 더 고르거나 놓을 곳 누르기',
   'game.clearSelection': '선택 해제',
 
   /* ---- 플레이어 카드 ---- */

@@ -1646,6 +1646,198 @@ if (want('feel')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- touch controls: long-press multi-select, long-press set move, flick back, haptics
+/** Raw touch input over CDP (pointerType "touch"), with real pauses so a hold is a long-press. */
+async function touchInput(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const pt = (x, y) => [{ x, y, id: 1 }];
+  const at = async (sel) => {
+    const b = await page.locator(sel).boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  return {
+    start: (p) => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) }),
+    moveTo: async (from, to, steps = 10) => {
+      for (let i = 1; i <= steps; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps) });
+    },
+    end: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    at,
+    /** Press and hold `sel` for `ms` without moving. */
+    hold: async (sel, ms = 650) => {
+      const p = await at(sel);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) });
+      await page.waitForTimeout(ms);
+      return p;
+    },
+  };
+}
+const selectedTiles = (page) => page.$$eval('.tile.selected', (e) => e.map((x) => x.dataset.tile));
+const vibes = (page) => page.evaluate(() => window.__vibes ?? []);
+const VIBRATE_SPY = () => {
+  window.__vibes = [];
+  Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: (p) => (window.__vibes.push(p), true) });
+};
+/** Nothing scrolled the page and no text got selected. */
+const pageCalm = (page) => page.evaluate(() => ({ scroll: window.scrollY + document.scrollingElement.scrollTop, sel: String(getSelection()) }));
+
+async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touch' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => (window.__vibes.length = 0));
+
+  // 1. Long-press a rack tile: it is selected and multi-select starts (with a short buzz); taps add more tiles.
+  await T.hold(rackTile('teal.10.1'));
+  await T.end();
+  const mode = await page.$eval('[data-testid="selection-line"]', (e) => ({ mode: e.dataset.mode, text: e.textContent })).catch(() => null);
+  check((await selectedTiles(page)).join() === 'teal.10.1' && mode?.mode === 'select' && (await vibes(page)).includes(12), `${label}: long-press on a rack tile selects it and starts multi-select with a buzz ("${mode?.text}")`);
+  await page.tap(rackTile('teal.12.1'));
+  await page.tap(rackTile('teal.11.1'));
+  check((await selectedTiles(page)).length === 3, `${label}: then taps add tiles (${(await selectedTiles(page)).join(' ')})`);
+  if (shots) await page.screenshot({ path: `${OUT}touch-multiselect-${vw}x${vh}.png` });
+  // 2. Tap a spot on the table: all three move together, in run order.
+  const cell = await freeCell(page);
+  const p = await cellPoint(page, cell.r, cell.c);
+  await page.touchscreen.tap(p.x, p.y);
+  const run = (await tableSets(page)).find((x) => x.tiles.includes('teal.10.1'));
+  check(run?.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && run.pos === `${cell.r}-${cell.c}` && (await selectedTiles(page)).length === 0, `${label}: tapping a spot moves the selection there together (${run?.pos}: ${run?.tiles.join(' ')})`);
+
+  // 3. Long-press a set and drag: the whole set moves (after the opening meld any set may move).
+  await page.waitForTimeout(200);
+  const amberBefore = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  const target = await freeCell(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = await page.$eval('[data-testid="set"].lifted', (e) => e.querySelectorAll('[data-tile]').length).catch(() => 0);
+  const ghost = await page.$$eval('.drag-ghost [data-tile]', (e) => e.length);
+  if (shots) await page.screenshot({ path: `${OUT}touch-set-lift-${vw}x${vh}.png` });
+  const tp = await cellPoint(page, target.r, target.c + 1);
+  await T.moveTo(hp, tp);
+  await T.end();
+  const amberAfter = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(lifted === 3 && ghost === 3 && amberAfter?.pos === `${target.r}-${target.c}` && amberAfter.tiles.join() === amberBefore.tiles.join(), `${label}: long-press lifts the whole set (${lifted} tiles, ghost ${ghost}) and a drag moves it ${amberBefore.pos} -> ${amberAfter?.pos}`);
+  // A long-press let go without moving leaves the set where it is.
+  await page.waitForTimeout(200);
+  await T.hold(boardTileSel('amber.2.1'));
+  await T.end();
+  const stay = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(stay?.pos === amberAfter?.pos && !(await page.$('[data-testid="toast"]')), `${label}: a long-press released in place moves nothing (${stay?.pos})`);
+
+  // 4. A misdrop: a lone tile on the table makes nothing valid. A quick downward flick sends it back to its rack slot.
+  const slot = await slotOf(page, 'coral.5.1');
+  const lone = await freeCell(page);
+  await dragToCell(page, rackTile('coral.5.1'), lone.r, lone.c);
+  const misdropped = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  await page.waitForTimeout(200);
+  const fp = await T.at(boardTileSel('coral.5.1'));
+  await T.start(fp);
+  await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3);
+  const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
+  await T.end();
+  check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
+  // The step undo is still there: Undo move puts the flicked tile back on the table.
+  await page.tap('[data-testid="undo-move"]');
+  const undone = !!(await page.$(boardTileSel('coral.5.1')));
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
+  // Or drag it back onto the rack, in one gesture.
+  const bp = await T.at(boardTileSel('coral.5.1'));
+  const rp = await T.at('[data-testid="rack"]');
+  await T.start(bp);
+  await T.moveTo(bp, rp, 12);
+  await T.end();
+  check(!!(await page.$(rackTile('coral.5.1'))), `${label}: a misdropped tile dragged back onto the rack returns`);
+
+  // 5. A refused move buzzes differently: a turn-start table tile cannot go to the rack.
+  await page.evaluate(() => (window.__vibes.length = 0));
+  const ap = await T.at(boardTileSel('amber.1.1'));
+  await T.start(ap);
+  await T.moveTo(ap, rp, 12);
+  await T.end();
+  await page.waitForSelector('[data-testid="toast"]', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(100);
+  const v = await vibes(page);
+  check(v.some((x) => Array.isArray(x) && x.length === 3), `${label}: a refused move gives the "invalid" buzz (${JSON.stringify(v)})`);
+  const drops = await page.evaluate(() => window.__vibes.length);
+  await dragToCell(page, rackTile('amber.9.1'), (await freeCell(page)).r, (await freeCell(page)).c);
+  await page.waitForTimeout(100);
+  check((await vibes(page)).slice(drops).includes(18), `${label}: a drop gives the short "drop" buzz`);
+
+  const calm = await pageCalm(page);
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(calm.scroll === 0 && calm.sel === '' && docW <= vw, `${label}: no page scroll, no text selected, nothing wider than the screen after all that dragging (${JSON.stringify(calm)}, ${docW}px)`);
+}
+
+/** Before the opening meld a turn-start set cannot be picked up, by long-press or otherwise. */
+async function touchLockedDemo(page, label) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: 'touchlock' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const before = await tableSets(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = !!(await page.$('[data-testid="set"].lifted'));
+  await T.moveTo(hp, { x: hp.x + 80, y: hp.y + 60 });
+  await T.end();
+  const after = await tableSets(page);
+  check(!lifted && JSON.stringify(after) === JSON.stringify(before) && (await selectedTiles(page)).length === 0 && !(await page.$('[data-testid="set-handle-0"]')), `${label}: before the opening meld, long-press on a turn-start set does nothing (no lift, no handle, no selection)`);
+}
+
+if (want('touch')) {
+  for (const [vw, vh] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await ctx.addInitScript(VIBRATE_SPY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await touchDemo(page, `touch ${vw}x${vh}`, vw, vh, { shots: true });
+    if (vw === 390) await touchLockedDemo(page, `touch ${vw}x${vh}`);
+    check(errors.length === 0, `touch ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Mouse play is unchanged: a press held still with the mouse is not a long-press (no selection, no set lift).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchmouse' });
+    const b = await page.locator(boardTileSel('amber.2.1')).boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    const lifted = !!(await page.$('[data-testid="set"].lifted'));
+    await page.mouse.up();
+    check(!lifted && (await selectedTiles(page)).join() === 'amber.2.1', `touch: with a mouse, holding still is a plain click (selects the tile, lifts nothing)`);
+    await page.close();
+  }
+  // Haptics stay off with sound off or reduced motion, and a browser without navigator.vibrate is fine.
+  for (const [what, opts, init] of [
+    ['sound off', {}, () => localStorage.setItem('tilewise.soundMuted', '1')],
+    ['reduced motion', { reducedMotion: 'reduce' }, () => {}],
+    ['no vibrate support', {}, null],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, ...opts });
+    if (init) {
+      await ctx.addInitScript(VIBRATE_SPY);
+      await ctx.addInitScript(init);
+    } else await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: undefined }));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const T = await touchInput(page);
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchquiet' });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    await T.hold(rackTile('teal.10.1'));
+    await T.end();
+    const selected = (await selectedTiles(page)).length;
+    const cell = await freeCell(page);
+    await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+    const dropped = !!(await page.$(boardTileSel('coral.5.1')));
+    // Only the new select / drop / invalid buzzes count (the existing "your turn" buzz has its own rules).
+    const v = init ? (await vibes(page)).filter((x) => x === 12 || x === 18 || Array.isArray(x)) : [];
+    check(selected === 1 && dropped && v.length === 0 && errors.length === 0, `touch, ${what}: long-press and drop still work, with no vibration and no errors (${JSON.stringify(v)} ${errors.join(' | ')})`);
+    await ctx.close();
+  }
+}
+
 // ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
 async function cardColours(vw, vh, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });

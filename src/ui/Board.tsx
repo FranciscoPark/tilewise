@@ -32,6 +32,8 @@ import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
 import { type SoundSnapshot, emitSoundCues, newlyValid, validSetKeys, yourTurnSound } from './soundCues.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
+import { haptic } from './haptics.ts';
+import { flickBack, longPressAction, selectHeld, toggleTapped } from './touchGestures.ts';
 
 /*
  * The table screen. It only knows the public view of the game (what any one
@@ -183,6 +185,11 @@ export function Board(props: BoardProps) {
   const [selection, setSelection] = useState<TileId[]>([]);
   const isSelected = (id: TileId) => selection.includes(id);
   const lastPicked = useRef<TileId | null>(null);
+  /** Multi-select on touch: entered by a long-press; taps then add tiles (also table tiles) instead of moving the selection. */
+  const [selectMode, setSelectMode] = useState(false);
+  useEffect(() => {
+    if (selection.length === 0) setSelectMode(false);
+  }, [selection.length]);
   const compact = useMediaQuery('(max-width: 760px)');
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [tileSize, setTileSize] = useState(() => defaultTileSize(n, window.matchMedia('(max-width: 760px)').matches));
@@ -303,7 +310,7 @@ export function Board(props: BoardProps) {
       const range = rackOrder.slice(Math.min(a, b), Math.max(a, b) + 1);
       setSelection((cur) => [...cur, ...range.filter((x) => !cur.includes(x))]);
     } else {
-      setSelection((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+      setSelection((cur) => toggleTapped(cur, id));
     }
     lastPicked.current = id;
   };
@@ -327,6 +334,9 @@ export function Board(props: BoardProps) {
       else if (canAct && myTurn && !(hit.target.zone === 'rack' && inRack(id))) move(id, hit.target);
     },
     onSetDrop: (drag, hit) => {
+      const at = tableLayout.pos[drag.set];
+      // A long-pressed set let go where it was: nothing to do.
+      if (at && hit.cell && at.r === hit.cell.r && at.c === hit.cell.c) return;
       if (editable && hit.cell) {
         edits.current++;
         lastMoved.current = drag.tiles;
@@ -336,8 +346,32 @@ export function Board(props: BoardProps) {
     onTap: (id, mods) => {
       // With tiles selected, a plain tap on a table tile inserts them there (tap-to-move).
       const at = findTile(tableLayout, id);
-      if (!mods.shift && !mods.toggle && selection.length > 0 && !selection.includes(id) && at && canAct && myTurn) moveBlock(selection, { zone: 'cell', ...at.cell });
+      if (!selectMode && !mods.shift && !mods.toggle && selection.length > 0 && !selection.includes(id) && at && canAct && myTurn) moveBlock(selection, { zone: 'cell', ...at.cell });
       else pick(id, mods);
+    },
+    onLongPress: (id) => {
+      const set = inRack(id) ? -1 : tableLayout.table.findIndex((s) => s.includes(id));
+      const kind = longPressAction({ tile: id, set, canMoveSet: set >= 0 && canMoveWhole(set), canDrag: dragAllowed(id) });
+      if (kind === 'select') {
+        setSelection((cur) => selectHeld(cur, id));
+        setSelectMode(true);
+        lastPicked.current = id;
+      }
+      if (kind) haptic('select');
+      return kind;
+    },
+    onFlick: (tiles) => {
+      if (!editable) return false;
+      const back = flickBack(tiles, { inRack, startTable });
+      if (back.length === 0) return false;
+      if (back.length === 1) move(back[0], { zone: 'rack' });
+      else {
+        edits.current++;
+        lastMoved.current = back;
+        dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
+        clearSelection();
+      }
+      return true;
     },
   });
 
@@ -497,6 +531,8 @@ export function Board(props: BoardProps) {
       const prev = soundPrev.current;
       const cues = emitSoundCues(prev, soundNow);
       const landed = cues.find((c) => c === 'place' || c === 'snap' || c === 'lastTile');
+      if (cues.includes('invalid')) haptic('invalid');
+      else if (landed) haptic('drop');
       if (landed) setFx((f) => ({ n: (f?.n ?? 0) + 1, tiles: new Set(lastMoved.current), sets: new Set(newlyValid(prev?.validSets, soundNow.validSets)), last: landed === 'lastTile' }));
     }
     soundPrev.current = soundNow;
@@ -669,6 +705,10 @@ export function Board(props: BoardProps) {
       onPointerDown={(e) => {
         onPointerDown(e);
         onBandDown(e);
+      }}
+      onContextMenu={(e) => {
+        // A long-press on a tile or a set's grip is a game gesture, not a request for the browser's menu.
+        if ((e.target as HTMLElement).closest('[data-tile],[data-set-handle]')) e.preventDefault();
       }}
     >
       <header className="topbar">
@@ -850,8 +890,8 @@ export function Board(props: BoardProps) {
           )}
           {showMeld && meldMet && check?.ok && <span className="meld-ready">{t('game.meldReady')}</span>}
           {selection.length > 0 && canAct ? (
-            <span className="sel-line" data-testid="selection-line">
-              {t('game.selected', { count: selection.length })}
+            <span className="sel-line" data-testid="selection-line" data-mode={selectMode ? 'select' : undefined}>
+              {t(selectMode ? 'game.selecting' : 'game.selected', { count: selection.length })}
               <button className="link-btn" onClick={clearSelection}>
                 {t('game.clearSelection')}
               </button>
