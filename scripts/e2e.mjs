@@ -532,8 +532,8 @@ async function homeChecks(page, vw, vh) {
   const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
   const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
   check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
-  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'tutorial').length);
-  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch and the sound toggle (${others} other controls)`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'theme' && e.dataset.testid !== 'tutorial').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch, the sound toggle and the theme button (${others} other controls)`);
   const tut = await page.$eval('[data-testid="tutorial"]', (e) => ({ text: e.textContent, lines: e.querySelector('.tutorial-entry-title').getClientRects().length, ...e.getBoundingClientRect().toJSON() }));
   check(/Tutorial/.test(tut.text) && tut.lines === 1 && tut.y >= solo.y + solo.height && tut.y + tut.height <= vh + 0.5 && tut.x + tut.width <= vw + 0.5, `${label}: a Tutorial entry sits under the two choices, inside the viewport`);
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -2115,6 +2115,275 @@ if (want('tutorial')) {
   await phone.screenshot({ path: `${OUT}tutorial-step-390x844.png` });
   check(perrors.length === 0, `${L} 390x844: no page errors ${perrors.join(' | ')}`);
   await phone.close();
+}
+
+// ---------------------------------------------------------------- colour themes: picker, persistence, every screen, fit
+/** What each theme must paint: page background, the four tile numbers and the accent (turn, selection, primary action). */
+const THEME_LOOK = {
+  classic: { bg: 'rgb(15, 26, 36)', tiles: ['rgb(13, 138, 140)', 'rgb(224, 83, 47)', 'rgb(185, 128, 10)', 'rgb(122, 62, 161)'], accent: 'rgb(240, 184, 74)' },
+  daylight: { bg: 'rgb(239, 231, 217)', tiles: ['rgb(29, 90, 160)', 'rgb(181, 54, 27)', 'rgb(135, 88, 0)', 'rgb(35, 30, 26)'], accent: 'rgb(122, 43, 94)' },
+  midnight: { bg: 'rgb(6, 8, 11)', tiles: ['rgb(63, 211, 255)', 'rgb(255, 115, 71)', 'rgb(255, 212, 59)', 'rgb(244, 246, 250)'], accent: 'rgb(200, 245, 60)' },
+  sorbet: { bg: 'rgb(255, 243, 236)', tiles: ['rgb(0, 105, 92)', 'rgb(168, 50, 26)', 'rgb(122, 82, 0)', 'rgb(100, 56, 168)'], accent: 'rgb(194, 24, 91)' },
+};
+const THEME_IDS = Object.keys(THEME_LOOK);
+
+/** The page's theme as the player sees it: <html data-theme>, the stored choice, the page and tile colours, theme-color. */
+const themeState = (page) =>
+  page.evaluate(() => {
+    const root = document.documentElement;
+    const num = (c) => {
+      const e = document.querySelector(`.tile.c-${c}:not(.small) .num`);
+      return e ? getComputedStyle(e).color : null;
+    };
+    return {
+      id: root.dataset.theme,
+      saved: localStorage.getItem('tilewise.theme'),
+      bg: getComputedStyle(document.body).backgroundColor,
+      tiles: ['teal', 'coral', 'amber', 'plum'].map(num),
+      meta: document.querySelector('meta[name="theme-color"]')?.content,
+      bgToken: getComputedStyle(root).getPropertyValue('--bg').trim(),
+    };
+  });
+
+/** Every visible control (and an open popover) inside the viewport; no sideways scroll; no label on two lines. */
+const controlsFit = (page, scope, { vertical = true } = {}) =>
+  page.evaluate(
+    ([scope, vertical]) => {
+      const vw = innerWidth;
+      const vh = innerHeight;
+      const els = [...document.querySelectorAll(`${scope} :is(button, input, select, label.toggle), ${scope} .popover`)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+      const out = els
+        .filter((e) => {
+          const b = e.getBoundingClientRect();
+          return b.left < -0.5 || b.right > vw + 0.5 || (vertical && (b.top < -0.5 || b.bottom > vh + 0.5));
+        })
+        .map((e) => e.dataset.testid || e.className);
+      // A label that runs onto a second line, or out of its button.
+      const wrapped = [...document.querySelectorAll(`${scope} :is(.theme-opt, .pop-btn, .turn-btns button, .topbar button, .home-prefs button, .draw-col button)`)]
+        .filter((e) => {
+          if (!e.getClientRects().length) return false;
+          const box = e.getBoundingClientRect();
+          const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (!n.textContent.trim() || !n.parentElement.getClientRects().length) continue;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            const tops = new Set([...r.getClientRects()].map((q) => Math.round(q.top)));
+            const t = r.getBoundingClientRect();
+            if (tops.size > 1 || t.left < box.left - 0.5 || t.right > box.right + 0.5) return true;
+          }
+          return false;
+        })
+        .map((e) => e.dataset.testid || e.textContent);
+      return { n: els.length, out, wrapped, sw: document.documentElement.scrollWidth, vw };
+    },
+    [scope, vertical],
+  );
+
+async function pickTheme(page, id, where) {
+  const panel = where === 'home' ? 'theme' : 'menu';
+  if (!(await page.$(`[data-testid="${panel}-panel"]`))) await page.click(`[data-testid="${panel}"]`);
+  await page.click(`[data-testid="theme-opt-${id}"]`);
+  await page.waitForFunction((id) => document.documentElement.dataset.theme === id, id);
+  // Player cards ease their border colour over 0.2 s.
+  await page.waitForTimeout(300);
+}
+
+if (want('themes')) {
+  const L = 'themes';
+  // Fresh browser: Classic, and the first paint already carries the theme (set by index.html before the app runs).
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() =>
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') window.__themeAtParse = { theme: document.documentElement.dataset.theme, app: document.getElementById('root')?.childElementCount ?? -1 };
+    }),
+  );
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const sockets = [];
+  page.on('websocket', (ws) => !ws.url().includes('/@vite') && !ws.url().includes('token=') && sockets.push(ws.url()));
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  const first = await themeState(page);
+  check(first.id === 'classic' && first.saved === null && first.bg === THEME_LOOK.classic.bg && first.meta === first.bgToken, `${L}: a new browser starts in Classic (${first.id}, theme-color ${first.meta})`);
+
+  // Home: the Theme button opens the four themes, each with a live mini table; Classic is checked.
+  await page.click('[data-testid="theme"]');
+  const opts = await page.$$eval('[data-testid^="theme-opt-"]', (els) =>
+    els.map((e) => ({
+      id: e.dataset.testid.slice('theme-opt-'.length),
+      name: e.querySelector('.theme-name').textContent,
+      on: e.getAttribute('aria-checked'),
+      tiles: e.querySelectorAll('.theme-swatch .tile').length,
+      swatchTheme: e.querySelector('.theme-swatch').dataset.theme,
+      felt: getComputedStyle(e.querySelector('.theme-swatch')).backgroundImage,
+      num: getComputedStyle(e.querySelector('.theme-swatch .tile.c-teal .num')).color,
+    })),
+  );
+  check(opts.map((o) => o.name).join() === 'Classic,Daylight,Midnight,Sorbet' && opts.every((o) => o.tiles === 4 && o.swatchTheme === o.id) && opts.filter((o) => o.on === 'true').map((o) => o.id).join() === 'classic', `${L}: home Theme shows Classic, Daylight, Midnight and Sorbet, each with a 4-tile preview, Classic checked`);
+  check(new Set(opts.map((o) => o.felt)).size === 4 && opts.every((o) => o.num === THEME_LOOK[o.id].tiles[0]), `${L}: each preview is painted in its own theme while the page is in Classic (${opts.map((o) => o.num).join(' | ')})`);
+  await page.screenshot({ path: `${OUT}themes-picker-home-1440x900.png` });
+
+  // Home -> Daylight at once (no reload), and the previews keep their own colours.
+  await pickTheme(page, 'daylight', 'home');
+  const day = await themeState(page);
+  const swatchesAfter = await page.$$eval('.theme-swatch .tile.c-teal .num', (els) => els.map((e) => getComputedStyle(e).color));
+  check(day.id === 'daylight' && day.saved === 'daylight' && day.bg === THEME_LOOK.daylight.bg && day.meta === '#efe7d9' && swatchesAfter.join() === opts.map((o) => o.num).join(), `${L}: picking Daylight on home switches the page at once, saves it and updates theme-color (${day.bg}, ${day.meta})`);
+  await page.keyboard.press('Escape');
+
+  // A solo game: switch through all four from the in-game menu; the key colours follow every time.
+  await page.click('[data-testid="mode-solo"]');
+  await page.click('[data-testid="count-4"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await myTurn(page);
+  await page.click('[data-testid="rack"] [data-tile] >> nth=0');
+  const seen = {};
+  for (const id of THEME_IDS) {
+    await pickTheme(page, id, 'game');
+    const st = await themeState(page);
+    const live = await page.evaluate(() => ({
+      selected: getComputedStyle(document.querySelector('[data-testid="rack"] .tile.selected')).outlineColor,
+      me: getComputedStyle(document.querySelector('[data-testid="me-card"]')).borderTopColor,
+      draw: getComputedStyle(document.querySelector('[data-testid="draw"]')).backgroundColor,
+      checked: document.querySelector('[data-testid="menu-panel"] .theme-choices [aria-checked="true"]')?.dataset.testid,
+    }));
+    seen[id] = { ...st, ...live };
+    const want = THEME_LOOK[id];
+    const tilesOk = st.tiles.every((c, i) => c === null || c === want.tiles[i]) && st.tiles.some(Boolean);
+    check(st.id === id && st.saved === id && st.bg === want.bg && tilesOk && live.selected === want.accent && live.me === want.accent && live.draw === want.accent && live.checked === `theme-opt-${id}` && st.meta === st.bgToken, `${L}: in-game menu -> ${id}: page ${st.bg}, tile numbers ${st.tiles.filter(Boolean).join(' ')}, accent on the selection, the turn card and Draw (${JSON.stringify(live)})`);
+    await page.screenshot({ path: `${OUT}themes-game-${id}-1440x900.png` });
+  }
+  check(new Set(THEME_IDS.map((id) => seen[id].bg)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].selected)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].meta)).size === 4, `${L}: background, accent and theme-color differ in all four themes`);
+
+  // Sorbet tints each tile face in its colour; Midnight draws a flat 1px rim instead of a drop shadow.
+  await pickTheme(page, 'sorbet', 'game');
+  const faces = await page.$$eval('[data-testid="rack"] .tile:not(.joker)', (els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundImage))].length);
+  await pickTheme(page, 'midnight', 'game');
+  const rim = await page.$eval('[data-testid="rack"] .tile:not(.joker)', (e) => getComputedStyle(e).boxShadow);
+  check(faces >= 2 && /0px 0px 0px 1px inset/.test(rim), `${L}: Sorbet tints tile faces per colour (${faces} face colours in the rack); Midnight tiles have a 1px rim (${rim})`);
+
+  // Persisted per browser: a reload keeps Midnight from the very first paint.
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForSelector('[data-testid="home"]');
+  const parse = await page.evaluate(() => window.__themeAtParse);
+  const reloaded = await themeState(page);
+  check(parse?.theme === 'midnight' && parse.app === 0 && reloaded.id === 'midnight' && reloaded.bg === THEME_LOOK.midnight.bg, `${L}: after a reload the page is still Midnight, set before the app first renders (${JSON.stringify(parse)})`);
+
+  // Every screen follows the theme: setup, friends, tutorial, game with hint and log, results and review.
+  const screenBg = async (name) => {
+    const st = await themeState(page);
+    return `${name}:${st.id === 'midnight' && st.bg === THEME_LOOK.midnight.bg ? 'ok' : st.bg}`;
+  };
+  const screens = [];
+  await page.click('[data-testid="mode-friends"]');
+  await page.waitForSelector('[data-testid="friends"]');
+  screens.push(await screenBg('friends'));
+  await page.click('[data-testid="back"]');
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  screens.push(await screenBg('tutorial'));
+  await page.screenshot({ path: `${OUT}themes-tutorial-midnight-1440x900.png` });
+  await page.click('[data-testid="quit"]');
+  await page.waitForSelector('[data-testid="home"]');
+  await openSolo(page, `${BASE}/?seed=themes&speed=fast`);
+  screens.push(await screenBg('setup'));
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await myTurn(page);
+  await page.click('[data-testid="hint"]');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  screens.push(await screenBg('hint'));
+  await page.screenshot({ path: `${OUT}themes-hint-midnight-1440x900.png` });
+  await page.click('[data-testid="log-open"]');
+  await page.waitForSelector('[data-testid="log-panel"]');
+  screens.push(await screenBg('log'));
+  await page.click('[data-testid="log-close"]');
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  screens.push(await screenBg('results'));
+  await page.screenshot({ path: `${OUT}themes-results-midnight-1440x900.png` });
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  screens.push(await screenBg('review'));
+  await page.screenshot({ path: `${OUT}themes-review-midnight-1440x900.png` });
+  check(screens.every((s) => s.endsWith(':ok')), `${L}: Midnight carries through every screen (${screens.join(', ')})`);
+  check(sockets.length === 0, `${L}: choosing a theme in solo play opens no connection (${sockets.join(' ')})`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await ctx.close();
+
+  // Fit: at 1440x900, 390x844 and 320x700, in every theme, every control stays on screen (home with the picker open,
+  // the game with the menu open), labels keep one line, and the table layout holds.
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+    [320, 700],
+  ]) {
+    const phone = vw < 500;
+    const fctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const fp = await fctx.newPage();
+    const ferrors = [];
+    fp.on('pageerror', (e) => ferrors.push(e.message));
+    await fp.goto(BASE);
+    await fp.waitForSelector('[data-testid="home"]');
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'home');
+      const fit = await controlsFit(fp, '[data-testid="home"] .home-prefs', { vertical: true });
+      const page = await controlsFit(fp, '[data-testid="home"]', { vertical: false });
+      check(fit.n >= 8 && fit.out.length === 0 && page.out.length === 0 && fit.wrapped.length === 0 && page.sw <= vw, `${L} ${id} home ${vw}x${vh}: the picker and all ${page.n} home controls inside the viewport, labels on one line, no sideways scroll (${page.sw}px${[...fit.out, ...page.out, ...fit.wrapped].length ? `; ${[...fit.out, ...page.out, ...fit.wrapped].join(', ')}` : ''})`);
+      if (vw !== 1440 || id === 'sorbet') await fp.screenshot({ path: `${OUT}themes-picker-home-${id}-${vw}x${vh}.png` });
+      await fp.keyboard.press('Escape');
+    }
+    await openSolo(fp, `${BASE}/?seed=themefit&speed=fast`);
+    await fp.click('[data-testid="count-4"]');
+    await fp.click('[data-testid="start"]');
+    await fp.waitForSelector('[data-testid="game"]');
+    await myTurn(fp);
+    await fp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'game');
+      const fit = await controlsFit(fp, '[data-testid="game"]');
+      check(fit.n >= 20 && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} ${id} game ${vw}x${vh}: with the menu open, all ${fit.n} controls inside the viewport, labels on one line (${fit.sw}px${[...fit.out, ...fit.wrapped].length ? `; ${[...fit.out, ...fit.wrapped].join(', ')}` : ''})`);
+      await fp.screenshot({ path: `${OUT}themes-menu-${id}-${vw}x${vh}.png` });
+      await fp.keyboard.press('Escape');
+      // The table layout checks expect a table of 300px or more, which 320x700 does not leave room for in any theme.
+      if (vh >= 740) await checkLayout(fp, `${L} ${id} game ${vw}x${vh}`, 4, vw, vh);
+      await fp.screenshot({ path: `${OUT}themes-game-${id}-${vw}x${vh}.png` });
+    }
+    check(ferrors.length === 0, `${L} ${vw}x${vh}: no page errors ${ferrors.join(' | ')}`);
+    await fctx.close();
+  }
+
+  // Korean: the theme names and the label are translated, and still fit at 320 and 390.
+  for (const [vw, vh] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    const kctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: 'ko-KR', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const kp = await kctx.newPage();
+    await kp.goto(BASE);
+    await kp.waitForSelector('[data-testid="home"]');
+    await kp.click('[data-testid="theme"]');
+    const names = await kp.$$eval('.theme-name', (els) => els.map((e) => e.textContent).join());
+    const title = await kp.getAttribute('[data-testid="theme"]', 'title');
+    await pickTheme(kp, 'daylight', 'home');
+    const fit = await controlsFit(kp, '[data-testid="home"] .home-prefs');
+    check(names === '클래식,한낮,한밤,셔벗' && title === '테마' && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} Korean ${vw}x${vh}: "${title}" lists ${names} and fits (${fit.sw}px)`);
+    await kp.screenshot({ path: `${OUT}themes-picker-home-ko-${vw}x${vh}.png` });
+    await kp.keyboard.press('Escape');
+    await openSolo(kp, `${BASE}/?seed=themeko&speed=fast`);
+    await kp.click('[data-testid="start"]');
+    await kp.waitForSelector('[data-testid="game"]');
+    await pickTheme(kp, 'sorbet', 'game');
+    const gfit = await controlsFit(kp, '[data-testid="game"]');
+    const label = await kp.$eval('.menu-theme > span', (e) => e.textContent);
+    check(label === '테마' && gfit.out.length === 0 && gfit.wrapped.length === 0, `${L} Korean ${vw}x${vh}: the in-game menu's 테마 section fits (${gfit.n} controls)`);
+    await kp.screenshot({ path: `${OUT}themes-menu-ko-${vw}x${vh}.png` });
+    await kctx.close();
+  }
 }
 
 await browser.close();

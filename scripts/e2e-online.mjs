@@ -145,7 +145,7 @@ const tableSets = (page) => page.$$eval('[data-testid="board"] [data-testid="set
 const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.reduce((m, e) => Math.max(m, Number(e.dataset.pos.split('-')[0]) + 2), 1));
 
 /**
- * E2E_ONLY=hints,review,reconnect (or a list with main) runs only those sections; "main" is the long game below.
+ * E2E_ONLY=hints,review,themes,reconnect (or a list with main) runs only those sections; "main" is the long game below.
  * The default runs everything. Sections after "main" are functions so they can also run on their own.
  */
 const ONLY = process.env.E2E_ONLY;
@@ -310,6 +310,7 @@ async function reviewSection() {
 if (!want('main')) {
   if (want('hints')) await hintsSection();
   if (want('review')) await reviewSection();
+  if (want('themes')) await themesSection();
   if (want('reconnect')) await reconnectChecks();
   await finish();
 }
@@ -952,8 +953,93 @@ for (const p of [ana, ben, cy]) {
   host2.kill();
 }
 
+// ------------------------------------------------------------------ colour themes: each player sees their own, nothing goes over the wire
+async function themesSection() {
+  const L = 'online themes';
+  const BG = { midnight: 'rgb(6, 8, 11)', sorbet: 'rgb(255, 243, 236)', daylight: 'rgb(239, 231, 217)' };
+  const tia = await player('Tia', { width: 1440, height: 900 });
+  const uma = await player('Uma', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const sent = [];
+  for (const p of [tia, uma]) {
+    // Lets the check drop Uma's line on purpose (as in the review section), to see the reconnecting state in her theme.
+    await p.ctx.addInitScript(() => {
+      window.__TILEWISE_NET__ = { pingEvery: 1000, pongWithin: 1500, connectWithin: 1000, maxBackoff: 500, giveUpAfter: 60000 };
+      const W = window.WebSocket;
+      window.__socks = [];
+      window.WebSocket = class extends W {
+        constructor(url, ...a) {
+          super(window.__hold ? 'ws://127.0.0.1:9/ws' : url, ...a);
+          window.__socks.push(this);
+        }
+      };
+    });
+    p.page.on('websocket', (ws) => ws.on('framesent', (f) => sent.push(String(f.payload))));
+  }
+  const look = (page) => page.evaluate(() => `${document.documentElement.dataset.theme} ${getComputedStyle(document.body).backgroundColor}`);
+  const pickOnHome = async (page, id) => {
+    await page.click('[data-testid="theme"]');
+    await page.click(`[data-testid="theme-opt-${id}"]`);
+    await page.keyboard.press('Escape');
+  };
+  await tia.page.goto(BASE);
+  await pickOnHome(tia.page, 'midnight');
+  await uma.page.goto(BASE);
+  await pickOnHome(uma.page, 'sorbet');
+
+  await tia.page.click('[data-testid="mode-friends"]');
+  await tia.page.fill('[data-testid="name"]', 'Tia');
+  await tia.page.click('[data-testid="create-room"]');
+  await tia.page.waitForSelector('[data-testid="lobby"]');
+  const code = (await tia.page.textContent('[data-testid="room-code-display"]')).trim();
+  await uma.page.click('[data-testid="mode-friends"]');
+  await uma.page.fill('[data-testid="name"]', 'Uma');
+  await uma.page.fill('[data-testid="room-code"]', code);
+  await uma.page.click('[data-testid="join-room"]');
+  await uma.page.waitForSelector('[data-testid="lobby"]');
+  await tia.page.click('[data-testid="lobby-count-3"]');
+  await uma.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('3 players'));
+  const lobby = [await look(tia.page), await look(uma.page)];
+  check(lobby[0] === `midnight ${BG.midnight}` && lobby[1] === `sorbet ${BG.sorbet}`, `${L}: in the same lobby Tia sees Midnight and Uma sees Sorbet (${lobby.join(' / ')})`);
+  await tia.page.screenshot({ path: `${OUT}online-themes-lobby-midnight-1440x900.png` });
+  await uma.page.screenshot({ path: `${OUT}online-themes-lobby-sorbet-390x844.png` });
+
+  await tia.page.click('[data-testid="lobby-start"]');
+  for (const p of [tia, uma]) await p.page.waitForSelector('[data-testid="game"]');
+  const game = [await look(tia.page), await look(uma.page)];
+  check(game[0] === `midnight ${BG.midnight}` && game[1] === `sorbet ${BG.sorbet}`, `${L}: at the table each keeps their own theme (${game.join(' / ')})`);
+
+  // Uma switches to Daylight from the in-game menu: only her page changes.
+  await uma.page.click('[data-testid="menu"]');
+  await uma.page.click('[data-testid="theme-opt-daylight"]');
+  await uma.page.keyboard.press('Escape');
+  await tia.page.waitForTimeout(800);
+  const switched = [await look(tia.page), await look(uma.page)];
+  check(switched[0] === `midnight ${BG.midnight}` && switched[1] === `daylight ${BG.daylight}`, `${L}: Uma's switch to Daylight changes only her own screen (${switched.join(' / ')})`);
+  await tia.page.screenshot({ path: `${OUT}online-themes-game-midnight-1440x900.png` });
+  await uma.page.screenshot({ path: `${OUT}online-themes-game-daylight-390x844.png` });
+
+  // Her line drops: the reconnecting state is drawn in her theme too, and she comes back still in Daylight.
+  await uma.page.evaluate(() => ((window.__hold = true), window.__socks.at(-1).close()));
+  await uma.page.waitForSelector('[data-testid="reconnecting"]', { timeout: 5000 });
+  const banner = await uma.page.$eval('[data-testid="net-banner"]', (e) => getComputedStyle(e).backgroundColor);
+  await uma.page.screenshot({ path: `${OUT}online-themes-reconnecting-daylight-390x844.png` });
+  await uma.page.evaluate(() => (window.__hold = false));
+  await uma.page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 10000 });
+  check(banner === 'rgb(244, 236, 223)' && (await look(uma.page)) === `daylight ${BG.daylight}`, `${L}: the reconnecting banner uses Daylight's panel colour (${banner}) and the theme survives the reconnect`);
+
+  // Nothing about the theme travels: not in what either player sends, not in what they receive.
+  const themeWords = /theme|classic|daylight|midnight|sorbet/i;
+  const leaked = [...sent, ...tia.frames, ...uma.frames].filter((f) => themeWords.test(f));
+  check(sent.length > 3 && leaked.length === 0, `${L}: no theme in any of the ${sent.length} frames sent or ${tia.frames.length + uma.frames.length} received (${leaked.slice(0, 2).join(' | ')})`);
+  check(tia.errors.length === 0 && uma.errors.length === 0, `${L}: no page errors ${[...tia.errors, ...uma.errors].join(' | ')}`);
+  await tia.page.click('[data-testid="quit"]').catch(() => {});
+  await tia.ctx.close();
+  await uma.ctx.close();
+}
+
 if (want('hints')) await hintsSection();
 if (want('review')) await reviewSection();
+if (want('themes')) await themesSection();
 // ------------------------------------------------------------------ dropped connections
 if (want('reconnect')) await reconnectChecks();
 await finish();

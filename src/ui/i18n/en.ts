@@ -291,6 +291,11 @@ export const en = {
   'menu.language': 'Language',
   'sound.mute': 'Mute sounds',
   'sound.unmute': 'Turn sounds on',
+  'theme.label': 'Theme',
+  'theme.classic': 'Classic',
+  'theme.daylight': 'Daylight',
+  'theme.midnight': 'Midnight',
+  'theme.sorbet': 'Sorbet',
 
   /* ---- computer player levels ---- */
   'level.beginner': 'Beginner',

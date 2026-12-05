@@ -6,6 +6,15 @@
     <meta name="theme-color" content="#0f1a24" />
     <meta name="description" content="Tilewise is a tile-rummy game for 2 to 6 players: build runs and groups, rework the table and empty your rack first, solo against the computer or in an online room with friends." />
     <title>Tilewise</title>
+    <!-- The colour theme, before the first paint (no flash of another theme). Same key and ids as src/ui/theme.ts. -->
+    <script>
+      try {
+        var theme = localStorage.getItem('tilewise.theme');
+        document.documentElement.dataset.theme = /^(classic|daylight|midnight|sorbet)$/.test(theme) ? theme : 'classic';
+      } catch (e) {
+        document.documentElement.dataset.theme = 'classic';
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

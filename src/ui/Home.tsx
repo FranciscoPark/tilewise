@@ -1,6 +1,7 @@
 import { LANGS, useI18n } from './i18n.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
+import { ThemeMenu } from './ThemePicker.tsx';
 import { Tile } from './Tile.tsx';
 
 export function Brand() {
@@ -41,6 +42,7 @@ export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; on
         <div className="home-prefs">
           <LanguageSwitch compact />
           <SoundToggle />
+          <ThemeMenu />
         </div>
         <Brand />
         <div className="mode-grid">
