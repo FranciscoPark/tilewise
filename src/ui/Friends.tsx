@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { BackButton } from './Home.tsx';
+import { Icon } from './Icon.tsx';
 import { type MessageKey, isDefaultName, useI18n } from './i18n.ts';
 
 /** "Play with friends": a name, then create a room or join one by code (plus a seat PIN to come back from another device). */
@@ -9,6 +10,7 @@ export function Friends({
   pinFor,
   onCreateRoom,
   onJoinRoom,
+  onWatchRoom,
   onBack,
 }: {
   initialName: string;
@@ -17,6 +19,8 @@ export function Friends({
   pinFor?: string;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (code: string, name: string, pin?: string) => void;
+  /** Watch the room without a seat. */
+  onWatchRoom?: (code: string, name: string) => void;
   onBack: () => void;
 }) {
   const { t } = useI18n();
@@ -118,6 +122,25 @@ export function Friends({
           <small className="hint" data-testid="pin-hint">
             {t('friends.pinHint')}
           </small>
+          {onWatchRoom && (
+            <>
+              <button
+                type="button"
+                className="ghost-btn watch-btn"
+                data-testid="watch-room"
+                onClick={() => {
+                  const n = onlineName();
+                  const c = code.trim().toUpperCase();
+                  if (!n) return;
+                  if (!/^[A-Z0-9]{4,8}$/.test(c)) return setNetError('friends.errCode');
+                  onWatchRoom(c, n);
+                }}
+              >
+                <Icon name="eye" /> {t('friends.watch')}
+              </button>
+              <small className="hint">{t('friends.watchHint')}</small>
+            </>
+          )}
         </form>
 
         {netError && (

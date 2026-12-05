@@ -95,6 +95,7 @@ export function App() {
           onBack={home}
           onCreateRoom={(name) => goOnline({ kind: 'create', name })}
           onJoinRoom={(code, name, pin) => goOnline({ kind: 'join', code, name, pin })}
+          onWatchRoom={(code, name) => goOnline({ kind: 'join', code, name, watch: true })}
         />
       );
     }
@@ -107,6 +108,10 @@ export function App() {
           onNeedPin={(code) => {
             history.replaceState(null, '', `/?room=${code}`);
             setScreen({ kind: 'friends', pinFor: code });
+          }}
+          onWatch={(code, name) => {
+            setGameKey((k) => k + 1);
+            setScreen({ kind: 'online', intent: { kind: 'join', code, name, watch: true } });
           }}
         />
       );

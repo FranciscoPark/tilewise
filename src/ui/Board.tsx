@@ -145,7 +145,7 @@ export interface BoardProps {
   autoFit: boolean;
   onAutoFit: (on: boolean) => void;
   /** A reaction bubble to show on a player's card (online). */
-  bubbles?: Record<number, { text: string; n: number }>;
+  bubbles?: Record<number, { text: string; n: number; icon?: ReactNode }>;
   /** Extra items in the in-game menu (online: seat PIN, mute reactions). */
   menu?: (close: () => void) => ReactNode;
   /** A notice over the table (online: the computer is playing your seat). */
@@ -173,8 +173,11 @@ export interface BoardProps {
 export function Board(props: BoardProps) {
   const { view, working, idleRack, canAct, autopilot, remaining, error, check, dispatch } = props;
   const mySeat = view.mySeat;
+  /** A spectator (online): every player is an opponent card, and there is no rack. */
+  const watching = mySeat < 0;
   const n = view.players.length;
-  const me = view.players[mySeat];
+  /** The viewer's player (a spectator has none: nothing of theirs has melded). */
+  const me = view.players[mySeat] ?? { hasMelded: false };
   const myTurn = view.phase === 'playing' && view.current === mySeat && working !== null;
   const { t } = useI18n();
   /** Multi-selection, in the order tiles were picked. */
@@ -572,7 +575,7 @@ export function Board(props: BoardProps) {
   const liveChanged = othersLive && layoutKey({ table: view.liveTable, pos: view.livePos }) !== committedKey;
 
   // Opponents in play order after the viewer, top to bottom; the viewer's own card closes the column.
-  const opponents = Array.from({ length: n - 1 }, (_, i) => (mySeat + i + 1) % n);
+  const opponents = watching ? Array.from({ length: n }, (_, i) => i) : Array.from({ length: n - 1 }, (_, i) => (mySeat + i + 1) % n);
   const card = (seat: number) => {
     const p = view.players[seat];
     const mine = seat === mySeat;
@@ -623,7 +626,7 @@ export function Board(props: BoardProps) {
 
   return (
     <div
-      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''}`}
+      className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''} ${watching ? 'watching' : ''}`}
       style={{ '--tw': `${tileSize}px`, '--players': n, '--opps': n - 1 } as React.CSSProperties}
       data-testid="game"
       data-players={n}
@@ -702,14 +705,14 @@ export function Board(props: BoardProps) {
       {compact ? (
         <div className="opp-strip" data-testid="players">
           {opponents.map(card)}
-          {card(mySeat)}
+          {!watching && card(mySeat)}
         </div>
       ) : (
         <>
           <aside className="players" data-testid="players" aria-label={t('game.players')}>
             {opponents.map(card)}
           </aside>
-          <div className="me-slot">{card(mySeat)}</div>
+          {!watching && <div className="me-slot">{card(mySeat)}</div>}
         </>
       )}
 
@@ -825,7 +828,7 @@ export function Board(props: BoardProps) {
             )
           )}
         </div>
-        <div className="rack-wrap">
+        <div className="rack-wrap" hidden={watching}>
           <div
             className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''}`}
             data-drop="rack"
@@ -1080,7 +1083,7 @@ function PlayerCard(p: {
   remaining: number | null;
   limit: number;
   extra?: ReactNode;
-  bubble?: { text: string; n: number };
+  bubble?: { text: string; n: number; icon?: ReactNode };
   /** Chess clock: this player's remaining bank (ms), counting down on their turn. */
   bank?: number | null;
   cue?: boolean;
@@ -1100,7 +1103,8 @@ function PlayerCard(p: {
     >
       {p.bubble && (
         <span key={p.bubble.n} className="bubble" data-testid={`bubble-${p.seat}`} role="status">
-          {p.bubble.text}
+          {p.bubble.icon}
+          <span className="bubble-text">{p.bubble.text}</span>
         </span>
       )}
       <span className={`ring ${p.active ? 'on' : ''} ${low ? 'low' : ''}`} aria-hidden={!timed}>

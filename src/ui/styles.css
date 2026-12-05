@@ -2033,18 +2033,23 @@ button.log:hover {
 }
 .react-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* Two columns where a label fits whole, one on the narrowest phones. */
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 6px;
-  width: 260px;
+  width: 340px;
+  max-width: 100%;
 }
-.react-emoji {
-  font-size: 22px;
-  padding: 4px 0;
+/* Each reaction: its icon and a short label, on one line. */
+.react-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  text-align: left;
 }
-.react-phrase {
-  grid-column: span 2;
-  font-size: 13px;
-  padding: 6px 4px;
+.react-item:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 .pcard {
   position: relative;
@@ -2638,4 +2643,196 @@ button.guided {
 /* While a seat is offline, that matters more than its meld status (and the card has no room for both). */
 .pcard:has(.seat-offline) .pcard-meta > .badge:not(.few) {
   display: none;
+}
+
+/* ------------------------------ spectators + reactions ------------------------------ */
+/* A reaction on a player card: icon + label, inside the card (never over the table or the rack). */
+.bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bubble-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Reactions open to the right of the smiley (it sits near the left of the bar). */
+.react-wrap .popover,
+.watch-wrap .popover {
+  left: 0;
+  right: auto;
+}
+/* Phones: the panels span the top bar instead, so they never run off the screen. */
+.game.compact .topbar {
+  position: relative;
+}
+.game.compact .react-wrap,
+.game.compact .watch-wrap,
+.game.compact .menu-wrap {
+  position: static;
+}
+.game.compact .react-wrap .popover,
+.game.compact .watch-wrap .popover,
+.game.compact .menu-wrap .popover {
+  left: 10px;
+  right: 10px;
+  top: calc(100% + 4px);
+  min-width: 0;
+}
+.game.compact .react-grid {
+  width: 100%;
+}
+
+/* "N watching": the eye and a count in the top bar; a spectator's reaction pops up over the bar. */
+.watch-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.watch-chip .pop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+.watch-chip .watch-n {
+  display: none;
+  font-variant-numeric: tabular-nums;
+}
+.game.compact .watch-chip .watch-n {
+  display: inline;
+}
+.game.compact .watch-chip .lbl {
+  display: none;
+}
+.watch-bubble {
+  left: 0;
+  right: auto;
+  top: 50%;
+  height: 26px;
+  margin-top: -13px;
+  max-width: min(320px, calc(100vw - 32px));
+  z-index: 30;
+}
+.watch-pop {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.watch-pop ul,
+.watch-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.watch-pop li,
+.watch-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.watch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-host {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Lobby: who is watching, and the host's switches for watching and reactions. */
+.watch-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+}
+.watch-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.watch-settings {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.watch-settings .check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.watch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+/* A spectator's table: every player down the side, and a calm bar where the rack would be. */
+.game.watching:not(.compact) {
+  grid-template-areas:
+    'top top'
+    'players board'
+    'players dock';
+}
+.game.watching .rack-wrap {
+  display: none;
+}
+.watch-dock {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.watch-you {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.watch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.watch-settings input {
+  width: auto;
+}
+/* Reduced motion: reactions only fade in and out. */
+@keyframes bubble-fade {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  10%,
+  80% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bubble {
+    animation-name: bubble-fade;
+  }
 }

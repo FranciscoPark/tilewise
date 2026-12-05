@@ -551,6 +551,16 @@ async function homeChecks(page, vw, vh) {
   const friendsUi = await Promise.all(['name', 'create-room', 'room-code', 'join-room'].map((t) => page.$(`[data-testid="${t}"]`)));
   check(friendsUi.every(Boolean) && (await page.$('[data-testid="start"]')) === null, `${label}: "Play with friends" opens name, Create room and Join room with a code field`);
   if (vw === 390) await page.screenshot({ path: `${OUT}friends-${vw}x${vh}.png` });
+  // "Just watch": a spectator's way into a room, with its eye icon, on one line inside the screen; it needs a name and a code too.
+  const watchBtn = await page.$eval('[data-testid="watch-room"]', (e) => ({ text: e.textContent.trim(), icon: !!e.querySelector('svg.icon'), ...e.getBoundingClientRect().toJSON() })).catch(() => null);
+  check(!!watchBtn && watchBtn.text === 'Just watch' && watchBtn.icon && watchBtn.x >= 0 && watchBtn.x + watchBtn.width <= vw + 0.5 && watchBtn.height < 56, `${label}: the join form offers "Just watch" with an eye icon, on screen and on one line`);
+  await page.click('[data-testid="watch-room"]');
+  const askName = (await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? '';
+  await page.fill('[data-testid="name"]', 'Wes');
+  await page.click('[data-testid="watch-room"]');
+  const askCode = (await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? '';
+  check(/name/.test(askName) && /code/.test(askCode) && (await page.$('[data-testid="friends"]')) !== null, `${label}: "Just watch" without a name or a code asks for them ("${askName}" / "${askCode}")`);
+  await page.fill('[data-testid="name"]', '');
   await page.click('[data-testid="join-room"]');
   check(/name/.test((await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? ''), `${label}: joining without a name asks for one`);
   await page.click('[data-testid="back"]');

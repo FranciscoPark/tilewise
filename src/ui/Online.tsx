@@ -6,12 +6,14 @@ import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.
 import { Board, type UiError, engineErrorKey } from './Board.tsx';
 import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
-import { ReactionPicker, reactionLabel } from './Menu.tsx';
+import { Icon } from './Icon.tsx';
+import { Popover, ReactionIcon, ReactionPicker, reactionLabel } from './Menu.tsx';
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
 
-export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string };
+/** `watch`: join as a spectator (no seat). */
+export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string; watch?: boolean };
 
 /** A server error in the viewer's language (its code), falling back to the server's English text. */
 export function serverErrorText(msg: { message: string; code?: string; params?: Record<string, string | number> }): string {
@@ -32,6 +34,8 @@ interface Connection {
   live: Extract<ServerMsg, { t: 'live' }> | null;
   /** The latest reaction received. */
   reaction: Extract<ServerMsg, { t: 'react' }> | null;
+  /** The latest reaction from a spectator. */
+  watchReaction: Extract<ServerMsg, { t: 'watchReact' }> | null;
   /** The finished round's review, once asked for (with the round it belongs to). */
   review: { review: Extract<ServerMsg, { t: 'review' }>['review']; round: number } | null;
   /** 'lost': reconnecting by itself; 'failed': gave up after a while (Retry and Leave are offered). */
@@ -61,6 +65,7 @@ function useRoomConnection(intent: OnlineIntent): Connection {
   const [room, setRoom] = useState<{ room: RoomView; at: number } | null>(null);
   const [live, setLive] = useState<Connection['live']>(null);
   const [reaction, setReaction] = useState<Connection['reaction']>(null);
+  const [watchReaction, setWatchReaction] = useState<Connection['watchReaction']>(null);
   const [review, setReview] = useState<Connection['review']>(null);
   const roundRef = useRef(0);
   const [status, setStatus] = useState<Connection['status']>('connecting');
@@ -71,6 +76,8 @@ function useRoomConnection(intent: OnlineIntent): Connection {
   const code = useRef<string | null>(intent.kind === 'join' ? intent.code.toUpperCase() : null);
   const stopped = useRef(false);
   const joinedOnce = useRef(false);
+  /** The last join made this connection a spectator. */
+  const watchingRef = useRef(false);
   const retryRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -135,10 +142,12 @@ function useRoomConnection(intent: OnlineIntent): Connection {
       deadline(sock, net.connectWithin);
       sock.onopen = () => {
         heard();
-        // A PIN (rejoining from another device) is only needed until this browser holds the seat token.
+        // A PIN (rejoining from another device) is only needed until this browser holds the seat token
+        // (a spectator's token is not a seat, so a PIN entered on purpose is sent with it the first time).
         const token = code.current ? seatToken.load(code.current) : null;
-        const pin = !token && intent.kind === 'join' ? intent.pin : undefined;
-        if (code.current) sock.send(JSON.stringify({ t: 'join', room: code.current, name: intent.name, token: token ?? undefined, pin }));
+        const pin = intent.kind === 'join' && (!token || !joinedOnce.current) ? intent.pin : undefined;
+        if (code.current && !token && !pin && intent.kind === 'join' && intent.watch) sock.send(JSON.stringify({ t: 'watch', room: code.current, name: intent.name }));
+        else if (code.current) sock.send(JSON.stringify({ t: 'join', room: code.current, name: intent.name, token: token ?? undefined, pin }));
         else sock.send(JSON.stringify({ t: 'create', name: intent.name }));
       };
       sock.onmessage = (ev) => {
@@ -147,6 +156,7 @@ function useRoomConnection(intent: OnlineIntent): Connection {
         if (msg.t === 'pong') return;
         if (msg.t === 'joined') {
           joinedOnce.current = true;
+          watchingRef.current = msg.seat < 0;
           resync = true;
           code.current = msg.room;
           seatToken.save(msg.room, msg.token);
@@ -168,10 +178,13 @@ function useRoomConnection(intent: OnlineIntent): Connection {
           setLive(msg);
         } else if (msg.t === 'react') {
           setReaction(msg);
+        } else if (msg.t === 'watchReact') {
+          setWatchReaction(msg);
         } else if (msg.t === 'error') {
           // Errors that mean "you have no seat here" end the session; the rest are toasts.
-          const beforeJoin = !joinedOnce.current && (msg.code === 'started' || msg.code === 'pin' || msg.code === 'rate-pin' || msg.code === 'rate-create');
-          const seatless = msg.code === 'no-room' || msg.code === 'replaced' || msg.code === 'removed' || msg.code === 'full' || beforeJoin;
+          // A spectator who was away too long has no place kept either ('started' / 'full' then end the session too).
+          const beforeJoin = (!joinedOnce.current || watchingRef.current) && (msg.code === 'started' || msg.code === 'pin' || msg.code === 'rate-pin' || msg.code === 'rate-create');
+          const seatless = msg.code === 'no-room' || msg.code === 'replaced' || msg.code === 'removed' || msg.code === 'full' || msg.code === 'watch-full' || msg.code === 'watch-off' || beforeJoin;
           if (seatless) {
             if (code.current && msg.code === 'no-room') seatToken.clear(code.current);
             stopped.current = true;
@@ -231,12 +244,12 @@ function useRoomConnection(intent: OnlineIntent): Connection {
   }, []);
   const retry = useCallback(() => retryRef.current(), []);
 
-  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, review, status, session, fatal: fatal?.text ?? null, fatalCode: fatal?.code ?? null, error, send, stop, retry };
+  return { room: room?.room ?? null, receivedAt: room?.at ?? 0, live, reaction, watchReaction, review, status, session, fatal: fatal?.text ?? null, fatalCode: fatal?.code ?? null, error, send, stop, retry };
 }
 
 /* ================================================================== shell */
 
-export function Online({ intent, onExit, onNeedPin }: { intent: OnlineIntent; onExit: () => void; onNeedPin?: (code: string) => void }) {
+export function Online({ intent, onExit, onNeedPin, onWatch }: { intent: OnlineIntent; onExit: () => void; onNeedPin?: (code: string) => void; onWatch?: (code: string, name: string) => void }) {
   const { t } = useI18n();
   const c = useRoomConnection(intent);
   const leave = () => {
@@ -251,13 +264,23 @@ export function Online({ intent, onExit, onNeedPin }: { intent: OnlineIntent; on
   };
 
   if (c.fatal) {
+    // No seat for this person (the game has started, or every seat is taken): watching is the other way in.
+    const canWatch = !!onWatch && intent.kind === 'join' && (c.fatalCode === 'started' || c.fatalCode === 'full');
     return (
       <main className="setup">
         <div className="setup-card">
-          <h1 className="small-title">{t('online.cantJoin')}</h1>
+          <h1 className="small-title">{canWatch ? t(c.fatalCode === 'full' ? 'watch.fullTitle' : 'watch.startedTitle') : t('online.cantJoin')}</h1>
           <p className="notice" data-testid="fatal">
             {c.fatal}
           </p>
+          {canWatch && (
+            <>
+              <small className="hint">{t(c.fatalCode === 'full' ? 'watch.fullHint' : 'watch.choiceHint')}</small>
+              <button className="primary big" onClick={() => onWatch(intent.code.toUpperCase(), intent.name)} data-testid="watch-instead">
+                <Icon name="eye" /> {t('watch.instead')}
+              </button>
+            </>
+          )}
           {c.fatalCode === 'replaced' && (
             <>
               <small className="hint">{t('online.replacedHint')}</small>
@@ -271,7 +294,7 @@ export function Online({ intent, onExit, onNeedPin }: { intent: OnlineIntent; on
               {t('online.enterPin')}
             </button>
           )}
-          <button className="primary big" onClick={leave}>
+          <button className={canWatch ? 'big' : 'primary big'} onClick={leave}>
             {t('results.home')}
           </button>
         </div>
@@ -333,7 +356,7 @@ export function Online({ intent, onExit, onNeedPin }: { intent: OnlineIntent; on
   return (
     <>
       {banner}
-      <OnlineTable key={c.room.code} conn={c} room={c.room} onLeave={leave} />
+      <OnlineTable key={c.room.code} conn={c} room={c.room} onLeave={leave} onNeedPin={onNeedPin} />
     </>
   );
 }
@@ -357,7 +380,9 @@ function copyText(text: string, input?: HTMLInputElement | null) {
 function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: ClientMsg) => void; onLeave: () => void; error: Connection['error'] }) {
   const { t } = useI18n();
   const rules = STANDARD_RULES;
-  const isHost = room.hostSeat === room.you;
+  /** A spectator has no seat (room.you is -1) and is never the host. */
+  const watching = room.you < 0;
+  const isHost = !watching && room.hostSeat === room.you;
   const link = roomLink(room.code);
   const linkRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
@@ -403,13 +428,15 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
           )}
         </div>
 
-        <div className="pin-box">
-          <span>{t('menu.pin')}</span>
-          <b className="pin selectable" data-testid="my-pin">
-            {room.myPin}
-          </b>
-          <small className="hint">{t('menu.pinHelp')}</small>
-        </div>
+        {!watching && (
+          <div className="pin-box">
+            <span>{t('menu.pin')}</span>
+            <b className="pin selectable" data-testid="my-pin">
+              {room.myPin}
+            </b>
+            <small className="hint">{t('menu.pinHelp')}</small>
+          </div>
+        )}
 
         <ol className="seat-list" data-testid="seats">
           {room.seats.map((s) => (
@@ -452,6 +479,7 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
         <small className="hint" data-testid="substitute-note">
           {t('level.substitute')}
         </small>
+        <WatcherList room={room} send={send} isHost={isHost} />
 
         <fieldset className="field" disabled={!isHost}>
           <legend>{t('setup.players')}</legend>
@@ -486,11 +514,41 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
           <input type="checkbox" disabled={!isHost} checked={room.config.deal16} data-testid="lobby-deal16" onChange={(e) => send({ t: 'config', config: { deal16: e.target.checked } })} />
           {t('setup.deal16')}
         </label>
+        <fieldset className="field watch-settings" disabled={!isHost}>
+          <legend>{t('lobby.watchers')}</legend>
+          <label className="check-row">
+            <input type="checkbox" disabled={!isHost} checked={room.config.spectators !== false} data-testid="lobby-spectators" onChange={(e) => send({ t: 'config', config: { spectators: e.target.checked } })} />
+            {t('lobby.spectators')}
+          </label>
+          <label className="check-row">
+            <input type="checkbox" disabled={!isHost} checked={room.config.emotes !== false} data-testid="lobby-emotes" onChange={(e) => send({ t: 'config', config: { emotes: e.target.checked } })} />
+            {t('lobby.emotes')}
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              disabled={!isHost || room.config.emotes === false || room.config.spectators === false}
+              checked={room.config.spectatorEmotes !== false}
+              data-testid="lobby-watch-emotes"
+              onChange={(e) => send({ t: 'config', config: { spectatorEmotes: e.target.checked } })}
+            />
+            {t('lobby.watchEmotes')}
+          </label>
+        </fieldset>
         <small className="hint" data-testid="lobby-summary">
           {t('lobby.summary', { players: n, tiles: tileSetSize(dealRules, Math.max(2, n)), copies: spec.copies, jokers: spec.jokers, hand: handSizeFor(dealRules, Math.max(2, n)) })}
         </small>
 
-        {isHost ? (
+        {watching ? (
+          <>
+            <p className="notice" data-testid="lobby-watching">
+              {t('watch.lobbyNote')}
+            </p>
+            <button className="primary big" data-testid="lobby-sit" disabled={!room.freeSeats} onClick={() => send({ t: 'sit' })}>
+              {t('watch.sit')}
+            </button>
+          </>
+        ) : isHost ? (
           <button className="primary big" data-testid="lobby-start" disabled={n < 2} onClick={() => send({ t: 'start' })}>
             {n < 2 ? t('lobby.waitingPlayers') : t('lobby.start', { players: n })}
           </button>
@@ -505,6 +563,84 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
         </button>
       </div>
     </main>
+  );
+}
+
+/** Who is watching (lobby), with Remove for the host. Nothing when nobody is. */
+function WatcherList({ room, send, isHost }: { room: RoomView; send: (m: ClientMsg) => void; isHost: boolean }) {
+  const { t } = useI18n();
+  const list = room.watchers ?? [];
+  if (list.length === 0) return null;
+  return (
+    <div className="watch-list" data-testid="lobby-watchers">
+      <span className="watch-head">
+        <Icon name="eye" /> {t('watch.count', { count: list.length })}
+      </span>
+      <ul>
+        {list.map((w) => (
+          <li key={w.id} data-testid={`watcher-${w.id}`}>
+            <span className="watch-name">{w.name}</span>
+            {w.me && <span className="chip you">{t('watch.you')}</span>}
+            {isHost && (
+              <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: w.name })} data-testid={`remove-watcher-${w.id}`}>
+                {t('watch.remove')}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The "N watching" indicator in the top bar: opens the list (Remove for the host). A spectator's
+ * reaction shows on it for a moment, over the bar only, never over the table.
+ */
+function WatchChip({ room, send, isHost, bubble }: { room: RoomView; send: (m: ClientMsg) => void; isHost: boolean; bubble: { name: string; id: string; n: number } | null }) {
+  const { t } = useI18n();
+  const list = room.watchers ?? [];
+  if (list.length === 0 && !bubble) return null;
+  const label = t('watch.count', { count: list.length });
+  return (
+    <div className="watch-chip" data-testid="watching" data-count={list.length}>
+      <Popover
+        label={
+          <>
+            <Icon name="eye" /> <span className="watch-n">{list.length}</span>
+            <span className="lbl">{label}</span>
+          </>
+        }
+        title={label}
+        testid="watch-open"
+        className="watch-wrap"
+      >
+        {() => (
+          <div className="watch-pop">
+            <strong>{t('watch.title')}</strong>
+            <ul>
+              {list.map((w) => (
+                <li key={w.id} data-testid={`watcher-${w.id}`}>
+                  <span className="watch-name">{w.name}</span>
+                  {w.me && <span className="chip you">{t('watch.you')}</span>}
+                  {isHost && (
+                    <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: w.name })} data-testid={`remove-watcher-${w.id}`}>
+                      {t('watch.remove')}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Popover>
+      {bubble && (
+        <span key={bubble.n} className="bubble watch-bubble" data-testid="watch-bubble" role="status">
+          <ReactionIcon id={bubble.id} />
+          {t('react.from', { name: bubble.name, text: reactionLabel(bubble.id, t) })}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -532,7 +668,7 @@ const serverWorking = (view: PublicGame): Working => {
   return { table: cloneTable(view.liveTable), rack: view.myRack.filter((t) => !staged.has(t)), pos: view.livePos.map((p) => ({ ...p })) };
 };
 
-function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView; onLeave: () => void }) {
+function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; room: RoomView; onLeave: () => void; onNeedPin?: (code: string) => void }) {
   const base = room.game!;
   const { send } = conn;
   // Splice in the active player's live table between full updates.
@@ -543,7 +679,11 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   const myTurn = view.phase === 'playing' && view.current === view.mySeat;
   /** Reconnecting: the table is shown as it was, but nothing can be moved until the server is back. */
   const offline = conn.status !== 'open';
-  const isHost = room.hostSeat === room.you;
+  /** A spectator: the public view only, no rack, no turn controls. */
+  const watching = room.you < 0;
+  const isHost = !watching && room.hostSeat === room.you;
+  /** Reactions are on in this room (and for spectators, when the host allows theirs). */
+  const canReact = room.config.emotes !== false && (!watching || room.config.spectatorEmotes !== false);
   const mySeatView = room.seats[room.you];
   /** The computer is playing my seat (the host handed it over while I was away). */
   const botHasMySeat = !!mySeatView?.botControl;
@@ -561,13 +701,25 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
   useEffect(() => {
     const r = conn.reaction;
     if (!r || muted) return;
-    setBubbles((b) => ({ ...b, [r.seat]: { text: reactionLabel(r.id, t), n: r.n } }));
+    setBubbles((b) => ({ ...b, [r.seat]: { text: reactionLabel(r.id, t), n: r.n, icon: <ReactionIcon id={r.id} /> } }));
     const id = window.setTimeout(() => setBubbles((b) => (b[r.seat]?.n === r.n ? Object.fromEntries(Object.entries(b).filter(([k]) => Number(k) !== r.seat)) : b)), 2600);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn.reaction]);
+  // A spectator's reaction shows on the "watching" indicator.
+  const [watchBubble, setWatchBubble] = useState<{ name: string; id: string; n: number } | null>(null);
   useEffect(() => {
-    if (muted) setBubbles({});
+    const r = conn.watchReaction;
+    if (!r || muted) return;
+    setWatchBubble({ name: r.name, id: r.id, n: r.n });
+    const id = window.setTimeout(() => setWatchBubble((b) => (b?.n === r.n ? null : b)), 2600);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn.watchReaction]);
+  useEffect(() => {
+    if (!muted) return;
+    setBubbles({});
+    setWatchBubble(null);
   }, [muted]);
   const dirty = useRef(false);
 
@@ -761,9 +913,36 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
 
   if (reviewRound === room.round && reviewReady && view.phase === 'finished') return <Review review={reviewReady} onClose={() => setReviewRound(null)} />;
 
+  /** Spectator: leave the room and go to the PIN form (someone who does own a seat here). */
+  const toPin = onNeedPin
+    ? () => {
+        send({ t: 'leave' });
+        conn.stop();
+        onNeedPin(room.code);
+      }
+    : undefined;
+  const sitBtn = (testid: string) =>
+    watching && view.phase === 'finished' && !!room.freeSeats ? (
+      <button className="primary" onClick={() => send({ t: 'sit' })} data-testid={testid}>
+        {t('watch.sit')}
+      </button>
+    ) : null;
+  const hostSwitch = (key: 'spectators' | 'emotes' | 'spectatorEmotes', label: MessageKey, testid: string) => (
+    <label className="menu-row check-row">
+      <input
+        type="checkbox"
+        checked={room.config[key] !== false}
+        disabled={key === 'spectatorEmotes' && (room.config.emotes === false || room.config.spectators === false)}
+        onChange={(e) => send({ t: 'config', config: { [key]: e.target.checked } })}
+        data-testid={testid}
+      />
+      {t(label)}
+    </label>
+  );
+
   return (
     <Board
-      key={`${room.round}`}
+      key={`${room.round}:${view.mySeat}`}
       view={view}
       working={myTurn ? working : null}
       idleRack={view.myRack}
@@ -783,34 +962,66 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       canRedoStep={!!working && (undo?.future.length ?? 0) > 0}
       dispatch={dispatch}
       onQuit={onLeave}
-      waitingText={(name) => t('game.othersTurn', { name })}
+      waitingText={(name) => (watching ? t('watch.playing', { name }) : t('game.othersTurn', { name }))}
+      noAutopilot={watching}
+      controls={
+        watching ? (
+          <div className="watch-dock" data-testid="watch-dock">
+            <span className="watch-you">
+              <Icon name="eye" /> {t('watch.youWatch')}
+            </span>
+            <span className="watch-actions">
+              {sitBtn('watch-sit')}
+              {toPin && (
+                <button className="ghost-btn" onClick={toPin} data-testid="watch-pin">
+                  {t('watch.pin')}
+                </button>
+              )}
+            </span>
+          </div>
+        ) : undefined
+      }
       seatExtra={seatExtra}
       bubbles={bubbles}
       notice={notice}
       turnExtra={
-        <HintButton
-          left={room.hints.left}
-          disabled={!myTurn || autopilot || botHasMySeat || offline || (!!serverHint && hintHidden !== view.turn)}
-          busy={hintAsked === view.turn && !serverHint}
-          reshow={!!serverHint}
-          onClick={askHint}
-        />
+        !watching && (
+          <HintButton
+            left={room.hints.left}
+            disabled={!myTurn || autopilot || botHasMySeat || offline || (!!serverHint && hintHidden !== view.turn)}
+            busy={hintAsked === view.turn && !serverHint}
+            reshow={!!serverHint}
+            onClick={askHint}
+          />
+        )
       }
       guide={hintGuide(shownHint, view.table)}
       coach={shownHint && <HintCard hint={shownHint} onClose={() => setHintHidden(view.turn)} />}
       menu={() => (
         <>
-          <div className="menu-row">
-            <span>{t('menu.pin')}</span>
-            <b className="pin selectable" data-testid="menu-pin">
-              {room.myPin}
-            </b>
-          </div>
-          <small className="hint">{t('menu.pinHelp')}</small>
+          {!watching && (
+            <>
+              <div className="menu-row">
+                <span>{t('menu.pin')}</span>
+                <b className="pin selectable" data-testid="menu-pin">
+                  {room.myPin}
+                </b>
+              </div>
+              <small className="hint">{t('menu.pinHelp')}</small>
+            </>
+          )}
           <label className="menu-row check-row">
             <input type="checkbox" checked={muted} onChange={(e) => setMuted(e.target.checked)} data-testid="mute-reactions" />
             {t('menu.mute')}
           </label>
+          {isHost && (
+            <div className="menu-host" data-testid="menu-host">
+              <small className="hint">{t('menu.hostRoom')}</small>
+              {hostSwitch('spectators', 'menu.allowWatch', 'host-spectators')}
+              {hostSwitch('emotes', 'menu.emotes', 'host-emotes')}
+              {hostSwitch('spectatorEmotes', 'menu.watchEmotes', 'host-watch-emotes')}
+            </div>
+          )}
         </>
       )}
       topExtra={
@@ -818,7 +1029,8 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
           <button className="room-chip" title={t('menu.copyLink')} data-testid="room-chip" onClick={() => copyText(roomLink(room.code))}>
             {t('menu.room', { code: room.code })}
           </button>
-          <ReactionPicker onPick={(id) => send({ t: 'react', id })} />
+          <WatchChip room={room} send={send} isHost={isHost} bubble={watchBubble} />
+          <ReactionPicker onPick={(id) => send({ t: 'react', id })} disabled={!canReact} />
         </>
       }
       results={(close) => (
@@ -826,13 +1038,14 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
           view={view}
           history={room.history}
           ready={room.seats.map((s) => s.ready)}
-          onReady={isHost ? undefined : (on) => send({ t: 'ready', on })}
+          onReady={isHost || watching ? undefined : (on) => send({ t: 'ready', on })}
           onAgain={isHost ? () => send({ t: 'nextRound' }) : undefined}
           waitingText={t('results.waitHost', { name: hostName })}
           onClose={close}
           onQuit={onLeave}
           quitLabel={t('results.leave')}
-          onReview={openReview}
+          onReview={watching ? undefined : openReview}
+          extra={sitBtn('results-sit')}
           reviewBusy={reviewRound === room.round && !reviewReady}
           reviewOff={offline}
         />
