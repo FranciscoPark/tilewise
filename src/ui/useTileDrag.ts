@@ -13,8 +13,8 @@ import { LONG_PRESS_MS, type LongPress, type Sample, isFlick } from './touchGest
  *   a whole set        by its grip bar ([data-set-handle="<index>"]), or by any of its tiles with Shift held.
  * A press without movement counts as a tap (used for tap-to-select).
  * Touch and pen also long-press (hold still, see touchGestures.ts): the caller
- * either turns the press into a set drag or starts a multi-selection. A drag of
- * table tiles that ends in a downward flick can be sent back to the rack.
+ * either turns the press into a set drag or starts a multi-selection. A touch
+ * drag of table tiles that ends in a downward flick can be sent back to the rack.
  */
 
 export interface Ghost {
@@ -169,6 +169,7 @@ export function useTileDrag(opts: {
     let last = { x: sx, y: sy };
     /** Recent pointer positions (flick detection). */
     const samples: Sample[] = [{ x: sx, y: sy, t: performance.now() }];
+    const touchLike = e.pointerType !== 'mouse';
     /** A long-press fired: the release is not a tap. */
     let held = false;
     const lift = (x: number, y: number) => {
@@ -179,7 +180,7 @@ export function useTileDrag(opts: {
       setHover((prev) => (prev?.key === h?.key ? prev : h));
     };
     const press =
-      id && e.pointerType !== 'mouse' && o.onLongPress
+      id && touchLike && o.onLongPress
         ? window.setTimeout(() => {
             if (active || !id) return;
             const kind = optsRef.current.onLongPress!(id);
@@ -221,7 +222,8 @@ export function useTileDrag(opts: {
       done();
       if (active) {
         samples.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
-        if (!drag && id && isFlick(samples) && optsRef.current.onFlick?.(group ?? [id])) return;
+        // Flicking is a touch / pen gesture: a fast mouse drag is still an ordinary drop.
+        if (!drag && id && touchLike && isFlick(samples) && optsRef.current.onFlick?.(group ?? [id])) return;
         const hit = hitFor(ev.clientX, ev.clientY);
         if (hit && drag) optsRef.current.onSetDrop(drag, hit);
         else if (hit && group) optsRef.current.onGroupDrop?.(group, groupHit(hit, group.indexOf(id!)));
