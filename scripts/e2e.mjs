@@ -57,7 +57,7 @@ async function oppBoxes(page) {
 }
 
 /** Every main element of the table screen: none may overlap another or leave the viewport. */
-const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]'];
+const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]', '[data-testid="hint"]'];
 
 async function checkLayout(page, label, n, vw, vh) {
   const boxes = await oppBoxes(page);
@@ -65,7 +65,7 @@ async function checkLayout(page, label, n, vw, vh) {
   const parts = await page.evaluate((sels) => sels.flatMap((sel) => [...document.querySelectorAll(sel)].map((e) => ({ sel: e.dataset.testid, ...e.getBoundingClientRect().toJSON() }))), LAYOUT_PARTS);
   const clashes = [];
   for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlaps(parts[i], parts[j])) clashes.push(`${parts[i].sel}/${parts[j].sel}`);
-  const expected = n - 1 + 8 + parts.filter((p) => p.sel === 'pass').length;
+  const expected = n - 1 + 9 + parts.filter((p) => p.sel === 'pass').length;
   check(parts.length === expected && clashes.length === 0, `${label}: player cards, table, rack and buttons do not overlap (${parts.length} parts${clashes.length ? `; ${clashes.join(', ')}` : ''})`);
   const outside = parts.filter((b) => !(b.x >= 0 && b.y >= 0 && b.x + b.width <= vw + 0.5 && b.y + b.height <= vh + 0.5)).map((b) => b.sel);
   check(outside.length === 0, `${label}: everything inside the ${vw}x${vh} viewport ${outside.join(', ')}`);
@@ -532,8 +532,10 @@ async function homeChecks(page, vw, vh) {
   const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
   const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
   check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
-  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle').length);
-  check(others === 0, `${label}: nothing else on the home screen to click besides the language switch and the sound toggle (${others} other controls)`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'tutorial').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch and the sound toggle (${others} other controls)`);
+  const tut = await page.$eval('[data-testid="tutorial"]', (e) => ({ text: e.textContent, lines: e.querySelector('.tutorial-entry-title').getClientRects().length, ...e.getBoundingClientRect().toJSON() }));
+  check(/Tutorial/.test(tut.text) && tut.lines === 1 && tut.y >= solo.y + solo.height && tut.y + tut.height <= vh + 0.5 && tut.x + tut.width <= vw + 0.5, `${label}: a Tutorial entry sits under the two choices, inside the viewport`);
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   check(!hscroll, `${label}: no sideways scroll`);
   await page.screenshot({ path: `${OUT}home-${vw}x${vh}.png` });
@@ -1838,6 +1840,265 @@ if (want('levels')) {
     check(pauses.length >= 2 && pauses.every((ms) => ms >= 700 && ms <= 4000), `${L}: computer players pause before each move like a person (${pauses.join(', ')} ms)`);
     await page.close();
   }
+}
+
+/**
+ * Stage a 2-player solo position (dev hook): seat 0 to move with `rack`, the computer holding the rest.
+ * The table is empty and nobody has opened.
+ */
+async function stage(page, rack) {
+  await page.evaluate((rack) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, turns: [] });
+  }, rack);
+  await myTurn(page);
+}
+
+if (want('hint')) {
+  const L = 'hint';
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: vw, height: vh } });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await openSolo(page, `${BASE}/?seed=hint&speed=fast`);
+    await page.click('[data-testid="count-2"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+    await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1']);
+    check(!(await page.$('[data-testid="hints-left"]')), `${L} ${vw}x${vh}: solo hints are unlimited (no counter on the button)`);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const glowing = (await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+    const shown = await page.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(kind === 'play' && JSON.stringify(glowing) === JSON.stringify(run) && run.every((x) => shown.includes(x)), `${L} ${vw}x${vh}: the hint points at the opening run ${glowing.join(' ')} and shows the set it makes`);
+    const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+    const inRack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+    check(onTable === 0 && inRack === 8, `${L} ${vw}x${vh}: the hint does not play the move for you (table ${onTable}, rack ${inRack})`);
+    const lines = await page.$eval('[data-testid="hint"] span', (e) => e.getClientRects().length);
+    check(lines === 1, `${L} ${vw}x${vh}: the Hint label stays on one line (${lines})`);
+    const card = await page.$eval('[data-testid="hint-card"]', (e) => e.getBoundingClientRect().toJSON());
+    check(card.x >= 0 && card.x + card.width <= vw && card.y >= 0 && card.y + card.height <= vh, `${L} ${vw}x${vh}: the hint panel is inside the viewport`);
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
+    await page.screenshot({ path: `${OUT}hint-${vw}x${vh}.png` });
+    // Following the hint is a legal opening.
+    for (const [k, id] of run.entries()) await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, 1, 2 + k);
+    await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+    const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+    await page.click('[data-testid="end-turn"]');
+    await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+    check(!(await page.$('[data-testid="hint-card"]')), `${L} ${vw}x${vh}: playing the hinted run ends the turn and the hint goes away`);
+    // Nothing to play: the hint says so and points at Draw.
+    await stage(page, ['teal.1.1', 'coral.5.1', 'amber.9.1', 'plum.13.1']);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const none = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const drawCue = await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided'));
+    check(none === 'draw' && drawCue, `${L} ${vw}x${vh}: with no move the hint says draw and points at the Draw button`);
+    check(errors.length === 0, `${L} ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await page.close();
+  }
+}
+
+if (want('review')) {
+  const L = 'review';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openSolo(page, `${BASE}/?seed=review&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  // A deliberate miss: the rack opens with teal 10-11-12, but we draw.
+  const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+  await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1', 'plum.6.1', 'teal.1.1']);
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="draw"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+  check(!(await page.$('[data-testid="review"]')), `${L}: no review is offered while the round is being played`);
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  check(!(await page.$('[data-testid="review-screen"]')), `${L}: the review does not open by itself when the round ends`);
+  const actions = await page.$$eval('.results-actions button', (b) => b.map((x) => x.dataset.testid ?? x.textContent));
+  check(actions.includes('review') && actions.includes('again') && actions.includes('new-setup'), `${L}: the results offer Review game beside the other actions (${actions.join(', ')})`);
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  const total = await page.$eval('[data-testid="review-pos"]', (e) => Number(e.textContent.match(/of (\d+)/)[1]));
+  const logged = await page.evaluate(() => window.__tilewise.getState().turns.length);
+  check(total === logged && total > 2, `${L}: the review steps through every turn of the round (${total} of ${logged})`);
+  // Step 1 is our draw: a missed play, with the move we could have made.
+  await page.waitForSelector('[data-testid="review-verdict"][data-miss]', { timeout: 20000 });
+  const first = await page.$eval('[data-testid="review-screen"]', (e) => ({ mine: e.dataset.mine, step: e.dataset.step }));
+  const verdict = await page.$eval('[data-testid="review-verdict"]', (e) => ({ miss: e.dataset.miss, text: e.textContent }));
+  const sets = await page.$$eval('[data-testid="review-card"] [data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(first.mine === 'true' && verdict.miss === 'true' && run.every((x) => sets.includes(x)), `${L}: our draw on turn 1 is flagged as a missed play with the opening run (${verdict.text})`);
+  await page.click('[data-testid="review-better"]');
+  await page.waitForSelector('[data-testid="review-actual"]');
+  const shownOnTable = (await page.$$eval('[data-testid="board"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+  check(run.every((x) => shownOnTable.includes(x)), `${L}: "Show the better move" puts that move on the board (${shownOnTable.join(' ')})`);
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}review-miss-1440x900.png` });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  const fits = await page.evaluate(() => {
+    const out = [...document.querySelectorAll('[data-testid="review-card"], .review-ctrls button')].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.left < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
+    }).length;
+    const wraps = [...document.querySelectorAll('.review-ctrls button span, .review-ctrls > button')].filter((e) => e.getClientRects().length > 1 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1)).length;
+    return { out, wraps, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.out === 0 && fits.wraps === 0 && fits.sw <= 390, `${L} 390x844: the review panel and controls fit, labels on one line (${JSON.stringify(fits)})`);
+  await page.screenshot({ path: `${OUT}review-miss-390x844.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Stepping: next, back, next missed play.
+  await page.click('[data-testid="review-next"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '1');
+  const pos = await page.textContent('[data-testid="review-pos"]');
+  await page.click('[data-testid="review-prev"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '0');
+  check(pos.startsWith('Turn 2 of'), `${L}: Next and Back step through the turns (${pos})`);
+  await page.waitForSelector('[data-testid="review-summary"][data-done="true"]', { timeout: 120000 });
+  const summary = await page.$eval('[data-testid="review-summary"]', (e) => ({ text: e.textContent, misses: Number(e.dataset.misses) }));
+  check(summary.misses >= 1, `${L}: every turn of ours was checked (${summary.text})`);
+  // Walk all steps: a miss is only ever claimed on our own turns.
+  let badClaim = 0;
+  for (let i = 1; i < total; i++) {
+    await page.click('[data-testid="review-next"]');
+    await page.waitForFunction((i) => document.querySelector('[data-testid="review-screen"]').dataset.step === String(i), i);
+    const st = await page.$eval('[data-testid="review-screen"]', (e) => e.dataset.mine);
+    const claims = await page.$('[data-testid="review-verdict"][data-miss="true"]');
+    if (st !== 'true' && claims) badClaim++;
+  }
+  check(badClaim === 0, `${L}: misses are only claimed on your own turns`);
+  await page.click('[data-testid="review-close"]');
+  await page.waitForSelector('[data-testid="results"]');
+  check(true, `${L}: closing the review returns to the results`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+/** The first visible table spot with room for `len` tiles and an empty cell on each side (and the rows around it free). */
+const freeSpot = (page, len) =>
+  page.evaluate((len) => {
+    const g = document.querySelector('[data-testid="table-grid"]');
+    const taken = new Set();
+    for (const s of document.querySelectorAll('[data-testid="board"] [data-testid="set"]')) {
+      const [r, c] = s.dataset.pos.split('-').map(Number);
+      const n = s.querySelectorAll('[data-tile]').length;
+      for (let k = -1; k <= n; k++) taken.add(`${r},${c + k}`);
+    }
+    const rows = Number(g.dataset.rows);
+    const cols = Number(g.dataset.cols);
+    for (let r = 0; r < rows; r++)
+      for (let c = 1; c + len < cols; c++) {
+        let ok = true;
+        for (let k = -1; k <= len && ok; k++) ok = !taken.has(`${r},${c + k}`);
+        if (ok) return { r, c };
+      }
+    return null;
+  }, len);
+
+if (want('tutorial')) {
+  const L = 'tutorial';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const stepNow = () => page.$eval('[data-testid="tutorial-screen"]', (e) => e.dataset.step);
+  const waitStep = (id, timeout = 15000) => page.waitForFunction((id) => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === id, id, { timeout });
+  const glowing = () => page.$$eval('[data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
+  /** Lay `tiles` (from the rack or the table) side by side at a free spot. */
+  const lay = async (tiles) => {
+    const at = await freeSpot(page, tiles.length);
+    for (const [k, id] of tiles.entries()) await dragToCell(page, `[data-tile="${id}"]`, at.r, at.c + k);
+  };
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  check((await stepNow()) === 'welcome', `${L}: the Tutorial entry on the home screen opens the guided game`);
+  await page.click('[data-testid="tutorial-next"]');
+  await waitStep('run');
+  const runGlow = await glowing();
+  check(JSON.stringify(runGlow) === JSON.stringify(['teal.10.1', 'teal.11.1', 'teal.12.1']), `${L}: the run step points at the tiles to play (${runGlow.join(' ')})`);
+  await lay(['teal.10.1', 'teal.11.1', 'teal.12.1']);
+  await waitStep('group');
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}tutorial-step-1440x900.png` });
+  check(true, `${L}: building the run on the real table moves on to the group step`);
+  await lay(['coral.9.1', 'amber.9.1', 'plum.9.1']);
+  await waitStep('meld');
+  check(await page.$eval('[data-testid="end-turn"]', (b) => b.classList.contains('guided') && !b.disabled), `${L}: the opening meld step points at End turn, which is ready`);
+  await page.click('[data-testid="end-turn"]');
+  check((await page.textContent('[data-testid="tutorial-text"]')).includes('is playing'), `${L}: during the opponent's turn the panel says so`);
+  await waitStep('add');
+  await myTurn(page);
+  // Add teal 13 to the end of the teal run.
+  const sets = await tableSets(page);
+  const run = sets.find((x) => x.tiles.includes('teal.12.1'));
+  const [rr, rc] = run.pos.split('-').map(Number);
+  await dragToCell(page, '[data-testid="rack"] [data-tile="teal.13.1"]', rr, rc + run.tiles.length);
+  await waitStep('rework');
+  // Take amber 13 off the opponent's run and group it with coral 13 and plum 13.
+  await lay(['amber.13.1', 'coral.13.1', 'plum.13.1']);
+  await waitStep('commit');
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('joker');
+  await myTurn(page);
+  await lay(['coral.5.1', 'J.1', 'coral.7.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('draw');
+  await myTurn(page);
+  check(await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided')), `${L}: the drawing step points at the Draw button`);
+  await page.click('[data-testid="draw"]');
+  await waitStep('win');
+  await myTurn(page);
+  await lay(['plum.1.1', 'plum.2.1', 'plum.3.1', 'plum.4.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('finish');
+  const done = await page.$$eval('[data-testid="tutorial-step"] button', (b) => b.map((x) => x.dataset.testid));
+  check(['tutorial-restart', 'tutorial-home', 'tutorial-play'].every((x) => done.includes(x)), `${L}: completed: run, group, opening meld, add, rework, joker, draw and going out (${done.join(', ')})`);
+  await page.screenshot({ path: `${OUT}tutorial-done-1440x900.png` });
+  await page.click('[data-testid="tutorial-restart"]');
+  await waitStep('welcome');
+  const rack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+  check(rack === 15 && onTable === 0, `${L}: Restart deals the same hand again (${rack} tiles, table ${onTable})`);
+  await page.click('[data-testid="quit"]');
+  await page.waitForSelector('[data-testid="home"]');
+  check(true, `${L}: it can be left at any time (Quit returns home)`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  // Phone width: the step panel, the glowing tiles and the drag all work at 390x844.
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const perrors = [];
+  phone.on('pageerror', (e) => perrors.push(e.message));
+  await phone.goto(BASE);
+  await phone.click('[data-testid="tutorial"]');
+  await phone.click('[data-testid="tutorial-next"]');
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+  const at = await freeSpot(phone, 3);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(phone, `[data-tile="${id}"]`, at.r, at.c + k);
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'group');
+  const fits = await phone.evaluate(() => {
+    const p = document.querySelector('[data-testid="tutorial-step"]').getBoundingClientRect();
+    const lines = [...document.querySelectorAll('[data-testid="tutorial-step"] button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length;
+    return { inside: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, lines, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.inside && fits.lines === 0 && fits.sw <= 390, `${L} 390x844: the step panel fits and its buttons do not wrap (${JSON.stringify(fits)})`);
+  await phone.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await phone.screenshot({ path: `${OUT}tutorial-step-390x844.png` });
+  check(perrors.length === 0, `${L} 390x844: no page errors ${perrors.join(' | ')}`);
+  await phone.close();
 }
 
 await browser.close();

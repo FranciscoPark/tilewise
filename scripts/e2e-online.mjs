@@ -141,6 +141,150 @@ const tableSets = (page) => page.$$eval('[data-testid="board"] [data-testid="set
 /** A free spot (row with nothing in it) below everything on the table. */
 const freeRow = (page) => page.$$eval('[data-testid="board"] [data-testid="set"]', (els) => els.reduce((m, e) => Math.max(m, Number(e.dataset.pos.split('-')[0]) + 2), 1));
 
+/**
+ * E2E_ONLY=hints,review (or a list with main) runs only those sections; "main" is the long game below.
+ * The default runs everything. Sections after "main" are functions so they can also run on their own.
+ */
+const ONLY = process.env.E2E_ONLY;
+const want = (name) => !ONLY || ONLY.split(',').includes(name);
+async function finish() {
+  await browser.close();
+  server.kill();
+  const failed = results.filter((r) => r.startsWith('FAIL'));
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed. Screenshots in ${OUT}`);
+  process.exit(failed.length ? 1 : 0);
+}
+
+// ------------------------------------------------------------------ hints: 3 per player per round, counted by the server
+async function hintsSection() {
+  const L = 'online hints';
+  const h = await player('Hana', { width: 1440, height: 900 });
+  const page = h.page;
+  await page.goto(BASE);
+  await page.click('[data-testid="mode-friends"]');
+  await page.fill('[data-testid="name"]', 'Hana');
+  await page.click('[data-testid="create-room"]');
+  await page.waitForSelector('[data-testid="lobby"]');
+  const hcode = (await page.textContent('[data-testid="room-code-display"]')).trim();
+  await page.click('[data-testid="lobby-count-2"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+  await page.click('[data-testid="lobby-start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const left = () => page.$eval('[data-testid="hints-left"]', (e) => Number(e.dataset.left));
+  check((await left()) === 3, `${L}: the Hint button shows 3 hints left at the start (${await left()})`);
+  /** On Hana's turn: press Hint, wait for the hint, then draw. */
+  async function useHint(n, { shot } = {}) {
+    await waitMyTurn(page, 30000);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
+    await page.waitForFunction((n) => Number(document.querySelector('[data-testid="hints-left"]')?.dataset.left) === 3 - n, n, { timeout: 10000 });
+    const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const glowing = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    const rack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(kind === 'draw' ? glowing.length === 0 : glowing.length > 0 && glowing.every((x) => rack.includes(x)), `${L}: hint ${n} shown (${kind}${glowing.length ? `: ${glowing.join(' ')}` : ''}), ${3 - n} left`);
+    if (shot) {
+      await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
+      await page.screenshot({ path: `${OUT}${shot}` });
+    }
+    // Asking again on the same turn shows the same hint without using another one.
+    await page.click('[data-testid="hint-close"]');
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    check((await left()) === 3 - n, `${L}: hiding and showing hint ${n} again on the same turn uses no hint (${await left()} left)`);
+    const turn = await turnOf(page);
+    await page.click('[data-testid="draw"]');
+    await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn);
+  }
+  await useHint(1, { shot: 'online-hint-1440x900.png' });
+  await useHint(2);
+  // A reload keeps the count (the server holds it).
+  await page.reload();
+  await page.waitForSelector('[data-testid="game"]');
+  await page.waitForSelector('[data-testid="hints-left"]');
+  check((await left()) === 1, `${L}: after a page reload the button still shows 1 hint left (${await left()})`);
+  await useHint(3);
+  await waitMyTurn(page, 30000);
+  const disabled = await page.$eval('[data-testid="hint"]', (b) => b.disabled);
+  check((await left()) === 0 && disabled, `${L}: at 0 the Hint button is disabled (left ${await left()}, disabled ${disabled})`);
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
+  await page.screenshot({ path: `${OUT}online-hints-0-1440x900.png` });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  const lines = await page.$eval('[data-testid="hint"] span', (e) => e.getClientRects().length);
+  check(lines === 1, `${L}: at 390x844 the Hint label does not wrap (${lines} line)`);
+  await page.screenshot({ path: `${OUT}online-hints-0-390x844.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // After another reload, a 4th hint sent straight over the socket (bypassing the disabled button) is refused by the server.
+  await page.reload();
+  await page.waitForSelector('[data-testid="game"]');
+  await waitMyTurn(page, 30000);
+  check((await left()) === 0 && (await page.$eval('[data-testid="hint"]', (b) => b.disabled)), `${L}: after a reload at 0 the button is still disabled`);
+  const refused = await page.evaluate(
+    ({ code }) =>
+      new Promise((resolve) => {
+        const token = localStorage.getItem(`tilewise.seat.${code}`);
+        const ws = new WebSocket(`ws://${location.host}/ws`);
+        let turn = null;
+        ws.onopen = () => ws.send(JSON.stringify({ t: 'join', room: code, name: 'Hana', token }));
+        ws.onmessage = (ev) => {
+          const m = JSON.parse(ev.data);
+          if (m.t === 'room' && turn === null && m.room.game) {
+            turn = m.room.game.turn;
+            ws.send(JSON.stringify({ t: 'hint', turn }));
+          } else if (m.t === 'error') resolve(m.code);
+          else if (m.t === 'room' && m.room.hints.hint) resolve(`granted (${m.room.hints.left} left)`);
+        };
+        setTimeout(() => resolve('no answer'), 8000);
+      }),
+    { code: hcode },
+  );
+  check(refused === 'no-hints', `${L}: the server refuses a 4th hint sent from the client directly (${refused})`);
+  check(h.errors.length === 0, `${L}: no page errors ${h.errors.join(' | ')}`);
+  await h.ctx.close();
+}
+
+// ------------------------------------------------------------------ post-game review, online: only after the round, only your own racks
+async function reviewSection() {
+  const L = 'online review';
+  const r = await player('Rui', { width: 1440, height: 900 });
+  const page = r.page;
+  await page.goto(BASE);
+  await page.click('[data-testid="mode-friends"]');
+  await page.fill('[data-testid="name"]', 'Rui');
+  await page.click('[data-testid="create-room"]');
+  await page.waitForSelector('[data-testid="lobby"]');
+  await page.click('[data-testid="lobby-count-2"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+  await page.click('[data-testid="lobby-start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const seat = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.seat));
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 300000 });
+  const early = r.frames.filter((f) => f.startsWith('{"t":"review"'));
+  check(early.length === 0 && !(await page.$('[data-testid="review-screen"]')), `${L}: nothing about the review is sent or opened before it is asked for`);
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]', { timeout: 15000 });
+  const frame = r.frames.find((f) => f.startsWith('{"t":"review"'));
+  const review = frame ? JSON.parse(frame).review : null;
+  const racks = review ? review.steps.filter((x) => x.rack) : [];
+  check(!!review && racks.length > 0 && racks.every((x) => x.seat === seat), `${L}: the review carries racks only for your own turns (${racks.length} of ${review?.steps.length} steps, all seat ${seat})`);
+  const total = await page.$eval('[data-testid="review-pos"]', (e) => Number(e.textContent.match(/of (\d+)/)[1]));
+  check(total === review?.steps.length, `${L}: the review steps through every turn (${total})`);
+  await page.click('[data-testid="review-next"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '1');
+  await page.click('[data-testid="review-close"]');
+  await page.waitForSelector('[data-testid="results"]');
+  check(true, `${L}: Next steps on and Close returns to the results`);
+  check(r.errors.length === 0, `${L}: no page errors ${r.errors.join(' | ')}`);
+  await r.ctx.close();
+}
+
+if (!want('main')) {
+  if (want('hints')) await hintsSection();
+  if (want('review')) await reviewSection();
+  await finish();
+}
+
 // ------------------------------------------------------------------ server banner
 check(/Same Wi-Fi:\s+http:\/\/\d+\.\d+\.\d+\.\d+:(\d+)/.test(printed) || printed.includes('no network address'), `server prints a LAN URL (${(printed.match(/Same Wi-Fi:\s+(\S+)/) ?? [])[1]})`);
 
@@ -778,6 +922,9 @@ for (const p of [ana, ben, cy]) {
   }
   host2.kill();
 }
+
+if (want('hints')) await hintsSection();
+if (want('review')) await reviewSection();
 
 await browser.close();
 server.kill();

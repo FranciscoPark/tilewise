@@ -106,10 +106,12 @@ These are the rules as the game implements them.
 
 ## Features
 
+- **Tutorial.** **Tutorial** on the home screen starts a guided first game whenever you like (nothing forces it on you). It runs on the real table against a scripted opponent with a fixed deal, and walks through runs, groups, the opening meld, adding to and reworking table sets, the joker, drawing, ending a turn and going out. Each step says what to do, points at the tiles, and moves on once you have done it on the table. **Restart** deals the same hand again; **Quit** leaves at any time.
 - **Free-placement table.** The table is a grid of tile-sized cells. Drop a tile on an empty cell to start a set, next to a set to extend it, or on a tile to insert it there. Tiles that touch form one set, and an empty cell separates sets. A tile dropped into the one-cell gap between two sets joins them if that makes one valid set; otherwise it joins the set on the side of the cell you dropped it on. Drag the bar above a set to move the whole set.
 - **Auto-fit that only changes spacing.** With **Auto** on (the default), ending a turn tidies a table that has outgrown the shared 20 x 6 area, but only by changing spacing: every set keeps its row, its place in the row and its tiles. Gaps shrink and empty rows go away. If that is still not enough, the tiles get smaller on your screen. Everyone sees the same arrangement.
 - **Two-row rack.** Place tiles in any slot and leave gaps to plan your sets. The arrangement stays for the whole round. **789** sorts by colour and number (runs), **777** by number and colour (groups).
 - **Multi-select.** Click or tap tiles, Shift-click a range, Ctrl/Cmd-click to add, or drag a box around tiles. Dragging one selected tile moves the whole block.
+- **Hints.** On your turn, **Hint** shows a move you can make now: the tiles to play glow on your rack, the table sets they change are outlined, and a panel shows the sets you end up with. It does not play the move for you. When there is no move it says so and points at Draw. The move comes from the Hard computer player's search, sees only your own rack and the table, and is checked like any turn. Solo hints are unlimited; online each player gets 3 per round, counted by the server, so a reload or reconnect does not reset them.
 - **Step undo.** **Undo move** (Ctrl/Cmd+Z) takes back one action at a time, and Ctrl/Cmd+Shift+Z redoes it. **Undo turn** resets the whole turn.
 - **Clear feedback.** A meter shows the opening meld filling up to 30. Each invalid set gets a short reason under it, and the game tells you why **End turn** is not available yet.
 - **Turn cues and sounds.** When your turn starts, a "Your turn" banner shows for a moment, your rack and card shake briefly and the rack keeps a glowing border. A background tab changes its title. Short sounds play for your turn, a placed tile, a refused move, the last 10 seconds of the timer, and a win or loss. The speaker button mutes them.
@@ -117,6 +119,7 @@ These are the rules as the game implements them.
 - **Following other players.** Tiles another player placed or moved glow for about 3 seconds. The game log in the top bar keeps the whole round.
 - **Reactions.** Online, the reaction button sends one of a few preset emojis or phrases (no free text). They can be hidden from the menu.
 - **Play again.** After a round the results show a scoreboard for the room: each round's score, rounds won and totals. Guests press **I'm ready** and the host deals the next round with the same seats.
+- **Post-game review.** The results offer **Review game** (it never opens by itself). It steps through the finished round turn by turn on the real table, with the tiles each turn put down glowing. On your own turns it points out missed plays: turns where you drew, or played fewer tiles, while a legal move with more of your tiles was available. It only claims a miss when the engine finds that concrete move on that turn's position, and **Show the better move** puts it on the table. Online the review works too: the server records every turn with the mover's rack, but sends each player only the tables and their own racks, and only after the round is over.
 - **Korean and English.** Switch on the home screen or in the in-game menu. The default follows the browser language. Online, every player sees messages in their own language.
 
 ![An invalid set with its reason, and the opening meld meter at 33/30](docs/screenshots/set-reasons.png)
@@ -201,10 +204,12 @@ src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and 
   layout.ts      table grid positions, drops, spacing-only compaction
   bot.ts         Normal computer player
   hardBot.ts     Hard computer player
+  hint.ts        hints: the best legal move from what the player can see
+  review.ts      post-game review: the round turn by turn, missed plays
   levels.ts      the four levels, Beginner/Easy handicaps, think time
   simulate.ts    computer-vs-computer games for the balance report
 src/net/       wire protocol and the per-player view that hides other racks and the pool
-src/ui/        React interface (home, setup, table, lobby, results, i18n)
+src/ui/        React interface (home, setup, table, lobby, results, tutorial, review, i18n)
 server/        Node host: rooms, clocks, computer players, PINs, saving rooms to disk
 scripts/       simulate.ts, e2e.mjs (solo browser check), e2e-online.mjs (online browser check)
 ```
