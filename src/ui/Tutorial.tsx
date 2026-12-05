@@ -144,6 +144,7 @@ export function Tutorial({ name, onExit, onPlay }: { name: string; onExit: () =>
         guide={waiting || last ? null : { tiles: current.tiles ?? [], sets: [], end: current.button === 'end', draw: current.button === 'draw' }}
         coach={coach}
         noAutopilot
+        noPractice
       />
     </div>
   );

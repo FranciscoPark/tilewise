@@ -97,6 +97,17 @@ export const en = {
   'game.selecting': '{count} selected: tap more, or a spot',
   'game.selecting_one': '1 selected: tap more, or a spot',
   'game.clearSelection': 'Clear',
+  'practice.button': 'Practice',
+  'practice.onTitle': 'Try ideas on a private sketch of the table: nothing is sent until you keep it',
+  'practice.offTitle': 'Leave practice and go back to your real turn',
+  'practice.tag': 'Practice sketch: only you see this',
+  'practice.tagShort': 'Sketch, only you see it',
+  'practice.reset': 'Reset',
+  'practice.resetTitle': 'Back to your real turn as it was',
+  'practice.keep': 'Keep this',
+  'practice.keepTitle': 'Make this arrangement your real moves so far',
+  'practice.line': 'Practising: End turn is off and nothing is sent until you keep it',
+  'practice.cantKeep': 'Cannot keep this: {reason}',
 
   /* ---- player cards ---- */
   'card.you': '(you)',

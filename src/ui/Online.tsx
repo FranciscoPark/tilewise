@@ -649,7 +649,9 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
         case 'moveSet':
         case 'undoStep':
         case 'redoStep':
-        case 'undoTurn': {
+        case 'undoTurn':
+        // "Keep this" from practice: checked by the same reducer, then streamed like any other edit.
+        case 'applyWorking': {
           if (!working) return;
           const next = reducer(localState(view, working, undo), a);
           if (next.error) setError({ text: next.error, key: engineErrorKey(next.errorCode), params: next.errorParams });
@@ -775,6 +777,7 @@ function OnlineTable({ conn, room, onLeave }: { conn: Connection; room: RoomView
       onAutoFit={setAutoFit}
       round={room.round}
       cueKey={`tilewise.cue.${room.code}.${view.mySeat}`}
+      practiceKey={turnKey}
       remaining={remaining}
       turnLimit={view.clock ? Math.max(1, Math.round(view.clock.bankMs[view.current] / 1000)) : undefined}
       error={error}

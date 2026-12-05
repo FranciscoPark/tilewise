@@ -2812,3 +2812,77 @@ button.guided {
     opacity: 0;
   }
 }
+
+/* ---- practice mode: a private sketch of your turn ---- */
+/* At the table's bottom edge (new sets go in from the top), stacked above a coach panel when there is one.
+ * Off: one switch at the right; on: a bar with Reset and Keep this. */
+.practice-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.practice-slot > * {
+  pointer-events: auto;
+}
+.practice-slot.on {
+  justify-content: center;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--bg-a92);
+  border: 1px dashed var(--muted);
+}
+.practice-slot button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  font-size: 14px;
+}
+.practice-toggle {
+  background: var(--bg-a85);
+}
+.practice-toggle.on {
+  background: var(--panel);
+  border-color: var(--text);
+}
+.practice-tag {
+  flex-basis: 100%;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.practice-tag .lbl-short {
+  display: none;
+}
+/* Phones: the label goes on its own short line under the buttons. */
+.game.compact .practice-tag {
+  order: 1;
+  font-size: 12px;
+}
+.game.compact .practice-tag .lbl-long {
+  display: none;
+}
+.game.compact .practice-tag .lbl-short {
+  display: inline;
+}
+/* Touch: every practice control is at least 44px. */
+@media (pointer: coarse) {
+  .practice-slot button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+/* The sketched table: a dashed frame and pencil hatching, so it never reads as the real one. */
+.board.sketch {
+  outline: 2px dashed var(--muted);
+  outline-offset: -4px;
+}
+.board.sketch .table-grid {
+  background: repeating-linear-gradient(135deg, var(--sheen-a4) 0 2px, transparent 2px 14px);
+}

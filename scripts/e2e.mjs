@@ -1838,6 +1838,149 @@ if (want('touch')) {
   }
 }
 
+// ---------------------------------------------------------------- practice: a private sketch of your own turn
+const realWorking = (page) => page.evaluate(() => JSON.stringify(window.__tilewise.getState().working));
+const sketching = (page) => page.$eval('[data-testid="board"]', (e) => e.dataset.sketch === 'true');
+/** Every practice control: on screen, label on one line, and (touch) at least 44px. */
+const practiceControls = (page) =>
+  page.$$eval('[data-testid="practice-bar"] button', (els) =>
+    els.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { id: b.dataset.testid, w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, wraps: b.scrollWidth > b.clientWidth + 1 || r.height > 60 };
+    }),
+  );
+
+async function practiceDemo(page, label, vw, vh, { touch = false, shots = false, lang = 'en' } = {}) {
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: `practice-${vw}` });
+  // A turn timer: it keeps running (and showing) while you practise.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    T.replace({ ...T.getState(), turnTimeLimit: 90 });
+  });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const real0 = await realWorking(page);
+  const slots0 = JSON.stringify(await rackSlots(page));
+  const toggle = '[data-testid="practice-toggle"]';
+  const press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+  check(!!(await page.$(toggle)) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${label}: a Practice switch is offered on your turn`);
+  await press(toggle);
+  const endOff = await page.isDisabled('[data-testid="end-turn"]');
+  const drawOff = await page.isDisabled('[data-testid="draw"]');
+  const tag = await page.textContent('[data-testid="sketch-tag"]').catch(() => '');
+  check((await sketching(page)) && endOff && drawOff && tag.length > 0 && (await page.getAttribute(toggle, 'aria-pressed')) === 'true', `${label}: Practice on marks the table as a sketch ("${tag.trim()}"), End turn and Draw are off`);
+
+  // Try anything, even before the opening meld: take a table tile and build a run.
+  const cell = await freeCell(page);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  await dragToCell(page, boardTileSel('amber.3.1'), cell.r + 2, cell.c);
+  const sketched = await tableSets(page);
+  const keepBlocked = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block }));
+  const line = await page.textContent('[data-testid="practice-line"]').catch(() => '');
+  check(sketched.some((x) => x.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1') && (await realWorking(page)) === real0, `${label}: moves in the sketch change nothing in the real game (${sketched.length} sets on the sketch)`);
+  check(keepBlocked.off && keepBlocked.block === 'touch-before-meld' && line.length > 0, `${label}: Keep this is refused while the sketch touches the table before the opening meld (${keepBlocked.block}: "${line.trim()}")`);
+  const timer1 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  if (shots) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${OUT}practice-sketch-${lang}-${vw}x${vh}.png` });
+  }
+  // Reset: exactly the real turn again, rack slots included.
+  await press('[data-testid="practice-reset"]');
+  check((await sketching(page)) && JSON.stringify(await tableSets(page)) === JSON.stringify([{ pos: '0-0', tiles: ['amber.1.1', 'amber.2.1', 'amber.3.1'], invalid: false }]) && JSON.stringify(await rackSlots(page)) === slots0, `${label}: Reset restores the exact real table and rack, still in practice`);
+  // Practice off does the same.
+  await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+  await press(toggle);
+  check(!(await sketching(page)) && (await realWorking(page)) === real0 && JSON.stringify(await rackSlots(page)) === slots0 && !(await page.$(boardTileSel('coral.5.1'))), `${label}: turning Practice off restores the exact real state`);
+  await page.waitForTimeout(1100);
+  const timer2 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  check(timer1 !== null && timer2 !== null && Number(timer2) < Number(timer1), `${label}: the turn timer kept running and showing through practice (${timer1} -> ${timer2})`);
+
+  // Keep this: a legal sketch becomes the real moves so far (one step Undo move takes back).
+  await press(toggle);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  const sketch = JSON.stringify(await tableSets(page));
+  const canKeep = !(await page.isDisabled('[data-testid="practice-keep"]'));
+  await press('[data-testid="practice-keep"]');
+  const w = JSON.parse(await realWorking(page));
+  check(canKeep && !(await sketching(page)) && JSON.stringify(await tableSets(page)) === sketch && w.table.some((s) => s.join() === 'teal.10.1,teal.11.1,teal.12.1') && !w.rack.includes('teal.10.1'), `${label}: Keep this makes the sketched run the real turn so far and leaves practice`);
+  await press('[data-testid="undo-move"]');
+  check((await realWorking(page)) === real0, `${label}: Undo move takes the kept sketch back in one step`);
+  if (touch) {
+    await press(toggle);
+    const ctl = await practiceControls(page);
+    check(ctl.length === 3 && ctl.every((c) => c.h >= 44 && c.w >= 44 && c.inside && !c.wraps), `${label}: practice controls are 44px or more, on screen, labels on one line (${ctl.map((c) => `${c.id} ${c.w}x${c.h}${c.inside ? '' : ' OUT'}${c.wraps ? ' WRAP' : ''}`).join(', ')})`);
+    await press(toggle);
+  } else {
+    const ctl = await practiceControls(page);
+    check(ctl.length === 1 && ctl.every((c) => c.inside && !c.wraps), `${label}: the Practice switch is on screen on one line (${JSON.stringify(ctl)})`);
+  }
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(docW <= vw, `${label}: no horizontal page scroll (${docW}px)`);
+}
+
+if (want('practice')) {
+  for (const [vw, vh, touch, lang] of [
+    [1440, 900, false, 'en'],
+    [390, 844, true, 'en'],
+    [320, 700, true, 'en'],
+    [390, 844, true, 'ko'],
+    [1440, 900, false, 'ko'],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', ...(touch ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) });
+    if (lang === 'ko') await ctx.addInitScript(() => localStorage.setItem('tilewise.lang', 'ko'));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const L = `practice ${lang} ${vw}x${vh}`;
+    if (lang === 'ko') {
+      // Korean: the same controls, labels on one line.
+      // stageTurn waits for the English status line; stage the same way and wait for the switch instead.
+      await openSolo(page, `${BASE}/?seed=practice-ko&speed=relaxed`);
+      await page.click('[data-testid="count-2"]');
+      await page.click('[data-testid="start"]');
+      await page.waitForSelector('[data-testid="game"]');
+      await page.evaluate(() => {
+        const T = window.__tilewise;
+        const E = window.__engine;
+        const s = T.getState();
+        const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+        const table = [['amber.1.1', 'amber.2.1', 'amber.3.1']];
+        const used = new Set([...rack, ...table.flat()]);
+        const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+        const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: true }));
+        const l = E.arrangeTable(table, { table: [], pos: [] });
+        T.replace({ ...s, players, pool: all.slice(14), current: 0, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+      });
+      await page.waitForSelector('[data-testid="practice-toggle"]', { timeout: 10000 });
+      await (touch ? page.tap('[data-testid="practice-toggle"]') : page.click('[data-testid="practice-toggle"]'));
+      await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+      const ctl = await practiceControls(page);
+      const text = await page.textContent('[data-testid="practice-bar"]');
+      check(/연습/.test(text) && ctl.length === 3 && ctl.every((c) => c.inside && !c.wraps && (!touch || c.h >= 44)), `${L}: Korean practice bar fits, labels on one line ("${text.trim()}"; ${ctl.map((c) => `${c.w}x${c.h}`).join(' ')})`);
+      await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+      await page.screenshot({ path: `${OUT}practice-sketch-ko-${vw}x${vh}.png` });
+    } else await practiceDemo(page, L, vw, vh, { touch, shots: true, lang });
+    check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Not on other players' turns, and not in the tutorial (its steps expect specific moves).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`${BASE}/?seed=practice-off&speed=relaxed`);
+    await page.click('[data-testid="mode-solo"]');
+    await page.click('[data-testid="count-4"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 60000 });
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: no Practice switch while another player is moving');
+    await page.goto(BASE);
+    await page.click('[data-testid="tutorial"]');
+    await page.click('[data-testid="tutorial-next"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: the tutorial steps offer no Practice switch');
+    await page.close();
+  }
+}
+
 // ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
 async function cardColours(vw, vh, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });

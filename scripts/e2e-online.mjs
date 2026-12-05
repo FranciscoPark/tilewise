@@ -307,9 +307,106 @@ async function reviewSection() {
   await r.ctx.close();
 }
 
+// ------------------------------------------------------------------ practice: a private sketch of your turn, online
+async function practiceSection() {
+  const L = 'online practice';
+  // Quick reconnects, and a handle on the page's socket so the check can drop it like a network change.
+  const net = () => {
+    window.__TILEWISE_NET__ = { pingEvery: 1000, pongWithin: 1500, connectWithin: 1500, maxBackoff: 500, giveUpAfter: 60000 };
+    const W = window.WebSocket;
+    window.__socks = [];
+    window.WebSocket = class extends W {
+      constructor(...a) {
+        super(...a);
+        window.__socks.push(this);
+      }
+    };
+  };
+  const pia = await player('Pia', { width: 1440, height: 900 });
+  const quinn = await player('Quinn', { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  for (const p of [pia, quinn]) await p.ctx.addInitScript(net);
+  await pia.page.goto(BASE);
+  await pia.page.click('[data-testid="mode-friends"]');
+  await pia.page.fill('[data-testid="name"]', 'Pia');
+  await pia.page.click('[data-testid="create-room"]');
+  await pia.page.waitForSelector('[data-testid="lobby"]');
+  const pcode = (await pia.page.textContent('[data-testid="room-code-display"]')).trim();
+  await quinn.page.goto(`${BASE}/?room=${pcode}`);
+  await quinn.page.fill('[data-testid="name"]', 'Quinn');
+  await quinn.page.click('[data-testid="join-room"]');
+  await quinn.page.waitForSelector('[data-testid="lobby"]');
+  await setLobbyBox(pia.page, '[data-testid="lobby-bots"]', false);
+  await pia.page.selectOption('[data-testid="lobby-timer"]', '90');
+  await pia.page.click('[data-testid="lobby-count-2"]');
+  await pia.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+  await pia.page.click('[data-testid="lobby-start"]');
+  for (const p of [pia, quinn]) await p.page.waitForSelector('[data-testid="game"]');
+  await Promise.race([waitMyTurn(pia.page, 15000), waitMyTurn(quinn.page, 15000)]);
+  const mover = (await isMyTurn(pia.page)) ? pia : quinn;
+  const other = mover === pia ? quinn : pia;
+  const size = mover === pia ? '1440x900' : '390x844';
+  const page = mover.page;
+  await waitMyTurn(page, 15000);
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const toggle = '[data-testid="practice-toggle"]';
+  const press = (sel) => (mover === quinn ? page.tap(sel) : page.click(sel));
+  const sketching = (pg) => pg.$eval('[data-testid="board"]', (e) => e.dataset.sketch === 'true');
+  const has = (pg, where, id) => pg.$(`[data-testid="${where}"] [data-tile="${id}"]`).then((e) => !!e);
+  const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
+  const row = await freeRow(page);
+  check(!!(await other.page.$(toggle)) === false && !!(await page.$(toggle)), `${L}: only ${mover.name}, whose turn it is, gets the Practice switch`);
+
+  // Practice on: a tile goes onto the sketch; the other player sees nothing of it, over the wire or on screen.
+  await press(toggle);
+  const n0 = other.frames.length;
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, row, 2);
+  await page.waitForTimeout(1200);
+  const onSketch = await has(page, 'board', id);
+  const leaked = other.frames.slice(n0).filter((f) => f.includes(id)).length;
+  check((await sketching(page)) && onSketch && !(await has(other.page, 'board', id)) && leaked === 0 && !(await other.page.$('[data-testid="board"].live')), `${L}: ${mover.name}'s sketched move (${id}) never reaches ${other.name} (${leaked} frames mention it, no live rearrangement shown)`);
+  check(await page.isDisabled('[data-testid="end-turn"]'), `${L}: End turn is unavailable while practising`);
+  const myClock1 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  const theirClock1 = await other.page.$eval(`[data-testid="opp-${await page.$eval('[data-testid="game"]', (e) => e.dataset.seat)}"] .timer`, (e) => e.textContent).catch(() => null);
+  await page.screenshot({ path: `${OUT}online-practice-${size}.png` });
+  await page.waitForTimeout(1100);
+  const myClock2 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  check(myClock1 !== null && Number(myClock2) < Number(myClock1) && theirClock1 !== null, `${L}: the turn timer keeps running and showing during practice (${myClock1} -> ${myClock2}; ${other.name} sees ${theirClock1})`);
+
+  // Reset: the real turn again.
+  await press('[data-testid="practice-reset"]');
+  check((await sketching(page)) && (await has(page, 'rack', id)) && !(await has(page, 'board', id)), `${L}: Reset puts ${id} back on the rack`);
+
+  // A reconnect in the middle of practice: back to the real (server) state, cleanly.
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, row, 2);
+  await page.evaluate(() => window.__socks.at(-1).close());
+  const shown = await page.waitForSelector('[data-testid="reconnecting"]', { timeout: 5000 }).then(() => true, () => false);
+  await page.waitForSelector('[data-testid="net-banner"]', { state: 'detached', timeout: 15000 });
+  await waitMyTurn(page, 5000);
+  const [mine, theirs] = await Promise.all([tableSets(page), tableSets(other.page)]);
+  check(shown && !(await sketching(page)) && (await has(page, 'rack', id)) && JSON.stringify(mine) === JSON.stringify(theirs) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${L}: a reconnect during practice returns ${mover.name} to the real turn (sketch gone, ${id} on the rack, same table as ${other.name})`);
+
+  // Keep this: now the move is real and streams to the other player like any other.
+  await press(toggle);
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, row, 2);
+  await press('[data-testid="practice-keep"]');
+  const arrived = await other.page.waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id, { timeout: 5000 }).then(() => true, () => false);
+  check(!(await sketching(page)) && arrived, `${L}: after Keep this, ${other.name} sees ${id} on the table (the server got it)`);
+  // Undo turn and draw: the turn passes as usual.
+  const turn = await turnOf(page);
+  await press('[data-testid="undo"]');
+  await other.page.waitForFunction((id) => !document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), id, { timeout: 5000 }).catch(() => {});
+  await press('[data-testid="draw"]');
+  await other.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 10000 });
+  check(!(await has(other.page, 'board', id)), `${L}: Undo turn and Draw still work after keeping a sketch; the turn passes`);
+  check(pia.errors.length === 0 && quinn.errors.length === 0, `${L}: no page errors ${[...pia.errors, ...quinn.errors].join(' | ')}`);
+  await pia.ctx.close();
+  await quinn.ctx.close();
+}
+
 if (!want('main')) {
   if (want('hints')) await hintsSection();
   if (want('review')) await reviewSection();
+  if (want('practice')) await practiceSection();
   if (want('reconnect')) await reconnectChecks();
   await finish();
 }
@@ -954,6 +1051,7 @@ for (const p of [ana, ben, cy]) {
 
 if (want('hints')) await hintsSection();
 if (want('review')) await reviewSection();
+if (want('practice')) await practiceSection();
 // ------------------------------------------------------------------ dropped connections
 if (want('reconnect')) await reconnectChecks();
 await finish();
