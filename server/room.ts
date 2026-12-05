@@ -748,7 +748,10 @@ export class Room {
     const s = this.state;
     if (!s || s.phase !== 'playing' || s.turn !== turn) return;
     this.log(`${s.players[s.current].name} timed out`);
-    this.state = reducer(s, { type: 'timeout', elapsedMs: this.elapsed() });
+    // The timer can fire a millisecond before Date.now() reaches the deadline; the turn still
+    // ran until the deadline, so an emptied chess-clock bank is charged in full.
+    const untilDeadline = this.deadline?.turn === turn ? (this.deadline.at - this.turnStartedAt) / this.opts.timeScale : 0;
+    this.state = reducer(s, { type: 'timeout', elapsedMs: Math.max(this.elapsed(), untilDeadline) });
     this.afterMove();
   }
 
