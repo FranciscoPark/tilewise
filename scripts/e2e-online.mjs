@@ -447,14 +447,15 @@ check(!anaRack.some((t) => benBoard.includes(t)), 'Ben\'s screen shows none of A
 // The game log panel holds the whole round so far (newest first); the top bar keeps the last three.
 {
   await ben.page.click('[data-testid="log-open"]');
-  // Autoplay keeps the game moving: wait until a dozen turns are logged, then read the log and the turn in one pass.
-  await ben.page.waitForFunction(() => document.querySelectorAll('[data-testid="log-entry"]').length >= 12, null, { timeout: 30000 }).catch(() => {});
+  // The game is paused on Ana's turn (her autoplay is off), so the log holds exactly the finished turns:
+  // read the entries and the turn in one pass, and expect one entry per turn from turn 1, at least a full round of six.
   const { entries, turnNow } = await ben.page.evaluate(() => ({
     entries: [...document.querySelectorAll('[data-testid="log-entry"]')].map((x) => x.textContent),
     turnNow: Number(document.querySelector('[data-testid="game"]').dataset.turn),
   }));
-  const firstTurn = Number((entries[entries.length - 1].match(/Turn (\d+)/) ?? [])[1]);
-  check(entries.length >= 12 && firstTurn === 1 && Number((entries[0].match(/Turn (\d+)/) ?? [])[1]) >= turnNow - 1, `Ben's log panel lists all ${entries.length} turns, newest first (turn ${turnNow} back to ${firstTurn})`);
+  const turnNo = (s) => Number((s?.match(/Turn (\d+)/) ?? [])[1]);
+  const firstTurn = turnNo(entries[entries.length - 1]);
+  check(entries.length === turnNow - 1 && entries.length >= 6 && firstTurn === 1 && turnNo(entries[0]) === turnNow - 1, `Ben's log panel lists all ${entries.length} turns, newest first (turn ${turnNow} back to ${firstTurn})`);
   await ben.page.screenshot({ path: `${OUT}online-log-ben-1280x720.png` });
   await ben.page.click('[data-testid="log-close"]');
 }
