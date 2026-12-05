@@ -7,6 +7,7 @@ import { Friends } from './Friends.tsx';
 import { Home } from './Home.tsx';
 import { Online, type OnlineIntent } from './Online.tsx';
 import { Setup, type Settings } from './Setup.tsx';
+import { Tutorial } from './Tutorial.tsx';
 
 function initialSettings(): Settings {
   const q = new URLSearchParams(location.search);
@@ -26,7 +27,7 @@ function initialSettings(): Settings {
 
 const roomParam = () => new URLSearchParams(location.search).get('room')?.trim().toUpperCase() || '';
 
-type Screen = { kind: 'home' } | { kind: 'solo' } | { kind: 'friends' } | { kind: 'game' } | { kind: 'online'; intent: OnlineIntent };
+type Screen = { kind: 'home' } | { kind: 'solo' } | { kind: 'friends' } | { kind: 'game' } | { kind: 'online'; intent: OnlineIntent } | { kind: 'tutorial' };
 
 /**
  * A /?room=CODE link from a browser that already holds that room's seat token rejoins straight away;
@@ -63,7 +64,7 @@ export function App() {
 
   switch (screen.kind) {
     case 'home':
-      return <Home onSolo={() => setScreen({ kind: 'solo' })} onFriends={() => setScreen({ kind: 'friends' })} />;
+      return <Home onSolo={() => setScreen({ kind: 'solo' })} onFriends={() => setScreen({ kind: 'friends' })} onTutorial={() => setScreen({ kind: 'tutorial' })} />;
     case 'solo':
       return (
         <Setup
@@ -99,5 +100,7 @@ export function App() {
       return <Online key={gameKey} intent={screen.intent} onExit={home} />;
     case 'game':
       return <Game key={gameKey} settings={settings} onQuit={home} />;
+    case 'tutorial':
+      return <Tutorial name={settings.name} onExit={home} onPlay={() => setScreen({ kind: 'solo' })} />;
   }
 }

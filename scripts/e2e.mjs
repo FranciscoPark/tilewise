@@ -502,8 +502,10 @@ async function homeChecks(page, vw, vh) {
   const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
   const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
   check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
-  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle').length);
-  check(others === 0, `${label}: nothing else on the home screen to click besides the language switch and the sound toggle (${others} other controls)`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'tutorial').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch and the sound toggle (${others} other controls)`);
+  const tut = await page.$eval('[data-testid="tutorial"]', (e) => ({ text: e.textContent, lines: e.querySelector('.tutorial-entry-title').getClientRects().length, ...e.getBoundingClientRect().toJSON() }));
+  check(/Tutorial/.test(tut.text) && tut.lines === 1 && tut.y >= solo.y + solo.height && tut.y + tut.height <= vh + 0.5 && tut.x + tut.width <= vw + 0.5, `${label}: a Tutorial entry sits under the two choices, inside the viewport`);
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   check(!hscroll, `${label}: no sideways scroll`);
   await page.screenshot({ path: `${OUT}home-${vw}x${vh}.png` });
@@ -1945,6 +1947,122 @@ if (want('review')) {
   check(true, `${L}: closing the review returns to the results`);
   check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
   await page.close();
+}
+
+/** The first visible table spot with room for `len` tiles and an empty cell on each side (and the rows around it free). */
+const freeSpot = (page, len) =>
+  page.evaluate((len) => {
+    const g = document.querySelector('[data-testid="table-grid"]');
+    const taken = new Set();
+    for (const s of document.querySelectorAll('[data-testid="board"] [data-testid="set"]')) {
+      const [r, c] = s.dataset.pos.split('-').map(Number);
+      const n = s.querySelectorAll('[data-tile]').length;
+      for (let k = -1; k <= n; k++) taken.add(`${r},${c + k}`);
+    }
+    const rows = Number(g.dataset.rows);
+    const cols = Number(g.dataset.cols);
+    for (let r = 0; r < rows; r++)
+      for (let c = 1; c + len < cols; c++) {
+        let ok = true;
+        for (let k = -1; k <= len && ok; k++) ok = !taken.has(`${r},${c + k}`);
+        if (ok) return { r, c };
+      }
+    return null;
+  }, len);
+
+if (want('tutorial')) {
+  const L = 'tutorial';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const stepNow = () => page.$eval('[data-testid="tutorial-screen"]', (e) => e.dataset.step);
+  const waitStep = (id, timeout = 15000) => page.waitForFunction((id) => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === id, id, { timeout });
+  const glowing = () => page.$$eval('[data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
+  /** Lay `tiles` (from the rack or the table) side by side at a free spot. */
+  const lay = async (tiles) => {
+    const at = await freeSpot(page, tiles.length);
+    for (const [k, id] of tiles.entries()) await dragToCell(page, `[data-tile="${id}"]`, at.r, at.c + k);
+  };
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  check((await stepNow()) === 'welcome', `${L}: the Tutorial entry on the home screen opens the guided game`);
+  await page.click('[data-testid="tutorial-next"]');
+  await waitStep('run');
+  const runGlow = await glowing();
+  check(JSON.stringify(runGlow) === JSON.stringify(['teal.10.1', 'teal.11.1', 'teal.12.1']), `${L}: the run step points at the tiles to play (${runGlow.join(' ')})`);
+  await lay(['teal.10.1', 'teal.11.1', 'teal.12.1']);
+  await waitStep('group');
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}tutorial-step-1440x900.png` });
+  check(true, `${L}: building the run on the real table moves on to the group step`);
+  await lay(['coral.9.1', 'amber.9.1', 'plum.9.1']);
+  await waitStep('meld');
+  check(await page.$eval('[data-testid="end-turn"]', (b) => b.classList.contains('guided') && !b.disabled), `${L}: the opening meld step points at End turn, which is ready`);
+  await page.click('[data-testid="end-turn"]');
+  check((await page.textContent('[data-testid="tutorial-text"]')).includes('is playing'), `${L}: during the opponent's turn the panel says so`);
+  await waitStep('add');
+  await myTurn(page);
+  // Add teal 13 to the end of the teal run.
+  const sets = await tableSets(page);
+  const run = sets.find((x) => x.tiles.includes('teal.12.1'));
+  const [rr, rc] = run.pos.split('-').map(Number);
+  await dragToCell(page, '[data-testid="rack"] [data-tile="teal.13.1"]', rr, rc + run.tiles.length);
+  await waitStep('rework');
+  // Take amber 13 off the opponent's run and group it with coral 13 and plum 13.
+  await lay(['amber.13.1', 'coral.13.1', 'plum.13.1']);
+  await waitStep('commit');
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('joker');
+  await myTurn(page);
+  await lay(['coral.5.1', 'J.1', 'coral.7.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('draw');
+  await myTurn(page);
+  check(await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided')), `${L}: the drawing step points at the Draw button`);
+  await page.click('[data-testid="draw"]');
+  await waitStep('win');
+  await myTurn(page);
+  await lay(['plum.1.1', 'plum.2.1', 'plum.3.1', 'plum.4.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('finish');
+  const done = await page.$$eval('[data-testid="tutorial-step"] button', (b) => b.map((x) => x.dataset.testid));
+  check(['tutorial-restart', 'tutorial-home', 'tutorial-play'].every((x) => done.includes(x)), `${L}: completed: run, group, opening meld, add, rework, joker, draw and going out (${done.join(', ')})`);
+  await page.screenshot({ path: `${OUT}tutorial-done-1440x900.png` });
+  await page.click('[data-testid="tutorial-restart"]');
+  await waitStep('welcome');
+  const rack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+  check(rack === 15 && onTable === 0, `${L}: Restart deals the same hand again (${rack} tiles, table ${onTable})`);
+  await page.click('[data-testid="quit"]');
+  await page.waitForSelector('[data-testid="home"]');
+  check(true, `${L}: it can be left at any time (Quit returns home)`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  // Phone width: the step panel, the glowing tiles and the drag all work at 390x844.
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const perrors = [];
+  phone.on('pageerror', (e) => perrors.push(e.message));
+  await phone.goto(BASE);
+  await phone.click('[data-testid="tutorial"]');
+  await phone.click('[data-testid="tutorial-next"]');
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+  const at = await freeSpot(phone, 3);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(phone, `[data-tile="${id}"]`, at.r, at.c + k);
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'group');
+  const fits = await phone.evaluate(() => {
+    const p = document.querySelector('[data-testid="tutorial-step"]').getBoundingClientRect();
+    const lines = [...document.querySelectorAll('[data-testid="tutorial-step"] button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length;
+    return { inside: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, lines, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.inside && fits.lines === 0 && fits.sw <= 390, `${L} 390x844: the step panel fits and its buttons do not wrap (${JSON.stringify(fits)})`);
+  await phone.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await phone.screenshot({ path: `${OUT}tutorial-step-390x844.png` });
+  check(perrors.length === 0, `${L} 390x844: no page errors ${perrors.join(' | ')}`);
+  await phone.close();
 }
 
 await browser.close();

@@ -106,6 +106,7 @@ These are the rules as the game implements them.
 
 ## Features
 
+- **Tutorial.** **Tutorial** on the home screen starts a guided first game whenever you like (nothing forces it on you). It runs on the real table against a scripted opponent with a fixed deal, and walks through runs, groups, the opening meld, adding to and reworking table sets, the joker, drawing, ending a turn and going out. Each step says what to do, points at the tiles, and moves on once you have done it on the table. **Restart** deals the same hand again; **Quit** leaves at any time.
 - **Free-placement table.** The table is a grid of tile-sized cells. Drop a tile on an empty cell to start a set, next to a set to extend it, or on a tile to insert it there. Tiles that touch form one set, and an empty cell separates sets. A tile dropped into the one-cell gap between two sets joins them if that makes one valid set; otherwise it joins the set on the side of the cell you dropped it on. Drag the bar above a set to move the whole set.
 - **Auto-fit that only changes spacing.** With **Auto** on (the default), ending a turn tidies a table that has outgrown the shared 20 x 6 area, but only by changing spacing: every set keeps its row, its place in the row and its tiles. Gaps shrink and empty rows go away. If that is still not enough, the tiles get smaller on your screen. Everyone sees the same arrangement.
 - **Two-row rack.** Place tiles in any slot and leave gaps to plan your sets. The arrangement stays for the whole round. **789** sorts by colour and number (runs), **777** by number and colour (groups).
@@ -208,7 +209,7 @@ src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and 
   levels.ts      the four levels, Beginner/Easy handicaps, think time
   simulate.ts    computer-vs-computer games for the balance report
 src/net/       wire protocol and the per-player view that hides other racks and the pool
-src/ui/        React interface (home, setup, table, lobby, results, i18n)
+src/ui/        React interface (home, setup, table, lobby, results, tutorial, review, i18n)
 server/        Node host: rooms, clocks, computer players, PINs, saving rooms to disk
 scripts/       simulate.ts, e2e.mjs (solo browser check), e2e-online.mjs (online browser check)
 ```

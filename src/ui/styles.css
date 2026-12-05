@@ -2325,3 +2325,51 @@ button.guided {
   padding: 6px 8px;
   font-size: 13px;
 }
+
+/* ------------------------------ tutorial ------------------------------ */
+/* Home: a quieter, full-width entry under the two ways to play. */
+.tutorial-entry {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 10px;
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  text-align: left;
+  transition: border-color 0.15s;
+}
+.tutorial-entry .btn-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+.tutorial-entry-title {
+  font-size: 17px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.tutorial-entry-desc {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: normal;
+}
+.tutorial-entry:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+@media (max-width: 560px) {
+  .tutorial-entry {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .tutorial-entry-desc {
+    grid-column: 1 / -1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-entry {
+    transition: none;
+  }
+}

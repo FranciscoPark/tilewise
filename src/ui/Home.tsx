@@ -1,3 +1,4 @@
+import { CapIcon } from './Hint.tsx';
 import { LANGS, useI18n } from './i18n.ts';
 import { SoundToggle } from './SoundToggle.tsx';
 import { Tile } from './Tile.tsx';
@@ -32,7 +33,7 @@ export function LanguageSwitch({ compact = false }: { compact?: boolean }) {
 }
 
 /** First screen: pick how to play. */
-export function Home({ onSolo, onFriends }: { onSolo: () => void; onFriends: () => void }) {
+export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; onFriends: () => void; onTutorial: () => void }) {
   const { t } = useI18n();
   return (
     <main className="setup" data-testid="home">
@@ -58,6 +59,11 @@ export function Home({ onSolo, onFriends }: { onSolo: () => void; onFriends: () 
             <span className="mode-desc">{t('home.friendsDesc')}</span>
           </button>
         </div>
+        <button className="tutorial-entry guide-btn" data-testid="tutorial" onClick={onTutorial}>
+          <CapIcon />
+          <span className="tutorial-entry-title">{t('home.tutorial')}</span>
+          <span className="tutorial-entry-desc">{t('home.tutorialDesc')}</span>
+        </button>
       </div>
     </main>
   );

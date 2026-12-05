@@ -154,7 +154,7 @@ export interface BoardProps {
   /** sessionStorage key remembering the last "your turn" cue (online: per room and seat), so a reconnect does not repeat it. */
   cueKey?: string | null;
   /** Tiles to point at (a hint, a tutorial step, a missed play): `tiles` glow, `sets` mark the table sets they use. */
-  guide?: { tiles: TileId[]; sets: TileId[]; draw?: boolean } | null;
+  guide?: { tiles: readonly TileId[]; sets: readonly TileId[]; draw?: boolean; end?: boolean } | null;
   /** A panel over the table (tutorial step, hint, review). */
   coach?: ReactNode;
   /** An extra button under the turn buttons (Hint). */
@@ -869,7 +869,7 @@ export function Board(props: BoardProps) {
         <>
         <div className="turn-btns">
           <button
-            className={`primary end-btn ${endReady ? 'ready' : ''}`}
+            className={`primary end-btn ${endReady ? 'ready' : ''} ${props.guide?.end ? 'guided' : ''}`}
             disabled={!endReady}
             onClick={() => dispatch({ type: 'endTurn', compact: autoFit })}
             data-testid="end-turn"

@@ -23,6 +23,16 @@ export function BulbIcon() {
   );
 }
 
+/** A mortarboard: the tutorial's icon. */
+export function CapIcon() {
+  return (
+    <svg className="btn-icon" viewBox="0 0 24 24" aria-hidden>
+      <path d="M2 9l10-5 10 5-10 5z" />
+      <path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5M22 9v6" />
+    </svg>
+  );
+}
+
 /**
  * The Hint button under the turn buttons. `left` (online) shows the hints left and disables it at 0,
  * unless `reshow`: this turn's hint was hidden and can come back without using another.
