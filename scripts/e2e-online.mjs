@@ -447,8 +447,12 @@ check(!anaRack.some((t) => benBoard.includes(t)), 'Ben\'s screen shows none of A
 // The game log panel holds the whole round so far (newest first); the top bar keeps the last three.
 {
   await ben.page.click('[data-testid="log-open"]');
-  const entries = await ben.page.$$eval('[data-testid="log-entry"]', (e) => e.map((x) => x.textContent));
-  const turnNow = await turnOf(ben.page);
+  // Autoplay keeps the game moving: wait until a dozen turns are logged, then read the log and the turn in one pass.
+  await ben.page.waitForFunction(() => document.querySelectorAll('[data-testid="log-entry"]').length >= 12, null, { timeout: 30000 }).catch(() => {});
+  const { entries, turnNow } = await ben.page.evaluate(() => ({
+    entries: [...document.querySelectorAll('[data-testid="log-entry"]')].map((x) => x.textContent),
+    turnNow: Number(document.querySelector('[data-testid="game"]').dataset.turn),
+  }));
   const firstTurn = Number((entries[entries.length - 1].match(/Turn (\d+)/) ?? [])[1]);
   check(entries.length >= 12 && firstTurn === 1 && Number((entries[0].match(/Turn (\d+)/) ?? [])[1]) >= turnNow - 1, `Ben's log panel lists all ${entries.length} turns, newest first (turn ${turnNow} back to ${firstTurn})`);
   await ben.page.screenshot({ path: `${OUT}online-log-ben-1280x720.png` });
