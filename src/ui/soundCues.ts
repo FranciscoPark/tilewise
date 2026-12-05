@@ -1,3 +1,4 @@
+import { type RuleSet, type TileId, analyzeSet } from '../engine/index.ts';
 import { type Cue, play } from './sound.ts';
 
 /**
@@ -20,6 +21,23 @@ export interface SoundSnapshot {
   edits: number;
   /** Identity of the viewer's working table + rack. */
   workingKey: string;
+  /** Keys of the valid sets on the viewer's working table (see validSetKeys). */
+  validSets?: readonly string[];
+  /** Tiles left on the viewer's working rack while it is their turn, else null. */
+  rackLeft?: number | null;
+  /** Counter bumped by the viewer's own rack rearrangements (local only, any time). */
+  rackMoves?: number;
+}
+
+/** One key per valid set of 3+ tiles on a table (its tiles, sorted). */
+export function validSetKeys(table: readonly (readonly TileId[])[], rules: RuleSet): string[] {
+  return table.filter((s) => s.length >= 3 && analyzeSet([...s], rules).valid).map((s) => [...s].sort().join(','));
+}
+
+/** Valid sets in `next` that were not valid (or not there) in `prev`: the sets that just clicked into place. */
+export function newlyValid(prev: readonly string[] | undefined, next: readonly string[] | undefined): string[] {
+  const before = new Set(prev ?? []);
+  return (next ?? []).filter((k) => !before.has(k));
 }
 
 /** Seconds left at which the turn-timer warning sounds. */
@@ -30,7 +48,12 @@ export function cuesBetween(prev: SoundSnapshot | null, next: SoundSnapshot): Cu
   if (!prev) return [];
   const out: Cue[] = [];
   // A tile placed: the viewer moved something and the table actually changed (a refused move does not count).
-  if (next.turnKey !== null && next.turnKey === prev.turnKey && next.edits !== prev.edits && next.workingKey !== prev.workingKey) out.push('place');
+  // One cue per move: the last tile leaving the rack, else a set becoming valid, else the plain click.
+  if (next.turnKey !== null && next.turnKey === prev.turnKey && next.edits !== prev.edits && next.workingKey !== prev.workingKey) {
+    if (prev.rackLeft && next.rackLeft === 0) out.push('lastTile');
+    else if (newlyValid(prev.validSets, next.validSets).length > 0) out.push('snap');
+    else out.push('place');
+  } else if ((next.rackMoves ?? 0) !== (prev.rackMoves ?? 0)) out.push('place');
   // A refused move or End turn: a new error message appears.
   if (next.error && next.error !== prev.error) out.push('invalid');
   // The turn clock crosses 10 s on the viewer's own turn (once per turn).

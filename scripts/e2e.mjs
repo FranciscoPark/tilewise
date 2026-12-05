@@ -1562,6 +1562,90 @@ if (want('sound')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- game feel: tiles settle, sets snap, the last tile's moment
+/** The animation a landed tile / snapped set runs right now: { fx, anim } for the element marked data-fx (null when none). */
+const fxOf = (page, sel) =>
+  page
+    .waitForSelector(sel, { timeout: 2000 })
+    .then((el) => el.evaluate((e) => ({ fx: e.dataset.fx, anim: getComputedStyle(e).animationName })))
+    .catch(() => null);
+async function feelDemo(page, label, { reduced = false } = {}) {
+  const calls = () => page.evaluate(() => window.__soundCalls.map((c) => c.cue));
+  const lastCall = (cue) => page.evaluate((c) => window.__soundCalls.filter((x) => x.cue === c).pop() ?? null, cue);
+  const waitCue = (cue, n = 1) => page.waitForFunction(([c, n]) => window.__soundCalls.filter((x) => x.cue === c).length >= n, [cue, n], { timeout: 5000 }).then(() => true, () => false);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.8.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feel' });
+  await page.evaluate(() => (window.__soundCalls.length = 0));
+  // One tile on an empty cell: it settles (transform/opacity keyframes) and clicks.
+  const t0 = Date.now();
+  await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+  const settle = await fxOf(page, `[data-fx="settle"] [data-tile="teal.10.1"]`).then(() => fxOf(page, `[data-testid="board"] [data-fx="settle"]`));
+  const onTable = !!(await page.$(boardTileSel('teal.10.1')));
+  check(onTable && settle?.fx === 'settle' && (reduced ? settle.anim === 'none' : settle.anim.startsWith('fx-settle')), `${label}: a tile dropped on the table is there at once and ${reduced ? 'does not animate (reduced motion)' : 'settles'} (${JSON.stringify(settle)}, ${Date.now() - t0} ms for the whole drag)`);
+  check((await waitCue('place')) && (await lastCall('place')).played === true, `${label}: and plays the soft "placed" click`);
+  await dragToCell(page, rackTile('teal.11.1'), 3, 3);
+  await page.waitForTimeout(150);
+  // The third tile makes the run valid: one "snap" cue instead of the click, and the set snaps.
+  const before = (await calls()).length;
+  await dragToCell(page, rackTile('teal.12.1'), 3, 4);
+  const snapFx = await fxOf(page, '[data-testid="set"][data-fx="snap"]');
+  await page.waitForTimeout(150);
+  const after = (await calls()).slice(before);
+  check(after.join() === 'snap' && snapFx?.fx === 'snap' && (reduced ? snapFx.anim === 'none' : snapFx.anim.startsWith('fx-snap')), `${label}: the tile that makes a set valid plays one "snap" (no extra click) and the set snaps into line (${after.join()}; ${JSON.stringify(snapFx)})`);
+  // Rearranging the rack: the tile settles in its new slot.
+  const free = (await rackSlots(page)).filter((x) => x.r === 1 && !x.id).pop();
+  await dragTo(page, rackTile('coral.8.1'), `[data-testid="slot-1-${free.c}"]`);
+  const rackFx = await fxOf(page, `[data-testid="slot-1-${free.c}"][data-fx="settle"]`);
+  check(rackFx?.fx === 'settle' && (reduced ? rackFx.anim === 'none' : rackFx.anim.startsWith('fx-settle')), `${label}: a tile moved within the rack settles in its new slot (${JSON.stringify(rackFx)})`);
+  await page.waitForTimeout(150);
+  // The last tile: one distinct moment (cue + bigger landing + a sweep over the empty tray), then End turn shows the results at once.
+  const before2 = (await calls()).length;
+  const coral = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  const [cr, cc] = coral.pos.split('-').map(Number);
+  await dragToCell(page, rackTile('coral.8.1'), cr, cc + 3);
+  const last = await fxOf(page, '[data-testid="board"] [data-fx="last"]');
+  const game = await page.$eval('[data-testid="game"]', (e) => e.dataset.fx).catch(() => null);
+  const sweep = await page.$eval('[data-testid="rack"]', (e) => getComputedStyle(e, '::after').animationName);
+  await page.waitForTimeout(150);
+  const after2 = (await calls()).slice(before2);
+  check(after2.join() === 'lastTile' && last?.fx === 'last' && game === 'last' && (reduced ? last.anim === 'none' && sweep === 'none' : last.anim.startsWith('fx-last') && sweep === 'fx-sweep'), `${label}: playing the last tile plays one "lastTile" cue with a bigger landing and a sweep over the tray (${after2.join()}; ${JSON.stringify(last)}, sweep ${sweep})`);
+  if (!reduced) await page.screenshot({ path: `${OUT}feel-last-tile-1280x720.png` });
+  const t1 = Date.now();
+  await page.click('[data-testid="end-turn"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 });
+  check(Date.now() - t1 < 1500 && (await waitCue('win')), `${label}: End turn then shows the results straight away, with the win cue (${Date.now() - t1} ms)`);
+}
+if (want('feel')) {
+  for (const reduced of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, ...(reduced ? { reducedMotion: 'reduce' } : {}) });
+    await ctx.addInitScript(() => {
+      window.__soundCalls = [];
+      window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await feelDemo(page, `feel${reduced ? ' (reduced motion)' : ''} 1280x720`, { reduced });
+    check(errors.length === 0, `feel${reduced ? ' (reduced motion)' : ''}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Sound off: the new cues are still invoked but silenced.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await ctx.addInitScript(() => {
+    window.__soundCalls = [];
+    window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    localStorage.setItem('tilewise.soundMuted', '1');
+  });
+  const page = await ctx.newPage();
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'amber.9.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feelmute' });
+  for (const [id, c] of [['teal.10.1', 2], ['teal.11.1', 3], ['teal.12.1', 4], ['amber.9.1', 8]]) {
+    await dragToCell(page, rackTile(id), 3, c);
+    await page.waitForTimeout(150);
+  }
+  const heard = await page.evaluate(() => window.__soundCalls.filter((c) => ['place', 'snap', 'lastTile'].includes(c.cue)));
+  check(['place', 'snap', 'lastTile'].every((k) => heard.some((c) => c.cue === k)) && heard.every((c) => c.played === false && c.muted === true), `feel: with sound off the click, snap and last-tile cues are all silenced (${heard.map((c) => `${c.cue}:${c.played}`).join(' ')})`);
+  await ctx.close();
+}
+
 // ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
 async function cardColours(vw, vh, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });

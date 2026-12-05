@@ -29,7 +29,7 @@ import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
 import { useRackLayout } from './useRackLayout.ts';
 import { type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
 import { buzz, cueMemory, myTurnKey, nextCue } from './turnCue.ts';
-import { type SoundSnapshot, emitSoundCues, yourTurnSound } from './soundCues.ts';
+import { type SoundSnapshot, emitSoundCues, newlyValid, validSetKeys, yourTurnSound } from './soundCues.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
 
@@ -57,6 +57,8 @@ export function cellSize(tw: number) {
 /** How long sets glide to new spots after a commit, and how long the last play glows afterwards (ms). */
 const GLIDE_MS = 320;
 const GLOW_MS = 3200;
+/** How long a landed tile, a set that clicked into place, or the last-tile moment stay marked for their animation (ms). */
+const FX_MS = 700;
 const MIN_TW = 16;
 const FIT_MIN_TW = 13;
 const MAX_TW = 56;
@@ -227,20 +229,28 @@ export function Board(props: BoardProps) {
   /* ---------------- moves ---------------- */
   /** Bumped by every table edit the viewer makes (drives the "tile placed" sound). */
   const edits = useRef(0);
+  /** Bumped by every rack rearrangement (a softer "placed" click). */
+  const rackMoves = useRef(0);
+  /** Tiles the viewer's last move carried: they settle where they land once the move is accepted. */
+  const lastMoved = useRef<TileId[]>([]);
   const move = (tile: TileId, to: DropTarget) => {
     edits.current++;
+    lastMoved.current = [tile];
     dispatch({ type: 'move', tile, to });
     clearSelection();
   };
   const moveBlock = (tiles: TileId[], to: DropTarget) => {
     if (tiles.length === 1) return move(tiles[0], to);
     edits.current++;
+    lastMoved.current = tiles;
     dispatch({ type: 'moveMany', tiles: blockOrder(tiles, view.rules), to });
     clearSelection();
   };
   /** A tile lands on a rack slot: a local rearrangement, or a table tile coming back. */
   const toSlot = (tile: TileId, slot: SlotPos) => {
     if (inRack(tile)) {
+      rackMoves.current++;
+      lastMoved.current = [tile];
       place(tile, slot);
       clearSelection();
     } else if (canAct && myTurn) {
@@ -259,9 +269,12 @@ export function Board(props: BoardProps) {
         l = placeInRack(l, x, { r: slot.r, c: Math.min(c, l.cells[0].length - 1) });
       });
       setLayout(l);
+      rackMoves.current++;
+      lastMoved.current = own;
     }
     if (back.length && canAct && myTurn) {
       edits.current++;
+      lastMoved.current = tiles;
       dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
     }
     clearSelection();
@@ -316,6 +329,7 @@ export function Board(props: BoardProps) {
     onSetDrop: (drag, hit) => {
       if (editable && hit.cell) {
         edits.current++;
+        lastMoved.current = drag.tiles;
         dispatch({ type: 'moveSet', set: drag.set, to: hit.cell });
       }
     },
@@ -471,12 +485,33 @@ export function Board(props: BoardProps) {
     mySeat,
     edits: edits.current,
     workingKey: working ? `${working.table.map((x) => x.join(',')).join('|')}/${working.pos.map((p) => `${p.r}.${p.c}`).join(',')}/${working.rack.join(',')}` : '',
+    validSets: working ? validSetKeys(working.table, view.rules) : [],
+    rackLeft: myTurn ? working!.rack.length : null,
+    rackMoves: rackMoves.current,
   };
   const soundPrev = useRef<SoundSnapshot | null>(null);
+  /** Motion that rides along with the landing cues: tiles settle, a set snaps, the last tile gets its moment. */
+  const [fx, setFx] = useState<{ n: number; tiles: Set<TileId>; sets: Set<string>; last: boolean } | null>(null);
   useEffect(() => {
-    if (!props.quiet) emitSoundCues(soundPrev.current, soundNow);
+    if (!props.quiet) {
+      const prev = soundPrev.current;
+      const cues = emitSoundCues(prev, soundNow);
+      const landed = cues.find((c) => c === 'place' || c === 'snap' || c === 'lastTile');
+      if (landed) setFx((f) => ({ n: (f?.n ?? 0) + 1, tiles: new Set(lastMoved.current), sets: new Set(newlyValid(prev?.validSets, soundNow.validSets)), last: landed === 'lastTile' }));
+    }
     soundPrev.current = soundNow;
   });
+  useEffect(() => {
+    if (!fx) return;
+    const id = window.setTimeout(() => setFx(null), FX_MS);
+    return () => window.clearTimeout(id);
+  }, [fx]);
+  /** Class + test marker for a tile wrapper that just landed (two animation names alternate, so back-to-back landings restart). */
+  const fxFor = (id: TileId) => (fx?.tiles.has(id) ? (fx.last ? 'last' : 'settle') : null);
+  const fxClass = (id: TileId) => {
+    const k = fxFor(id);
+    return k ? `fx-${k} ${fx!.n % 2 ? 'fx-alt' : ''}` : '';
+  };
 
   useEffect(() => {
     if (!error) return;
@@ -630,6 +665,7 @@ export function Board(props: BoardProps) {
       data-turn={view.turn}
       data-phase={view.phase}
       data-seat={mySeat}
+      data-fx={fx?.last ? 'last' : undefined}
       onPointerDown={(e) => {
         onPointerDown(e);
         onBandDown(e);
@@ -755,11 +791,13 @@ export function Board(props: BoardProps) {
             const p = tableLayout.pos[i];
             if (!p) return null;
             const lifted = setDrag?.set === i;
+            const snapped = !invalid && !!fx?.sets.size && fx.sets.has([...set].sort().join(','));
             return (
               <div
                 key={set[0]}
-                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''}`}
+                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''} ${snapped ? `fx-snap ${fx!.n % 2 ? 'fx-alt' : ''}` : ''}`}
                 data-set={i}
+                data-fx={snapped ? 'snap' : undefined}
                 data-pos={`${p.r}-${p.c}`}
                 data-testid="set"
                 data-invalid={invalid ? 'true' : undefined}
@@ -773,8 +811,9 @@ export function Board(props: BoardProps) {
                   return (
                     <div
                       key={id}
-                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide}`}
+                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide} ${fxClass(id)}`}
                       data-guide={guide || undefined}
+                      data-fx={fxFor(id) ?? undefined}
                       data-fresh={fresh ? 'true' : undefined}
                       data-glow={glowing ? 'true' : undefined}
                     >
@@ -827,7 +866,7 @@ export function Board(props: BoardProps) {
         </div>
         <div className="rack-wrap">
           <div
-            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''}`}
+            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''} ${fx?.last ? 'fx-out' : ''}`}
             data-drop="rack"
             data-band="rack"
             data-testid="rack"
@@ -844,8 +883,9 @@ export function Board(props: BoardProps) {
                     return (
                       <div
                         key={key}
-                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''}`}
+                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''} ${id ? fxClass(id) : ''}`}
                         data-guide={id && guided.has(id) ? 'guided' : undefined}
+                        data-fx={(id && fxFor(id)) || undefined}
                         data-slot={`${r}-${c}`}
                         data-testid={`slot-${r}-${c}`}
                         onClick={(e) => {
