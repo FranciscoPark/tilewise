@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { DEFAULT_BOT_LEVEL, STANDARD_RULES, isBotLevel } from '../engine/index.ts';
 import { savedLevel, savedName, seatToken } from '../net/storage.ts';
+import { A11yLayer } from './Accessibility.tsx';
 import { isDefaultName, tr } from './i18n.ts';
 import { Game } from './Game.tsx';
 import { Friends } from './Friends.tsx';
@@ -51,6 +52,15 @@ const clearRoomParam = () => {
 };
 
 export function App() {
+  return (
+    <>
+      <Screens />
+      <A11yLayer />
+    </>
+  );
+}
+
+function Screens() {
   const [settings, setSettings] = useState<Settings>(initialSettings);
   const [screen, setScreen] = useState<Screen>(initialScreen);
   const [gameKey, setGameKey] = useState(0);

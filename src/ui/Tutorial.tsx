@@ -4,6 +4,7 @@ import { publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
 import { CoachPanel } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
+import { announce } from './announce.ts';
 import { Icon } from './Icon.tsx';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
@@ -71,6 +72,12 @@ export function Tutorial({ name, onExit, onPlay }: { name: string; onExit: () =>
   const waiting = current.myTurn && !myTurn && state.phase === 'playing';
   const last = step === TUTORIAL_STEPS.length - 1;
   const numbered = TUTORIAL_STEPS.length - 2;
+  // Each step is read out as it comes (the board's keyboard stop is already on the tiles it points at).
+  const stepText = waiting ? t('tutorial.waiting', { name: opponent }) : t(`tutorial.${current.id}.text` as MessageKey, { name: opponent });
+  useEffect(() => {
+    announce(t('say.step', { title: t(`tutorial.${current.id}.title` as MessageKey), text: stepText }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current.id, waiting]);
 
   const coach = (
     <CoachPanel
@@ -116,7 +123,7 @@ export function Tutorial({ name, onExit, onPlay }: { name: string; onExit: () =>
         </p>
       )}
       <p className="coach-text" data-testid="tutorial-text" data-step={current.id}>
-        {waiting ? t('tutorial.waiting', { name: opponent }) : t(`tutorial.${current.id}.text` as MessageKey, { name: opponent })}
+        {stepText}
       </p>
     </CoachPanel>
   );

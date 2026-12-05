@@ -25,6 +25,7 @@ import { type PublicGame, localState } from '../net/protocol.ts';
 import { type MessageKey, type T, hasKey, isDefaultName, useI18n } from './i18n.ts';
 import { LanguageSwitch } from './Home.tsx';
 import { Popover } from './Menu.tsx';
+import { useFocusTrap } from './focusTrap.ts';
 import { Tile } from './Tile.tsx';
 import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
 import { useRackLayout } from './useRackLayout.ts';
@@ -37,6 +38,10 @@ import { ThemeChoices } from './ThemePicker.tsx';
 import { haptic } from './haptics.ts';
 import { flickBack, longPressAction, selectHeld, toggleTapped } from './touchGestures.ts';
 import { type Sketch, applyToSketch, keepAction, keepIssue, resetSketch, sketchChanged, startSketch } from './practice.ts';
+import { LARGE_TILE_SCALE, getA11y, useA11y, useReducedMotion } from './a11y.ts';
+import { A11ySection, setName } from './Accessibility.tsx';
+import { announce } from './announce.ts';
+import { extend, navKey, nudge, rackSpots, step, tableSpots, tableTarget, toggle } from './keyNav.ts';
 
 /*
  * The table screen. It only knows the public view of the game (what any one
@@ -84,9 +89,9 @@ export function autoTileSize(bounds: { c1: number; r1: number } | null, w: numbe
   return AUTO_MIN_TW;
 }
 
-function defaultTileSize(players: number, compact: boolean) {
-  if (compact) return players >= 5 ? 28 : 30;
-  return players >= 6 ? 34 : players === 5 ? 36 : 40;
+function defaultTileSize(players: number, compact: boolean, scale = 1) {
+  const tw = compact ? (players >= 5 ? 28 : 30) : players >= 6 ? 34 : players === 5 ? 36 : 40;
+  return Math.round(tw * scale);
 }
 
 export function logText(e: LogEntry, view: Pick<PublicGame, 'players'>, t: T) {
@@ -227,8 +232,10 @@ export function Board(props: BoardProps) {
     if (selection.length === 0) setSelectMode(false);
   }, [selection.length]);
   const compact = useMediaQuery('(max-width: 760px)');
-  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
-  const [tileSize, setTileSize] = useState(() => defaultTileSize(n, window.matchMedia('(max-width: 760px)').matches));
+  const reducedMotion = useReducedMotion();
+  /** Large tiles (Accessibility settings): every default size grows by the same factor. */
+  const tileScale = useA11y().tiles === 'large' ? LARGE_TILE_SCALE : 1;
+  const [tileSize, setTileSize] = useState(() => defaultTileSize(n, window.matchMedia('(max-width: 760px)').matches, getA11y().tiles === 'large' ? LARGE_TILE_SCALE : 1));
   const { autoFit } = props;
   const boardRef = useRef<HTMLDivElement>(null);
   const [showResults, setShowResults] = useState(true);
@@ -516,11 +523,248 @@ export function Board(props: BoardProps) {
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') clearSelection();
+      // (A keyboard set pickup handles its own Escape first.)
+      if (e.key === 'Escape' && !e.defaultPrevented) clearSelection();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [clearSelection]);
+
+  /* ---------------- keyboard play (see keyNav.ts for the keys) ---------------- */
+  // The rack and the table are one tab stop each (roving focus): the tile last focused there, else the first one.
+  const [kbRack, setKbRack] = useState<TileId | null>(null);
+  const [kbTable, setKbTable] = useState<TileId | null>(null);
+  const rackSpotList = rackSpots(layout.cells);
+  const tableSpotList = tableSpots(tableLayout);
+  const rackStop = kbRack && inRack(kbRack) ? kbRack : (rackOrder[0] ?? null);
+  const tableStop = kbTable && tableSpotList.some((x) => x.id === kbTable) ? kbTable : (tableSpotList[0]?.id ?? null);
+  /** A set picked up with M, and the cell it would be put down at. */
+  const [lift, setLift] = useState<{ set: number; at: Cell } | null>(null);
+  useEffect(() => setLift(null), [view.turn, editable]);
+  /** A tile to focus once the next render shows it (it moved between the rack and the table, or along the table). */
+  const focusNext = useRef<TileId | null>(null);
+  const gameRef = useRef<HTMLDivElement>(null);
+  const select = (id: TileId) => {
+    if (watching) return announce(t('say.readOnly'));
+    if (!dragAllowed(id)) return announce(t('say.cantMove'));
+    const next = toggle(selection, id);
+    setSelection(next);
+    lastPicked.current = id;
+    announce(next.length ? t('say.selected', { count: next.length }) : t('say.cleared'), 'sel');
+  };
+  /** Only on your own turn, and never for a spectator: say why not. */
+  const mayMove = () => {
+    if (canAct && myTurn) return true;
+    announce(t(watching ? 'say.readOnly' : 'say.cantMove'));
+    return false;
+  };
+  const onTileKey = (zone: 'rack' | 'table') => (e: React.KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const id = (e.target as HTMLElement).closest<HTMLElement>('[data-tile]')?.dataset.tile ?? null;
+    const k = navKey(e.key);
+    // A picked-up set: the arrows move it, Enter puts it down, Escape puts it back.
+    if (lift && zone === 'table') {
+      const len = tableLayout.table[lift.set]?.length ?? 1;
+      const where = (at: Cell) => t(canMoveSet(tableLayout, lift.set, at) ? 'say.at' : 'say.atNoRoom', { r: at.r + 1, c: at.c + 1 });
+      if (k) {
+        const at = nudge(lift.at, k, len);
+        setLift({ ...lift, at });
+        announce(where(at), 'lift');
+      } else if (e.key === 'Enter') {
+        if (!canMoveSet(tableLayout, lift.set, lift.at)) announce(where(lift.at));
+        else {
+          edits.current++;
+          lastMoved.current = tableLayout.table[lift.set];
+          focusNext.current = id;
+          dispatch({ type: 'moveSet', set: lift.set, to: lift.at });
+          setLift(null);
+          announce(t('say.setMoved'));
+        }
+      } else if (e.key === 'Escape') {
+        setLift(null);
+        announce(t('say.setBack'));
+      } else if (e.key !== 'Tab') return;
+      else setLift(null);
+      if (e.key !== 'Tab') e.preventDefault();
+      return;
+    }
+    if (k) {
+      const to = step(zone === 'rack' ? rackSpotList : tableSpotList, id, k);
+      if (to && to !== id) {
+        if (e.shiftKey && id && dragAllowed(id) && dragAllowed(to)) {
+          const next = extend(selection, id, to);
+          setSelection(next);
+          announce(t('say.selected', { count: next.length }), 'sel');
+        }
+        focusNext.current = to;
+        (zone === 'rack' ? setKbRack : setKbTable)(to);
+      }
+      e.preventDefault();
+      return;
+    }
+    // A spectator moves around the table but changes nothing.
+    if (watching && [' ', 'Enter', 'n', 'N', 'Backspace', 'Delete', 'm', 'M'].includes(e.key)) {
+      announce(t('say.readOnly'));
+      e.preventDefault();
+      return;
+    }
+    switch (e.key) {
+      case ' ':
+        if (id) select(id);
+        break;
+      case 'Enter': {
+        if (!id) return;
+        if (selection.length === 0) {
+          select(id);
+          break;
+        }
+        if (zone === 'table') {
+          const to = tableTarget(tableLayout, id, e.shiftKey);
+          if (!to || !mayMove()) break;
+          focusNext.current = selection[0];
+          moveBlock(selection, to);
+        } else {
+          const at = rackSpotList.find((x) => x.id === id);
+          if (!at || (selection.some((x) => !inRack(x)) && !mayMove())) break;
+          focusNext.current = selection[0];
+          if (selection.length === 1) toSlot(selection[0], { r: at.r, c: at.c });
+          else blockToSlot(selection, { r: at.r, c: at.c });
+        }
+        break;
+      }
+      case 'n':
+      case 'N':
+        if (selection.length === 0) announce(t('say.selectFirst'));
+        else if (mayMove()) {
+          focusNext.current = selection[0];
+          moveBlock(selection, { zone: 'new' });
+        }
+        break;
+      case 'Backspace':
+      case 'Delete': {
+        const picked = selection.length ? selection : id ? [id] : [];
+        const back = picked.filter((x) => !inRack(x));
+        if (back.length === 0) announce(t(picked.length ? 'say.toRack' : 'say.selectFirst'));
+        else if (mayMove()) {
+          focusNext.current = back[0];
+          if (back.length === 1) move(back[0], { zone: 'rack' });
+          else {
+            edits.current++;
+            lastMoved.current = back;
+            dispatch({ type: 'moveMany', tiles: back, to: { zone: 'rack' } });
+            clearSelection();
+          }
+        }
+        break;
+      }
+      case 'm':
+      case 'M': {
+        if (zone !== 'table' || !id) return;
+        const set = tableLayout.table.findIndex((x) => x.includes(id));
+        if (set < 0 || !canMoveWhole(set)) {
+          announce(t(watching ? 'say.readOnly' : 'say.cantMove'));
+          break;
+        }
+        setLift({ set, at: { ...tableLayout.pos[set] } });
+        announce(t('say.lifted', { set: setName(tableLayout.table[set], view.rules, t) }));
+        break;
+      }
+      default:
+        return;
+    }
+    e.preventDefault();
+  };
+
+  /*
+   * Keyboard focus is never lost to the page: a tile that moved is focused where it landed, and when the focused control
+   * goes away or turns off (Draw, End turn), focus goes back to it if it can, else to the rack or the table.
+   */
+  const keyed = useRef(false);
+  const lastFocus = useRef<string | null>(null);
+  const hadFocus = useRef(false);
+  const rescue = useRef(() => {});
+  rescue.current = () => {
+    const root = gameRef.current;
+    const active = document.activeElement;
+    if (!root || !keyed.current || !hadFocus.current || (active && active !== document.body) || document.querySelector('.keys-dialog')) return;
+    const usable = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.getClientRects().length > 0 && !(el as HTMLButtonElement).disabled && !el.closest('[hidden]');
+    const byTestid = lastFocus.current ? root.querySelector<HTMLElement>(`[data-testid="${lastFocus.current}"]`) : null;
+    const stop = (zone: string, id: TileId | null) => (id ? root.querySelector<HTMLElement>(`[data-band="${zone}"] [data-tile="${id}"]`) : root.querySelector<HTMLElement>(`[data-band="${zone}"][tabindex="0"]`));
+    const target = [byTestid, stop('rack', rackStop), stop('table', tableStop)].find(usable);
+    target?.focus();
+  };
+  useEffect(() => {
+    const root = gameRef.current!;
+    const onKey = () => (keyed.current = true);
+    const onPointer = () => (keyed.current = false);
+    const onFocusIn = (e: FocusEvent) => {
+      const inside = root.contains(e.target as Node);
+      hadFocus.current = inside;
+      if (inside) lastFocus.current = (e.target as HTMLElement).dataset?.testid ?? null;
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      if (!e.relatedTarget) window.setTimeout(() => rescue.current(), 0);
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('focusin', onFocusIn);
+    root.addEventListener('focusout', onFocusOut);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('focusin', onFocusIn);
+      root.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const id = focusNext.current;
+    if (id) {
+      focusNext.current = null;
+      const el = gameRef.current?.querySelector<HTMLElement>(`[data-band] [data-tile="${id}"]`);
+      if (el) {
+        if (el.closest('[data-band="rack"]')) setKbRack(id);
+        else setKbTable(id);
+        el.focus();
+        return;
+      }
+    }
+    if (keyed.current && hadFocus.current && (!document.activeElement || document.activeElement === document.body)) {
+      rescue.current();
+      // A control the browser blurs because it was just disabled only lets go of focus after this render.
+      const raf = requestAnimationFrame(() => rescue.current());
+      return () => cancelAnimationFrame(raf);
+    }
+  });
+
+  /* ---------------- screen reader: turns, plays, where your tiles went ---------------- */
+  const turnSaid = useRef(`${props.round}:${view.turn}`);
+  /** The last log entry already read (the log is capped, so not its length). */
+  const entryKey = (e: LogEntry) => `${e.turn}:${e.seat}:${e.kind}`;
+  const logSeen = useRef(view.log.length ? entryKey(view.log[view.log.length - 1]) : '');
+  useEffect(() => {
+    if (props.quiet) return;
+    // What others did (your own plays you know; your timeout you may not). Not found: a new round, all of it is new.
+    const fresh = view.log.slice(logSeen.current ? view.log.map(entryKey).lastIndexOf(logSeen.current) + 1 : 0);
+    if (view.log.length) logSeen.current = entryKey(view.log[view.log.length - 1]);
+    for (const e of fresh) if (e.seat !== mySeat || e.kind === 'timeout') announce(logText(e, view, t));
+    const key = `${props.round}:${view.turn}`;
+    if (key === turnSaid.current || view.phase !== 'playing') return;
+    turnSaid.current = key;
+    announce(view.current === mySeat ? t('game.yourTurn') : t('say.turnOf', { name: view.players[view.current]?.name ?? '?' }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.log, view.turn, props.round, view.phase]);
+  const editsSaid = useRef(edits.current);
+  const workingSig = working ? layoutKey({ table: working.table, pos: working.pos }) + working.rack.join() : '';
+  useEffect(() => {
+    if (edits.current === editsSaid.current) return;
+    editsSaid.current = edits.current;
+    // A refused move: the toast says why.
+    if (error || props.quiet || !working) return;
+    const sets = [...new Set(lastMoved.current.map((id) => working.table.findIndex((x) => x.includes(id))))];
+    if (sets.every((i) => i < 0)) announce(t('say.toRack'));
+    else announce(sets.flatMap((i) => (i >= 0 ? [setName(working.table[i], view.rules, t)] : [])).join('. '));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workingSig, error]);
 
   /* ---------------- "your turn" cue ---------------- */
   // Banner + haptic buzz + rack/card shake once per turn start (see turnCue.ts for when it fires).
@@ -671,7 +915,15 @@ export function Board(props: BoardProps) {
    * table fits: shrink when it does not, grow back toward the default when there
    * is room again. During a turn nothing resizes on its own.
    */
-  const defTw = defaultTileSize(n, compact);
+  const defTw = defaultTileSize(n, compact, tileScale);
+  // The tile size setting changed: back to the default size for it (Auto then fits the table again from there).
+  const scaleSeen = useRef(tileScale);
+  useEffect(() => {
+    if (scaleSeen.current === tileScale) return;
+    scaleSeen.current = tileScale;
+    if (!autoFit) setTileSize(defTw);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tileScale]);
   const committedBounds = layoutBounds({ table: view.table, pos: view.tablePos });
   const cb = committedBounds ? `${committedBounds.c1}x${committedBounds.r1}` : '';
   useLayoutEffect(() => {
@@ -771,8 +1023,16 @@ export function Board(props: BoardProps) {
   const endReady = !!(canAct && check?.ok) && !practice;
 
   const blockGhost = ghost && !setDrag && ghost.tiles.length > 1 ? ghost : null;
+  /** Each set's accessible name ("Run of 3, valid"), worked out when the table changes, not on every drag frame. */
+  const setLabels = useMemo(() => table.map((set) => setName(set, view.rules, t)), [table, view.rules, t]);
   const guided = useMemo(() => new Set(props.guide?.tiles ?? []), [props.guide]);
   const guidedSets = useMemo(() => new Set(props.guide?.sets ?? []), [props.guide]);
+  // A hint or a tutorial step points at rack tiles: the rack's keyboard stop moves to the first of them.
+  useEffect(() => {
+    const first = rackOrder.find((id) => guided.has(id));
+    if (first) setKbRack(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guided]);
 
   /** The Practice switch, and while practising its bar (Reset, Keep this); at the table's bottom edge, above any coach panel. */
   const practiceBar = (
@@ -826,6 +1086,7 @@ export function Board(props: BoardProps) {
       data-phase={view.phase}
       data-seat={mySeat}
       data-fx={fx?.last ? 'last' : undefined}
+      ref={gameRef}
       onPointerDown={(e) => {
         onPointerDown(e);
         onBandDown(e);
@@ -838,7 +1099,7 @@ export function Board(props: BoardProps) {
       <header className="topbar">
         <div className="brand-mini">Tilewise</div>
         {props.topExtra}
-        <button className="log" aria-live="polite" onClick={() => setLogOpen(true)} title={t('log.title')} data-testid="log-strip">
+        <button className="log" onClick={() => setLogOpen(true)} title={t('log.title')} data-testid="log-strip">
           {lastLogs.map((e, i) => (
             <span key={`${e.turn}-${i}`} className={i === 0 ? 'latest' : ''}>
               {logText(e, view, t)}
@@ -892,6 +1153,7 @@ export function Board(props: BoardProps) {
                     <span>{t('theme.label')}</span>
                     <ThemeChoices />
                   </div>
+                  <A11ySection close={close} />
                   {props.menu?.(close)}
                 </div>
               )}
@@ -944,6 +1206,12 @@ export function Board(props: BoardProps) {
           data-cols={gridCols}
           data-rows={gridRows}
           style={{ width: gridCols * cw, height: gridRows * ch, '--cw': `${cw}px`, '--ch': `${ch}px` } as React.CSSProperties}
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={table.length ? t('a11y.tableTiles') : t('a11y.tableEmpty')}
+          aria-describedby="kb-nav-hint"
+          tabIndex={tableStop ? undefined : 0}
+          onKeyDown={onTileKey('table')}
           onClick={(e) => {
             if (Date.now() - bandEnded.current < 300) return;
             // Tap-to-move: with tiles selected, tap any cell (empty = place there, a tile = insert before it).
@@ -962,6 +1230,14 @@ export function Board(props: BoardProps) {
               {myTurn ? t('game.emptyMine') : t('game.emptyOther', { points: view.rules.initialMeldPoints })}
             </div>
           )}
+          {lift && tableLayout.table[lift.set] && (
+            <div
+              className={`drop-hint set-hint kb-hint ${canMoveSet(tableLayout, lift.set, lift.at) ? 'ok' : 'bad'}`}
+              data-testid="kb-lift"
+              data-cell={`${lift.at.r}-${lift.at.c}`}
+              style={{ left: lift.at.c * cw, top: lift.at.r * ch, width: tableLayout.table[lift.set].length * cw, height: ch }}
+            />
+          )}
           {hover?.cell && <DropHint hover={hover.cell} side={hover.target.zone === 'cell' ? hover.target.side : undefined} setDrag={setDrag} block={blockGhost ? { len: blockGhost.tiles.length, grab: blockGhost.grab } : null} layout={tableLayout} cw={cw} ch={ch} />}
           {table.map((set, i) => {
             const showIssues = myTurn || liveChanged;
@@ -975,7 +1251,9 @@ export function Board(props: BoardProps) {
             return (
               <div
                 key={set[0]}
-                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''} ${snapped ? `fx-snap ${fx!.n % 2 ? 'fx-alt' : ''}` : ''}`}
+                className={`set ${invalid ? 'invalid' : ''} ${lifted ? 'lifted' : ''} ${lift?.set === i ? 'kb-lifted' : ''} ${snapped ? `fx-snap ${fx!.n % 2 ? 'fx-alt' : ''}` : ''}`}
+                role="group"
+                aria-label={setLabels[i]}
                 data-set={i}
                 data-fx={snapped ? 'snap' : undefined}
                 data-pos={`${p.r}-${p.c}`}
@@ -997,12 +1275,13 @@ export function Board(props: BoardProps) {
                       data-fresh={fresh ? 'true' : undefined}
                       data-glow={glowing ? 'true' : undefined}
                     >
-                      <Tile id={id} selected={isSelected(id)} />
+                      <Tile id={id} selected={isSelected(id)} tabIndex={id === tableStop ? 0 : -1} />
                     </div>
                   );
                 })}
                 {invalid && analysis?.code && (
-                  <div className="set-reason" data-testid="set-reason" data-code={analysis.code}>
+                  // The set's name already says why (screen readers).
+                  <div className="set-reason" data-testid="set-reason" data-code={analysis.code} aria-hidden="true">
                     {t(`set.${analysis.code}` as MessageKey, analysis.params)}
                   </div>
                 )}
@@ -1015,6 +1294,9 @@ export function Board(props: BoardProps) {
             );
           })}
         </div>
+        <span className="sr-only" id="kb-nav-hint">
+          {t('a11y.navHint')}
+        </span>
       </section>
 
       <footer className={`dock ${myTurn ? 'active' : ''}`}>
@@ -1032,7 +1314,7 @@ export function Board(props: BoardProps) {
           {selection.length > 0 && canAct ? (
             <span className="sel-line" data-testid="selection-line" data-mode={selectMode ? 'select' : undefined}>
               {t(selectMode ? 'game.selecting' : 'game.selected', { count: selection.length })}
-              <button className="link-btn" onClick={clearSelection}>
+              <button className="link-btn" onClick={clearSelection} data-testid="clear-selection">
                 {t('game.clearSelection')}
               </button>
             </span>
@@ -1056,6 +1338,12 @@ export function Board(props: BoardProps) {
             data-testid="rack"
             data-cols={cols}
             style={{ '--cols': cols } as React.CSSProperties}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={t('a11y.rack')}
+            aria-describedby="kb-nav-hint"
+            tabIndex={rackStop ? undefined : 0}
+            onKeyDown={onTileKey('rack')}
           >
             {/* Two shelves; the slots on them are invisible drop positions (only a drag shows where a tile will land). */}
             <div className="rack-grid">
@@ -1081,7 +1369,7 @@ export function Board(props: BoardProps) {
                           }
                         }}
                       >
-                        {id && <Tile id={id} selected={isSelected(id)} />}
+                        {id && <Tile id={id} selected={isSelected(id)} tabIndex={id === rackStop ? 0 : -1} />}
                       </div>
                     );
                   })}
@@ -1123,10 +1411,10 @@ export function Board(props: BoardProps) {
             </div>
             <div className="draw-col">
               <div className="sort-stack" role="group" aria-label={t('game.sortLabel')}>
-                <button className="sort-btn" onClick={() => sort('color')} data-testid="sort-runs" title={t('game.sortRuns')}>
+                <button className="sort-btn" onClick={() => sort('color')} data-testid="sort-runs" title={t('game.sortRuns')} aria-label={t('game.sortRuns')}>
                   789
                 </button>
-                <button className="sort-btn" onClick={() => sort('number')} data-testid="sort-groups" title={t('game.sortGroups')}>
+                <button className="sort-btn" onClick={() => sort('number')} data-testid="sort-groups" title={t('game.sortGroups')} aria-label={t('game.sortGroups')}>
                   777
                 </button>
               </div>
@@ -1204,8 +1492,10 @@ function LogPanel({ view, onClose }: { view: PublicGame; onClose: () => void }) 
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const entries = [...view.log].reverse();
+  const ref = useRef<HTMLElement>(null);
+  useFocusTrap(ref);
   return (
-    <aside className="log-panel" data-testid="log-panel" aria-label={t('log.title')}>
+    <aside className="log-panel" data-testid="log-panel" aria-label={t('log.title')} ref={ref}>
       <header>
         <h2>{t('log.title')}</h2>
         <button className="ghost-btn tiny" onClick={onClose} data-testid="log-close">

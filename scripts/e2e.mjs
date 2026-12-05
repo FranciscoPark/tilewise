@@ -532,8 +532,8 @@ async function homeChecks(page, vw, vh) {
   const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
   const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
   check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
-  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'theme' && e.dataset.testid !== 'tutorial').length);
-  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch, the sound toggle and the theme button (${others} other controls)`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'theme' && e.dataset.testid !== 'a11y' && e.dataset.testid !== 'tutorial').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch, the sound toggle, the theme button and the Accessibility button (${others} other controls)`);
   const tut = await page.$eval('[data-testid="tutorial"]', (e) => ({ text: e.textContent, lines: e.querySelector('.tutorial-entry-title').getClientRects().length, ...e.getBoundingClientRect().toJSON() }));
   check(/Tutorial/.test(tut.text) && tut.lines === 1 && tut.y >= solo.y + solo.height && tut.y + tut.height <= vh + 0.5 && tut.x + tut.width <= vw + 0.5, `${label}: a Tutorial entry sits under the two choices, inside the viewport`);
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -2958,6 +2958,720 @@ if (want('themes')) {
     await kp.screenshot({ path: `${OUT}themes-menu-ko-${vw}x${vh}.png` });
     await kctx.close();
   }
+}
+
+// ---------------------------------------------------------------- accessibility: keyboard play, help, live region, shapes, sizes
+/** Where keyboard focus is: a tile (and whether it is on the table or the rack), a control's test id, or BODY. */
+const focusAt = (page) =>
+  page.evaluate(() => {
+    const a = document.activeElement;
+    if (!a || a === document.body) return 'BODY';
+    if (a.dataset.tile) return `${a.closest('[data-band="table"]') ? 'table' : a.closest('[data-band="rack"]') ? 'rack' : 'tile'}:${a.dataset.tile}`;
+    return a.dataset.testid || a.getAttribute('aria-label') || a.className || a.tagName;
+  });
+/**
+ * The focused element's ring as painted: its outline (style, width, colour) and the worst contrast of that colour
+ * against what is painted around it (the nearest backgrounds behind its parent, every gradient stop counted).
+ */
+const focusRing = (page) =>
+  page.evaluate(() => {
+    const parse = (c) => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      if (!m) return null;
+      const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+      return [r, g, b, a];
+    };
+    const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+    const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x + 0.05) / (y + 0.05);
+    };
+    const a = document.activeElement;
+    if (!a || a === document.body) return null;
+    const cs = getComputedStyle(a);
+    const chain = [];
+    for (let n = a.parentElement; n; n = n.parentElement) chain.unshift(n);
+    let bases = [[255, 255, 255, 1]];
+    for (const n of chain) {
+      const s = getComputedStyle(n);
+      const fill = parse(s.backgroundColor);
+      if (fill && fill[3] > 0) bases = bases.map((b) => over(fill, b));
+      const stops = s.backgroundImage
+        .split(/,(?![^(]*\))(?![^(]*\([^(]*\))/)
+        .filter((l) => /gradient/.test(l) && !/repeating/.test(l))
+        .flatMap((l) => [...l.matchAll(/rgba?\([^)]+\)/g)].map((m) => parse(m[0])))
+        .filter((c) => c[3] > 0.02);
+      if (stops.length) bases = bases.flatMap((b) => stops.map((st) => over(st, b))).slice(0, 16);
+    }
+    const ring = parse(cs.outlineColor);
+    const focus = getComputedStyle(document.documentElement).getPropertyValue('--focus').trim();
+    return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), colour: cs.outlineColor, contrast: ring ? Math.min(...bases.map((b) => ratio(ring, b))) : 0, isFocusToken: !!focus };
+  });
+const ringOk = (r) => !!r && r.style !== 'none' && r.width >= 2 && r.contrast >= 3;
+const liveText = (page) => page.$eval('[data-testid="live-region"]', (e) => e.textContent.trim());
+/** Wait until the live region has said something containing `text` (it is coalesced, so up to ~2 s). */
+const heard = (page, text, timeout = 4000) =>
+  page
+    .waitForFunction((t) => document.querySelector('[data-testid="live-region"]')?.textContent.includes(t), text, { timeout })
+    .then(() => true)
+    .catch(() => false);
+/** Press Tab (or Shift+Tab) until `pred(focusAt)` holds; the focus path, or null when it never got there. */
+async function tabTo(page, pred, { back = false, max = 40 } = {}) {
+  const path = [];
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press(back ? 'Shift+Tab' : 'Tab');
+    const at = await focusAt(page);
+    path.push(at);
+    if (pred(at)) return path;
+  }
+  return null;
+}
+/** Press `key` until focus is on `target` (at most `max` times); whether it got there. */
+async function arrowTo(page, target, key = 'ArrowRight', max = 30) {
+  for (let i = 0; i < max; i++) {
+    if ((await focusAt(page)) === target) return true;
+    await page.keyboard.press(key);
+  }
+  return (await focusAt(page)) === target;
+}
+/** With focus in the rack: select exactly `ids` with Home, the arrows and Space. */
+async function pickRack(page, ids) {
+  for (const id of ids) {
+    await page.keyboard.press('Home');
+    if (await arrowTo(page, `rack:${id}`)) await page.keyboard.press('Space');
+  }
+}
+const tableIds = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => [...s.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile)));
+const setNames = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => s.getAttribute('aria-label')));
+
+if (want('keys')) {
+  const L = 'keys';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const lost = [];
+  /** After every action: focus is somewhere (never the page itself) and its ring shows. */
+  const after = async (what) => {
+    await page.waitForTimeout(60);
+    const at = await focusAt(page);
+    const ring = await focusRing(page);
+    if (at === 'BODY' || !ringOk(ring)) lost.push(`${what}: ${at} ${JSON.stringify(ring)}`);
+    return at;
+  };
+
+  // A full solo turn from the keyboard alone: open with a run, add to it, undo, put it back, end the turn.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'teal.13.1', 'coral.5.1', 'amber.9.1'], seed: 'keys-turn' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const into = await tabTo(page, (a) => a.startsWith('rack:'));
+  check(!!into && into[into.length - 1] === 'rack:teal.10.1', `${L}: Tab reaches the rack as one stop, on its first tile (${into?.join(' > ')})`);
+  await after('tab into rack');
+  const order = into.slice(0, -1);
+  check(order.indexOf('menu') < order.indexOf('quit') && (order.includes('practice-toggle') ? order.indexOf('quit') < order.indexOf('practice-toggle') : true), `${L}: the tab order runs the top bar first, then the table's own bar, then the table and the rack (${order.join(', ')})`);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  const sel = await selectedTiles(page);
+  check(sel.join() === 'teal.10.1,teal.11.1,teal.12.1' && (await after('select')) === 'rack:teal.12.1', `${L}: Space and Shift+Right select three rack tiles (${sel.join(', ')}), focus on the last`);
+  check(await heard(page, '3 selected'), `${L}: the live region says how many are selected ("${await liveText(page)}")`);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 1);
+  const opened = await tableIds(page);
+  const focusOnTable = await after('new set');
+  check(opened[0]?.join() === 'teal.10.1,teal.11.1,teal.12.1' && focusOnTable === 'table:teal.10.1', `${L}: N lays them down as a new set and focus follows to the table (${opened.map((s) => s.join(' ')).join(' | ')}, focus ${focusOnTable})`);
+  check((await setNames(page))[0] === 'Run of 3, valid' && (await heard(page, 'Run of 3, valid')), `${L}: the set is a named group "Run of 3, valid", and the live region says so ("${await liveText(page)}")`);
+  // Add teal 13 at the end: Tab to the rack (next stop after the table), select, Shift+Tab back, End, Shift+Enter.
+  await page.keyboard.press('Tab');
+  const rackFocus = await after('tab to rack');
+  await page.keyboard.press('ArrowLeft'); // the rack's stop is its first tile; teal 13 is now first
+  await page.keyboard.press('Space');
+  // Back past the selection line's Clear link (a stop while something is selected) to the table.
+  const viaClear = await tabTo(page, (a) => a.startsWith('table:'), { back: true, max: 3 });
+  const back = await after('back to table');
+  await page.keyboard.press('End');
+  const end = await after('end of set');
+  await page.keyboard.press('Shift+Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const four = await tableIds(page);
+  check(rackFocus === 'rack:teal.13.1' && viaClear?.join() === 'clear-selection,table:teal.10.1' && end === 'table:teal.12.1' && four[0].join() === 'teal.10.1,teal.11.1,teal.12.1,teal.13.1', `${L}: Shift+Enter on the set's last tile adds the selection after it (${four[0].join(' ')}; focus ${rackFocus} > ${viaClear?.join(' > ')} > ${end})`);
+  check(await heard(page, 'Run of 4, valid'), `${L}: the live region reads the set it joined ("${await liveText(page)}")`);
+  // Undo the step (Ctrl+Z), redo it, then undo with the Undo move button reached by Tab.
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 3);
+  await after('ctrl+z');
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const toUndo = await tabTo(page, (a) => a === 'undo-move');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 3);
+  const afterUndo = await after('undo button');
+  check(!!toUndo && afterUndo !== 'BODY', `${L}: Ctrl+Z undoes and Ctrl+Shift+Z redoes the add; the Undo move button, reached with Tab, undoes it again (focus then ${afterUndo})`);
+  // Undo turn with the keyboard: everything back on the rack.
+  const toUndoTurn = await tabTo(page, (a) => a === 'undo');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 0);
+  const afterTurnUndo = await after('undo turn');
+  check(!!toUndoTurn && (await rackSlots(page)).filter((s) => s.id).length === 6 && afterTurnUndo !== 'BODY', `${L}: Undo turn from the keyboard puts all six tiles back, and focus stays on the page (${afterTurnUndo})`);
+  // Again, all four at once, then End turn with the keyboard.
+  const inRack = (await focusAt(page)).startsWith('rack:') ? ['rack'] : await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+  await pickRack(page, ['teal.10.1', 'teal.11.1', 'teal.12.1', 'teal.13.1']);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const turn0 = await turnNow(page);
+  const toEnd = await tabTo(page, (a) => a === 'end-turn');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn0);
+  const afterEnd = await after('end turn');
+  const committed = await page.evaluate(() => window.__tilewise.getState().table.map((s) => s.join(' ')));
+  check(!!inRack && !!toEnd && committed.includes('teal.10.1 teal.11.1 teal.12.1 teal.13.1') && afterEnd !== 'BODY', `${L}: End turn from the keyboard commits the opening run (${committed.join(' | ')}); focus moves on to ${afterEnd}, not the page`);
+  check(await heard(page, 'turn', 6000), `${L}: the live region announces the turn change or the next play ("${await liveText(page)}")`);
+  await page.screenshot({ path: `${OUT}a11y-keys-turn-1440x900.png` });
+
+  // A keyboard-only draw.
+  await stageTurn(page, { rack: ['coral.1.1', 'amber.5.1', 'plum.9.1'], seed: 'keys-draw' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toDraw = await tabTo(page, (a) => a === 'draw', { max: 60 });
+  const t1 = await turnNow(page);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, t1);
+  const afterDraw = await after('draw');
+  const rackNow = (await rackSlots(page)).filter((s) => s.id).length;
+  check(!!toDraw && rackNow === 4 && afterDraw !== 'BODY' && afterDraw !== 'draw', `${L}: Draw from the keyboard takes a tile (rack ${rackNow}) and, the button off, focus moves to ${afterDraw}`);
+
+  // Pick up a whole set with M, move it with the arrows, put it down with Enter; Escape puts one back.
+  await stageTurn(page, { rack: ['coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['teal.7.1', 'coral.7.1', 'plum.7.1']], melded: true, seed: 'keys-lift' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.focus('[data-testid="table-grid"] [tabindex="0"]');
+  const pos0 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  const from = await page.evaluate(() => document.activeElement.closest('[data-testid="set"]').dataset.pos);
+  await page.keyboard.press('m');
+  const lifted = await page.$eval('[data-testid="kb-lift"]', (e) => e.dataset.cell).catch(() => null);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  const target = await page.$eval('[data-testid="kb-lift"]', (e) => e.dataset.cell).catch(() => null);
+  await page.screenshot({ path: `${OUT}a11y-keys-lift-1440x900.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((p) => [...document.querySelectorAll('[data-testid="set"]')].map((s) => s.dataset.pos).join() !== p, pos0.join());
+  const pos1 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  const afterLift = await after('set put down');
+  check(lifted === from && target !== lifted && pos1.includes(target) && afterLift.startsWith('table:'), `${L}: M picks up the focused set (${lifted}), arrows move its outline (${target}), Enter puts it down there (${pos1.join(', ')})`);
+  check(await heard(page, 'Set moved'), `${L}: the live region follows the pickup ("${await liveText(page)}")`);
+  await page.keyboard.press('m');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  const cancelled = await page.$('[data-testid="kb-lift"]');
+  const pos2 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  check(!cancelled && pos2.join() === pos1.join() && (await heard(page, 'Set put back')), `${L}: Escape puts a picked-up set back where it was`);
+  // Into an existing set at a chosen spot: coral 5 in front of the group's first tile is refused, at the end it is fine.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await tabTo(page, (a) => a.startsWith('table:'), { back: true, max: 3 });
+  const groupTile = await page.evaluate(() => [...document.querySelectorAll('[data-testid="set"]')].find((s) => s.querySelector('[data-tile="teal.7.1"]')).querySelector('[data-tile]').dataset.tile);
+  await page.keyboard.press('Home');
+  (await arrowTo(page, `table:${groupTile}`)) || (await arrowTo(page, `table:${groupTile}`, 'ArrowLeft'));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="set"]')].some((s) => s.querySelector('[data-tile="coral.5.1"]')));
+  const mixed = (await setNames(page)).find((n) => n.startsWith('Set of 4') || n.startsWith('Group of 4'));
+  check(!!mixed && mixed.includes('invalid') && (await heard(page, 'invalid')), `${L}: Enter puts the selection in front of the focused table tile; the group names itself invalid and the live region says why ("${mixed}")`);
+  // Backspace sends it back to the rack.
+  (await arrowTo(page, 'table:coral.5.1', 'ArrowLeft')) || (await arrowTo(page, 'table:coral.5.1', 'ArrowRight'));
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => !!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]'));
+  const afterBack = await after('backspace');
+  check(afterBack === 'rack:coral.5.1' && (await heard(page, 'Back on your rack')), `${L}: Backspace sends the focused table tile back to the rack, focus follows it (${afterBack})`);
+  // Escape clears a selection.
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Escape');
+  check((await selectedTiles(page)).length === 0, `${L}: Escape clears the selection`);
+
+  // Practice from the keyboard: toggle, sketch with keys, Reset, then Keep this.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'keys-practice' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toToggle = await tabTo(page, (a) => a === 'practice-toggle');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="board"]')?.dataset.sketch === 'true');
+  const sketchRun = async () => {
+    await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+    await pickRack(page, ['teal.10.1', 'teal.11.1', 'teal.12.1']);
+    await page.keyboard.press('n');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 2);
+  };
+  await sketchRun();
+  const real = await page.evaluate(() => window.__tilewise.getState().working.table.length);
+  const toReset = await tabTo(page, (a) => a === 'practice-reset', { back: true });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 1);
+  const afterReset = await after('practice reset');
+  check(!!toToggle && real === 1 && !!toReset && afterReset !== 'BODY', `${L}: Practice on with Enter; a keyboard sketch stays private (real table ${real} set); Reset (Shift+Tab, Enter) clears it, focus ${afterReset}`);
+  await sketchRun();
+  const toKeep = await tabTo(page, (a) => a === 'practice-keep', { back: true });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="board"]')?.dataset.sketch !== 'true');
+  const kept = await page.evaluate(() => window.__tilewise.getState().working.table.map((s) => s.join(' ')));
+  const afterKeep = await after('practice keep');
+  check(!!toKeep && kept.includes('teal.10.1 teal.11.1 teal.12.1') && afterKeep !== 'BODY', `${L}: Keep this from the keyboard makes the sketch the real turn (${kept.join(' | ')}); focus ${afterKeep}`);
+  await page.screenshot({ path: `${OUT}a11y-keys-practice-1440x900.png` });
+
+  // The keyboard shortcuts help: the ? key and the menu; focus stays inside and comes back.
+  await page.focus('[data-testid="rack"] [tabindex="0"]');
+  const before = await focusAt(page);
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  const inside = [];
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Tab');
+    inside.push(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="keys-dialog"]')));
+  }
+  const rows = await page.$$eval('[data-testid="keys-dialog"] dt', (e) => e.length);
+  await page.screenshot({ path: `${OUT}a11y-keys-help-1440x900.png` });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="keys-dialog"]', { state: 'detached' });
+  const restored = await focusAt(page);
+  check(inside.every(Boolean) && rows >= 12 && restored === before, `${L}: ? opens the shortcuts (${rows} entries), Tab stays in the dialog, Escape closes it and focus returns to ${restored}`);
+  await page.focus('[data-testid="menu"]');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="menu-panel"]');
+  const firstInMenu = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]'));
+  const toA11y = await tabTo(page, (a) => a === 'menu-a11y');
+  const trapped = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]'));
+  await page.keyboard.press('Enter');
+  const toKeys = await tabTo(page, (a) => a === 'a11y-keys');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="keys-dialog"]', { state: 'detached' });
+  const menuBack = await focusAt(page);
+  check(firstInMenu && !!toA11y && trapped && !!toKeys && menuBack !== 'BODY', `${L}: the menu opens with focus inside it, its Accessibility section opens with Enter, and Keyboard shortcuts opens the help (focus back on ${menuBack})`);
+  await page.focus('[data-testid="menu"]');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="menu-panel"]');
+  let wrapped = true;
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press('Tab');
+    if (!(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]')))) wrapped = false;
+  }
+  await page.keyboard.press('Escape');
+  const menuClosed = await focusAt(page);
+  check(wrapped && menuClosed === 'menu', `${L}: Tab cycles inside the open menu; Escape closes it and focus returns to the Menu button (${menuClosed})`);
+  check(lost.length === 0, `${L}: after every keyboard action focus was on a control or tile with a visible ring (3:1), never lost to the page ${lost.join(' | ')}`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  // Focus is visible in every theme: a rack tile, a table tile, a selected tile and a button.
+  const tp = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await stageTurn(tp, { rack: ['teal.10.1', 'teal.11.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'keys-themes' });
+  await tp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  for (const id of THEME_IDS) {
+    await pickTheme(tp, id, 'game');
+    await tp.keyboard.press('Escape');
+    const rings = {};
+    await tp.focus('[data-testid="rack"] [tabindex="0"]');
+    await tp.keyboard.press('ArrowRight');
+    rings.rack = await focusRing(tp);
+    await tp.keyboard.press('Space');
+    rings.selected = await focusRing(tp);
+    await tp.keyboard.press('Escape');
+    await tp.focus('[data-testid="table-grid"] [tabindex="0"]');
+    await tp.keyboard.press('ArrowRight');
+    rings.table = await focusRing(tp);
+    await tp.screenshot({ path: `${OUT}a11y-focus-table-${id}-1440x900.png` });
+    await tp.focus('[data-testid="draw"]');
+    await tp.keyboard.press('Shift+Tab');
+    await tp.keyboard.press('Tab');
+    rings.button = await focusRing(tp);
+    const bad = Object.entries(rings).filter(([, r]) => !ringOk(r));
+    check(bad.length === 0, `${L} ${id}: the focus ring shows on a rack tile, a selected tile, a table tile and a button, 3:1 or better (${Object.entries(rings).map(([k, r]) => `${k} ${r?.width}px ${r?.contrast?.toFixed(1)}`).join(', ')})`);
+  }
+  await tp.close();
+}
+
+if (want('keys-guide')) {
+  const L = 'keys-guide';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Hint: asked for with the keyboard, read out, and the rack's keyboard stop is on the first tile it points at.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], seed: 'keys-hint' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toHint = await tabTo(page, (a) => a === 'hint', { max: 60 });
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  const said = await heard(page, 'Hint:');
+  const stop = await page.$eval('[data-testid="rack"] [tabindex="0"]', (e) => e.dataset.tile);
+  const glow = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(!!toHint && said && glow.includes(stop), `${L}: Hint from the keyboard is read out ("${await liveText(page)}") and the rack's tab stop is on a glowing tile (${stop})`);
+  check((await liveText(page)).includes('teal 10'), `${L}: the hint's sets are read as tile names`);
+
+  // Tutorial: each step is read out; the step's tiles are where Tab lands in the rack; it can be done with keys.
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  const welcome = await heard(page, 'Welcome to Tilewise');
+  await page.focus('[data-testid="tutorial-next"]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+  const runSaid = await heard(page, 'A run');
+  const runTiles = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  await page.evaluate(() => document.activeElement?.blur());
+  const toRack = await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+  const landed = toRack?.[toRack.length - 1];
+  check(welcome && runSaid && landed === `rack:${runTiles[0]}`, `${L}: the tutorial reads each step ("A run"), and Tab lands on the step's first glowing tile (${landed})`);
+  await pickRack(page, runTiles);
+  await page.keyboard.press('n');
+  const next = await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'group', null, { timeout: 5000 }).then(() => true, () => false);
+  check(next && (await heard(page, 'A group')), `${L}: the step's run made with the keyboard moves the tutorial on, and the next step is read ("${await liveText(page)}")`);
+  await page.screenshot({ path: `${OUT}a11y-keys-tutorial-1440x900.png` });
+
+  // Review: from the results with the keyboard; arrows on the table move between tiles, elsewhere they step turns.
+  // Two turns of ours (open with a run, then go out with another), so the review has steps to move between.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'coral.6.1', 'coral.7.1'], seed: 'keys-review' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  let toEnd = true;
+  for (const run of [
+    ['teal.10.1', 'teal.11.1', 'teal.12.1'],
+    ['coral.5.1', 'coral.6.1', 'coral.7.1'],
+  ]) {
+    await myTurn(page);
+    await page.evaluate(() => document.activeElement?.blur());
+    await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+    await pickRack(page, run);
+    await page.keyboard.press('n');
+    toEnd = toEnd && !!(await tabTo(page, (a) => a === 'end-turn'));
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForSelector('[data-testid="results"]', { timeout: 60000 });
+  const inDialog = await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+  const resultSaid = await heard(page, 'You win the round');
+  const toReview = await tabTo(page, (a) => a === 'review');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  const step0 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  await page.focus('[data-testid="review-next"]');
+  await page.keyboard.press('ArrowRight');
+  const step1 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  const tableTile = await page.$('[data-testid="table-grid"] [tabindex="0"]');
+  if (tableTile) await tableTile.focus();
+  const f0 = await focusAt(page);
+  await page.keyboard.press('ArrowRight');
+  const step2 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  const f1 = await focusAt(page);
+  const reviewSaid = await heard(page, 'Turn');
+  check(!!toEnd && inDialog && resultSaid && !!toReview, `${L}: the results open as a dialog with focus inside and are read out; Review is reached with Tab`);
+  check(step1 === step0 + 1 && (!tableTile || (step2 === step1 && f1 !== f0)) && reviewSaid, `${L}: in the review the arrows step turns (${step0} -> ${step1}), but on the table they move between tiles (${f0} -> ${f1}, still step ${step2}); each step is read ("${await liveText(page)}")`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+if (want('shapes')) {
+  const L = 'shapes';
+  // Bigger shape marks in every theme: on the rack, on the table and in mini tiles (theme swatches, hint), at phone and desktop size.
+  for (const [vw, vh] of [
+    [390, 844],
+    [1440, 900],
+  ]) {
+    const phone = vw < 500;
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const page = await ctx.newPage();
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.10.1', 'amber.10.1', 'plum.10.1', 'J.1', 'teal.3.1'], table: [['teal.7.1', 'coral.7.1', 'amber.7.1', 'plum.7.1']], melded: true, seed: `shapes-${vw}` });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const measure = () =>
+      page.evaluate(() => {
+        const one = (sel) => {
+          const t = document.querySelector(sel);
+          if (!t) return null;
+          const g = t.querySelector('.glyph')?.getBoundingClientRect();
+          const m = t.querySelector('.glyph-mark');
+          const tb = t.getBoundingClientRect();
+          const n = t.querySelector('.num')?.getBoundingClientRect();
+          return { tw: tb.width, glyph: g ? g.width : 0, mark: m && getComputedStyle(m).display !== 'none' ? m.getBoundingClientRect().width : 0, markTop: m ? m.getBoundingClientRect().top - tb.top : 0, inside: !!g && g.bottom <= tb.bottom + 0.5 && (!n || n.bottom <= g.top + 1) };
+        };
+        const shapes = [...document.querySelectorAll('[data-testid="rack"] .tile:not(.joker) .glyph')].map((g) => g.innerHTML.replace(/\s+/g, ' '));
+        return { rack: one('[data-testid="rack"] .tile.c-coral'), table: one('[data-testid="board"] .tile.c-amber'), joker: !!document.querySelector('[data-testid="rack"] .tile.joker .joker-mark') && !document.querySelector('[data-testid="rack"] .tile.joker .glyph'), shapes: new Set(shapes).size };
+      });
+    const off = await measure();
+    await page.evaluate(() => window.__a11y.set({ shapes: true }));
+    for (const id of THEME_IDS) {
+      await pickTheme(page, id, 'game');
+      const swatch = await page.evaluate(() => {
+        const t = document.querySelector('[data-testid="menu-panel"] .theme-swatch .tile.c-plum');
+        const g = t.querySelector('.glyph').getBoundingClientRect();
+        const m = t.querySelector('.glyph-mark');
+        return { tw: t.getBoundingClientRect().width, glyph: g.width, mark: getComputedStyle(m).display !== 'none' ? m.getBoundingClientRect().width : 0 };
+      });
+      await page.keyboard.press('Escape');
+      const on = await measure();
+      const fill = await page.$$eval('[data-testid="rack"] .tile:not(.joker)', (els) => els.map((e) => getComputedStyle(e.querySelector('.glyph-mark')).fill === getComputedStyle(e.querySelector('.num')).color));
+      check(
+        on.rack.glyph >= off.rack.glyph * 1.4 && on.table.glyph >= off.table.glyph * 1.4 && on.rack.mark >= 5 && on.table.mark >= 5 && on.rack.inside && on.table.inside && on.joker && on.shapes === 4 && fill.every(Boolean),
+        `${L} ${id} ${vw}x${vh}: bigger shapes on the rack (${off.rack.glyph.toFixed(1)} -> ${on.rack.glyph.toFixed(1)}px) and the table (${off.table.glyph.toFixed(1)} -> ${on.table.glyph.toFixed(1)}px), a ${on.rack.mark.toFixed(1)}px mark beside the number, four shapes, the joker its star`,
+      );
+      check(swatch.mark >= 5 && swatch.glyph >= 0.4 * swatch.tw, `${L} ${id} ${vw}x${vh}: mini tiles (theme swatch, ${swatch.tw.toFixed(0)}px) show the bigger shape (${swatch.glyph.toFixed(1)}px) and the mark (${swatch.mark.toFixed(1)}px)`);
+      await page.screenshot({ path: `${OUT}a11y-shapes-${id}-${vw}x${vh}.png` });
+    }
+    // The hint's mini tiles too.
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-text"]');
+    const mini = await page.$$eval('[data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
+    check(mini.length > 0 && mini.every((m) => m.glyph >= 0.4 * m.tw && m.mark >= 5), `${L} ${vw}x${vh}: the hint's mini tiles carry the bigger shape and the mark (${mini.length} tiles, ${mini[0]?.tw.toFixed(0)}px)`);
+    await page.screenshot({ path: `${OUT}a11y-shapes-hint-${vw}x${vh}.png` });
+    await ctx.close();
+  }
+}
+
+if (want('sizes')) {
+  const L = 'sizes';
+  // Every text size and tile size, in every theme, from 320 to 1920 px wide: nothing off screen, no label on two lines,
+  // the table a usable size, and Fit still frames the whole table.
+  const COMBOS = ['normal', 'large', 'larger'].flatMap((text) => ['normal', 'large'].map((tiles) => ({ text, tiles })));
+  /** Like controlsFit, but a control inside a scrolling panel that is itself on screen counts as reachable. */
+  const reach = (page, scope) =>
+    page.evaluate((scope) => {
+      const vw = innerWidth;
+      const vh = innerHeight;
+      const scroller = (e) => {
+        for (let n = e.parentElement; n; n = n.parentElement) {
+          const cs = getComputedStyle(n);
+          if (/(auto|scroll)/.test(cs.overflowY + cs.overflowX) && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1)) return n;
+        }
+        return null;
+      };
+      const inView = (b) => b.left >= -0.5 && b.right <= vw + 0.5 && b.top >= -0.5 && b.bottom <= vh + 0.5;
+      const els = [...document.querySelectorAll(`${scope} :is(button, input, select, label.toggle), ${scope} .popover`)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+      const out = els
+        .filter((e) => {
+          if (inView(e.getBoundingClientRect())) return false;
+          const s = scroller(e);
+          return !(s && s !== document.documentElement && inView(s.getBoundingClientRect()));
+        })
+        .map((e) => e.dataset.testid || e.className);
+      const wrapped = [...document.querySelectorAll(`${scope} :is(.theme-opt, .pop-btn, .turn-btns button, .topbar button, .home-prefs button, .draw-col button, .practice-slot button, .seg button)`)]
+        .filter((e) => {
+          if (!e.getClientRects().length) return false;
+          const box = e.getBoundingClientRect();
+          const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (!n.textContent.trim() || !n.parentElement.getClientRects().length) continue;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            const tops = new Set([...r.getClientRects()].map((q) => Math.round(q.top)));
+            const t = r.getBoundingClientRect();
+            if (tops.size > 1 || t.left < box.left - 0.5 || t.right > box.right + 0.5) return true;
+          }
+          return false;
+        })
+        .map((e) => e.dataset.testid || e.textContent);
+      const board = document.querySelector('[data-testid="board"]')?.getBoundingClientRect();
+      return { n: els.length, out, wrapped, sw: document.documentElement.scrollWidth, board: board ? { w: Math.round(board.width), h: Math.round(board.height) } : null };
+    }, scope);
+  for (const [vw, vh] of [
+    [320, 700],
+    [390, 844],
+    [1440, 900],
+    [1920, 1080],
+  ]) {
+    const phone = vw < 500;
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(BASE);
+    await page.waitForSelector('[data-testid="home"]');
+    const homeBad = [];
+    for (const c of COMBOS)
+      for (const id of THEME_IDS) {
+        await page.evaluate(([c, id]) => (window.__a11y.set({ ...c, shapes: true }), localStorage.setItem('tilewise.theme', id), (document.documentElement.dataset.theme = id)), [c, id]);
+        await page.click('[data-testid="a11y"]');
+        const f = await reach(page, '[data-testid="home"] .home-prefs');
+        if (f.out.length || f.wrapped.length || f.sw > vw) homeBad.push(`${c.text}/${c.tiles}/${id}: ${[...f.out, ...f.wrapped].join(' ')} ${f.sw}px`);
+        if (c.text === 'larger' && c.tiles === 'large' && id === 'classic') await page.screenshot({ path: `${OUT}a11y-sizes-home-larger-${vw}x${vh}.png` });
+        await page.keyboard.press('Escape');
+      }
+    check(homeBad.length === 0, `${L} home ${vw}x${vh}: with the Accessibility panel open, the home controls fit at all 6 size combinations in all 4 themes ${homeBad.join(' | ')}`);
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await stageTurn(page, { rack: ['teal.1.1', 'teal.2.1', 'teal.3.1', 'teal.4.1', 'coral.5.1', 'coral.6.1', 'amber.7.1', 'amber.8.1', 'plum.9.1', 'plum.10.1', 'teal.11.1', 'coral.12.1', 'amber.13.1', 'J.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['plum.4.1', 'coral.4.1', 'amber.4.1'], ['teal.8.1', 'teal.9.1', 'teal.10.1', 'teal.11.2']], melded: true, seed: `sizes-${vw}` });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const gameBad = [];
+    const boards = [];
+    for (const c of COMBOS) {
+      for (const id of THEME_IDS) {
+        await page.evaluate(([c, id]) => (window.__a11y.set({ ...c, shapes: true }), localStorage.setItem('tilewise.theme', id), (document.documentElement.dataset.theme = id)), [c, id]);
+        await page.waitForTimeout(60);
+        const f = await reach(page, '[data-testid="game"]');
+        if (f.out.length || f.wrapped.length || f.sw > vw) gameBad.push(`${c.text}/${c.tiles}/${id}: ${[...f.out, ...f.wrapped].join(' ')} ${f.sw}px`);
+        // The menu open, with its Accessibility section open too.
+        await page.click('[data-testid="menu"]');
+        await page.click('[data-testid="menu-a11y"]');
+        const m = await reach(page, '[data-testid="game"]');
+        if (m.out.length || m.wrapped.length || m.sw > vw) gameBad.push(`menu ${c.text}/${c.tiles}/${id}: ${[...m.out, ...m.wrapped].join(' ')} ${m.sw}px`);
+        await page.keyboard.press('Escape');
+        if (id === 'classic') boards.push(`${c.text}/${c.tiles} ${f.board.w}x${f.board.h}`);
+        if (id === 'classic' && c.text === 'larger' && c.tiles === 'large') await page.screenshot({ path: `${OUT}a11y-sizes-game-larger-${vw}x${vh}.png` });
+      }
+      // Fit and zoom still work at this size: Fit frames every set without a scrollbar; zoom changes the tile size.
+      await page.click('[data-testid="fit"]');
+      await page.waitForTimeout(80);
+      const fitted = await fitCheck(page);
+      const cw = () => page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
+      const tw0 = await cw();
+      await page.click('[data-testid="zoom-in"]');
+      const tw1 = await cw();
+      await page.click('[data-testid="zoom-out"]');
+      const tw2 = await cw();
+      if (!(fitsNoScroll(fitted) && (tw1 > tw0 || tw0 >= 62) && tw2 < Math.max(tw1, tw0 + 1))) gameBad.push(`fit/zoom ${c.text}/${c.tiles}: ${fitText(fitted)} zoom ${tw0}->${tw1}->${tw2}`);
+    }
+    const minBoard = Math.min(...boards.map((b) => Number(b.split(' ')[1].split('x')[1])));
+    check(gameBad.length === 0, `${L} game ${vw}x${vh}: every control on screen (or in its scrolling panel), no label on two lines, with and without the menu open, at all 6 size combinations in all 4 themes; Fit and zoom work at each ${gameBad.join(' | ')}`);
+    check(minBoard >= (vh >= 840 ? 200 : 150), `${L} game ${vw}x${vh}: the table stays a usable size (${boards.join(', ')})`);
+    // Large tiles really are larger: on the table (by default size) and on the rack.
+    // On a small table (Auto shrinks a big one to fit). The rack's columns fill the dock's width, so where the dock is
+    // the limit (1440 wide) its tiles grow only a little; they must still grow.
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await stageTurn(page, { rack: ['teal.1.1', 'coral.2.1', 'amber.3.1', 'plum.4.1'], table: [['teal.7.1', 'teal.8.1', 'teal.9.1']], melded: true, seed: `sizes-small-${vw}` });
+    const sizesNow = () => page.evaluate(() => ({ rack: document.querySelector('[data-testid="rack"] .tile').getBoundingClientRect().width, table: document.querySelector('[data-testid="board"] .tile').getBoundingClientRect().width }));
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await page.waitForTimeout(400);
+    const small = await sizesNow();
+    await page.evaluate(() => window.__a11y.set({ tiles: 'large' }));
+    await page.waitForTimeout(400);
+    const big = await sizesNow();
+    const root = await page.evaluate(() => [getComputedStyle(document.documentElement).fontSize, (window.__a11y.set({ text: 'larger' }), getComputedStyle(document.documentElement).fontSize)]);
+    check(big.table > small.table * 1.15 && big.rack > small.rack && root[0] === '16px' && root[1] === '20px', `${L} ${vw}x${vh}: large tiles are larger on the table (${small.table.toFixed(0)} -> ${big.table.toFixed(0)}px) and on the rack (${small.rack.toFixed(0)} -> ${big.rack.toFixed(0)}px); Larger text is 125% of the browser's size (${root.join(' -> ')})`);
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal', shapes: false }));
+    check(errors.length === 0, `${L} ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Remembered per browser and applied before the first paint.
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() =>
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') window.__a11yAtParse = { ...document.documentElement.dataset, app: document.getElementById('root')?.childElementCount ?? -1 };
+    }),
+  );
+  const page = await ctx.newPage();
+  await page.goto(BASE);
+  await page.click('[data-testid="a11y"]');
+  await page.click('[data-testid="a11y-text-larger"]');
+  await page.click('[data-testid="a11y-tiles-large"]');
+  await page.check('[data-testid="a11y-shapes"]');
+  await page.check('[data-testid="a11y-motion"]');
+  await page.screenshot({ path: `${OUT}a11y-settings-home-1440x900.png` });
+  await page.reload();
+  await page.waitForSelector('[data-testid="home"]');
+  const parse = await page.evaluate(() => window.__a11yAtParse);
+  const saved = await page.evaluate(() => ['tilewise.textSize', 'tilewise.tileSize', 'tilewise.shapes', 'tilewise.motion'].map((k) => localStorage.getItem(k)));
+  check(parse?.text === 'larger' && parse.tiles === 'large' && parse.shapes === 'on' && parse.motion === 'reduce' && parse.app === 0 && saved.join() === 'larger,large,1,reduce', `${L}: the settings are saved in this browser and on <html> before the app renders (${JSON.stringify(parse)})`);
+  // Reduce motion forced on: the turn banner fades instead of moving, like the system setting.
+  await openSolo(page, `${BASE}/?seed=motion&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const banner = await page.waitForSelector('[data-testid="turn-banner"]', { timeout: 20000 }).then((b) => b.evaluate((e) => getComputedStyle(e).animationName)).catch(() => null);
+  check(banner === 'turn-banner-fade', `${L}: Reduce motion forced on uses the reduced-motion animations without the system setting (banner: ${banner})`);
+  // Korean: the section and the dialog are translated.
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="lang-ko"]');
+  await page.click('[data-testid="menu-a11y"]');
+  const ko = await page.$eval('[data-testid="a11y-settings"]', (e) => e.textContent);
+  await page.screenshot({ path: `${OUT}a11y-settings-menu-ko-1440x900.png` });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  const koHelp = await page.$eval('[data-testid="keys-dialog"] h2', (e) => e.textContent);
+  await page.screenshot({ path: `${OUT}a11y-keys-help-ko-1440x900.png` });
+  await page.keyboard.press('Escape');
+  check(/모양 표시 크게/.test(ko) && /글자 크기/.test(ko) && /움직임 줄이기/.test(ko) && koHelp === '키보드 단축키', `${L}: in Korean the Accessibility section and the shortcuts are translated ("${koHelp}")`);
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="lang-en"]');
+  await ctx.close();
+  // Korean at phone size, largest text and tiles: home with the panel, and the game.
+  const kctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await kctx.addInitScript(() => {
+    localStorage.setItem('tilewise.textSize', 'larger');
+    localStorage.setItem('tilewise.tileSize', 'large');
+    localStorage.setItem('tilewise.shapes', '1');
+  });
+  const kp = await kctx.newPage();
+  await kp.goto(BASE);
+  await kp.click('[data-testid="a11y"]');
+  const kfit = await controlsFit(kp, '[data-testid="home"] .home-prefs');
+  await kp.screenshot({ path: `${OUT}a11y-settings-home-ko-390x844.png` });
+  check(kfit.out.length === 0 && kfit.wrapped.length === 0 && kfit.sw <= 390, `${L}: Korean at 390px with the largest text: the Accessibility panel fits (${kfit.n} controls)`);
+  await kctx.close();
+}
+
+if (want('axtree')) {
+  const L = 'axtree';
+  /*
+   * An automated rule check without a new dependency: Chrome's own accessibility tree (CDP Accessibility domain) and
+   * the DOM. Rules: every control and option has an accessible name; listbox options carry aria-selected; every
+   * aria-labelledby / aria-describedby / aria-controls points at an element that exists; ids are unique; no positive
+   * tabindex; every image-like element is named or hidden.
+   */
+  const audit = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    await cdp.detach();
+    const ROLES = new Set(['button', 'checkbox', 'radio', 'option', 'link', 'textbox', 'combobox', 'listbox', 'menuitem', 'switch', 'slider', 'spinbutton', 'tab', 'dialog', 'group', 'radiogroup']);
+    const unnamed = nodes
+      .filter((n) => !n.ignored && ROLES.has(n.role?.value) && !(n.name?.value ?? '').trim())
+      // A group or radiogroup without a name is only a wrapper; the others must be named.
+      .filter((n) => !['group'].includes(n.role.value))
+      .map((n) => `${n.role.value}#${n.backendDOMNodeId}`);
+    const dom = await page.evaluate(() => {
+      const ids = [...document.querySelectorAll('[id]')].map((e) => e.id);
+      const dup = ids.filter((id, i) => ids.indexOf(id) !== i);
+      const refs = [...document.querySelectorAll('[aria-labelledby], [aria-describedby], [aria-controls]')].flatMap((e) =>
+        ['aria-labelledby', 'aria-describedby', 'aria-controls'].flatMap((a) => (e.getAttribute(a) ?? '').split(/\s+/).filter(Boolean).filter((id) => !document.getElementById(id)).map((id) => `${a}=${id}`)),
+      );
+      const positive = [...document.querySelectorAll('[tabindex]')].filter((e) => Number(e.getAttribute('tabindex')) > 0).length;
+      const options = [...document.querySelectorAll('[role="option"]')].filter((e) => !e.hasAttribute('aria-selected')).length;
+      const svgs = [...document.querySelectorAll('svg')].filter((s) => s.getAttribute('aria-hidden') !== 'true' && !s.closest('[aria-hidden="true"]') && !s.getAttribute('aria-label') && !s.querySelector('title')).length;
+      return { dup, refs, positive, options, svgs };
+    });
+    return { unnamed, ...dom, nodes: nodes.length };
+  };
+  const ok = (a) => a.unnamed.length === 0 && a.dup.length === 0 && a.refs.length === 0 && a.positive === 0 && a.options === 0 && a.svgs === 0;
+  const text = (a) => `${a.nodes} nodes${a.unnamed.length ? `; unnamed ${a.unnamed.slice(0, 6).join(' ')}` : ''}${a.dup.length ? `; duplicate ids ${a.dup.join(' ')}` : ''}${a.refs.length ? `; broken refs ${a.refs.join(' ')}` : ''}${a.positive ? `; ${a.positive} positive tabindex` : ''}${a.options ? `; ${a.options} options without aria-selected` : ''}${a.svgs ? `; ${a.svgs} unnamed svgs` : ''}`;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const screens = [];
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  screens.push(['home', await audit(page)]);
+  await page.click('[data-testid="a11y"]');
+  screens.push(['home accessibility panel', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="theme"]');
+  screens.push(['home theme picker', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['coral.7.1', 'plum.7.1']], melded: true, seed: 'axtree' });
+  screens.push(['game', await audit(page)]);
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="menu-a11y"]');
+  screens.push(['game menu', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="hint"]');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  screens.push(['game hint', await audit(page)]);
+  await page.click('[data-testid="practice-toggle"]');
+  screens.push(['game practice', await audit(page)]);
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  screens.push(['shortcuts', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="log-open"]');
+  screens.push(['game log', await audit(page)]);
+  await page.click('[data-testid="log-close"]');
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  screens.push(['tutorial', await audit(page)]);
+  for (const [name, a] of screens) check(ok(a), `${L} ${name}: Chrome's accessibility tree and the DOM pass the rule check (${text(a)})`);
+  await page.close();
 }
 
 await browser.close();

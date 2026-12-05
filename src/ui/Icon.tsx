@@ -28,6 +28,20 @@ const PATHS = {
       <path d="M7.5 11.5h.01M10 7.5h.01M15 7.5h.01" strokeWidth="3" />
     </>
   ),
+  /** A figure with open arms: accessibility settings. */
+  access: (
+    <>
+      <circle cx="12" cy="4.5" r="2" />
+      <path d="M4.5 8.5 12 10l7.5-1.5M12 10v4.5M12 14.5l-3 6M12 14.5l3 6" />
+    </>
+  ),
+  /** A keyboard: keyboard shortcuts. */
+  keyboard: (
+    <>
+      <rect x="2.5" y="6" width="19" height="12" rx="2" />
+      <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.5h8" />
+    </>
+  ),
   prev: <path d="M15 5l-7 7 7 7" />,
   next: <path d="M9 5l7 7-7 7" />,
   /** A pencil: practice (a sketch of your turn). */

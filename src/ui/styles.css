@@ -369,7 +369,7 @@ h2 {
 }
 .brand h1 {
   margin: 10px 0 4px;
-  font-size: 34px;
+  font-size: 2.125rem;
   letter-spacing: -0.02em;
 }
 .brand-tiles {
@@ -397,7 +397,7 @@ h2 {
   padding: 32px;
 }
 .home-panel .brand h1 {
-  font-size: 44px;
+  font-size: 2.75rem;
 }
 .mode-grid {
   display: grid;
@@ -436,12 +436,12 @@ h2 {
   height: 34px;
 }
 .mode-title {
-  font-size: 24px;
+  font-size: 1.5rem;
   font-weight: 800;
 }
 .mode-desc {
   color: var(--muted);
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.4;
 }
 @media (max-width: 560px) {
@@ -449,7 +449,7 @@ h2 {
     padding: 22px 18px;
   }
   .home-panel .brand h1 {
-    font-size: 36px;
+    font-size: 2.25rem;
   }
   .mode-grid {
     grid-template-columns: 1fr;
@@ -490,7 +490,7 @@ h2 {
   align-items: center;
   gap: 10px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .or-line::before,
 .or-line::after {
@@ -514,7 +514,7 @@ h2 {
 }
 .field > span,
 .field > legend {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--muted);
   padding: 0;
   margin-bottom: 6px;
@@ -539,7 +539,7 @@ h2 {
 }
 .seg button {
   font-weight: 700;
-  font-size: 18px;
+  font-size: 1.125rem;
   padding: 10px 0;
 }
 .seg button.on {
@@ -553,7 +553,7 @@ h2 {
 }
 .big {
   padding: 13px;
-  font-size: 18px;
+  font-size: 1.125rem;
 }
 .rules summary {
   cursor: pointer;
@@ -562,7 +562,7 @@ h2 {
 .rules ul {
   padding-left: 18px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 
@@ -607,7 +607,7 @@ h2 {
   gap: 14px;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--muted);
   mask-image: linear-gradient(90deg, var(--shade) 80%, transparent);
 }
@@ -636,7 +636,7 @@ h2 {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 14px;
+  font-size: 0.875rem;
   cursor: pointer;
 }
 .mini-back,
@@ -741,7 +741,7 @@ h2 {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 800;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -777,7 +777,7 @@ h2 {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   min-width: 0;
 }
 .count {
@@ -785,7 +785,7 @@ h2 {
   white-space: nowrap;
 }
 .badge {
-  font-size: 11px;
+  font-size: 0.6875rem;
   padding: 1px 6px;
   border-radius: 99px;
   border: 1px solid var(--line);
@@ -965,7 +965,7 @@ h2 {
   max-width: max(100%, 180px);
   padding: 1px 6px;
   border-radius: 6px;
-  font: 600 11px/1.35 system-ui, sans-serif;
+  font: 600 0.6875rem/1.35 system-ui, sans-serif;
   white-space: nowrap;
   pointer-events: none;
 }
@@ -1026,20 +1026,20 @@ h2 {
 }
 .status {
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .dock.active .status {
   color: var(--accent);
   font-weight: 600;
 }
 .hint-line {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--bad);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .sel-line {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1050,7 +1050,7 @@ h2 {
   padding: 0 6px;
   color: var(--mark);
   text-decoration: underline;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 /* Opening meld progress: fills toward the threshold mark, turns green at it. */
 .meld-meter {
@@ -1075,7 +1075,7 @@ h2 {
   background: var(--good);
 }
 .meld-ready {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--good);
 }
@@ -1200,7 +1200,7 @@ h2 {
   flex: 1;
   min-width: 0;
   padding: 6px 6px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   white-space: nowrap;
 }
 .btn-pair .icon {
@@ -1216,7 +1216,7 @@ h2 {
 }
 .end-btn {
   padding-block: 14px !important;
-  font-size: 15px;
+  font-size: 0.9375rem;
 }
 .draw-col {
   grid-area: draw;
@@ -1232,7 +1232,7 @@ h2 {
 .sort-btn {
   padding: 3px 0;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
 }
 .draw-btn {
@@ -1253,7 +1253,7 @@ h2 {
   font-weight: 800;
 }
 .draw-btn .draw-count {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -1375,7 +1375,7 @@ h2 {
   align-items: center;
 }
 .more {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .score {
@@ -1447,10 +1447,10 @@ h2 {
   --ring: 32px;
 }
 .game.compact .pcard-name {
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .game.compact .pcard-meta {
-  font-size: 12px;
+  font-size: 0.75rem;
   flex-wrap: nowrap;
   gap: 5px;
 }
@@ -1485,7 +1485,7 @@ h2 {
   min-width: 0;
 }
 .game.compact .btn-pair button {
-  font-size: 12px;
+  font-size: 0.75rem;
   padding: 4px 2px;
 }
 .game.compact .meld-meter {
@@ -1497,10 +1497,10 @@ h2 {
   padding: 6px 4px;
   white-space: nowrap;
   line-height: 1.1;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .game.compact .turn-btns .btn-pair button {
-  font-size: 12px;
+  font-size: 0.75rem;
   padding: 4px 2px;
 }
 .game.compact .btn-pair .icon {
@@ -1526,7 +1526,7 @@ h2 {
 }
 .game.compact .sort-btn {
   padding: 1px 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .game.compact .draw-btn {
   height: auto;
@@ -1577,7 +1577,7 @@ h2 {
 .notice {
   margin: 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .notice.bad,
 .hint.bad {
@@ -1585,18 +1585,18 @@ h2 {
 }
 .small-title {
   margin: 0;
-  font-size: 22px;
+  font-size: 1.375rem;
 }
 .lobby-head {
   text-align: center;
 }
 .room-label {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--muted);
 }
 .room-code {
   margin: 2px 0 0;
-  font-size: 40px;
+  font-size: 2.5rem;
   letter-spacing: 0.18em;
   font-variant-numeric: tabular-nums;
   color: var(--mark);
@@ -1638,7 +1638,7 @@ h2 {
   margin-left: auto;
 }
 .chip {
-  font-size: 11px;
+  font-size: 0.6875rem;
   padding: 1px 7px;
   border-radius: 99px;
   border: 1px solid var(--line);
@@ -1660,7 +1660,7 @@ h2 {
 }
 .tiny {
   padding: 2px 7px;
-  font-size: 12px;
+  font-size: 0.75rem;
   border-radius: 7px;
 }
 .field.check .check-row {
@@ -1668,13 +1668,13 @@ h2 {
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .field.check input {
   width: auto;
 }
 .room-chip {
-  font-size: 13px;
+  font-size: 0.8125rem;
   padding: 4px 9px;
   font-weight: 700;
   color: var(--mark);
@@ -1691,7 +1691,7 @@ h2 {
   width: fit-content;
   height: 22px;
   margin: 0 auto -22px;
-  font-size: 12px;
+  font-size: 0.75rem;
   padding: 2px 10px;
   border-radius: 99px;
   background: var(--bg-a85);
@@ -1705,7 +1705,7 @@ h2 {
   z-index: 50;
   text-align: center;
   padding: 6px 16px;
-  font-size: 14px;
+  font-size: 0.875rem;
   background: var(--bad);
   color: var(--bad-ink);
   font-weight: 700;
@@ -1713,11 +1713,11 @@ h2 {
 .waiting {
   align-self: center;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 @media (max-width: 560px) {
   .room-code {
-    font-size: 32px;
+    font-size: 2rem;
   }
 }
 .selectable {
@@ -1750,7 +1750,7 @@ h2 {
   pointer-events: none;
   padding: 14px 34px;
   border-radius: 18px;
-  font-size: clamp(26px, 5vw, 44px);
+  font-size: clamp(1.625rem, 5vw, 2.75rem);
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--accent-ink);
@@ -1900,7 +1900,7 @@ button.log {
   cursor: pointer;
   border-radius: 6px;
   font: inherit;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 button.log:hover {
   background: var(--hover-tint);
@@ -1934,7 +1934,7 @@ button.log:hover {
 }
 .log-panel h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 1rem;
 }
 .log-panel ol {
   margin: 0;
@@ -1948,7 +1948,7 @@ button.log:hover {
   align-items: center;
   gap: 8px;
   padding: 5px 14px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .log-panel li:nth-child(odd) {
   background: var(--stripe);
@@ -1964,7 +1964,7 @@ button.log:hover {
 }
 .log-turn {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 .avatar-dot {
@@ -2028,7 +2028,7 @@ button.log:hover {
 .game.compact .pcard .badge.few {
   display: inline-flex;
   padding: 0 5px;
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 @media (prefers-reduced-motion: reduce) {
   .slot.glow .tile {
@@ -2057,7 +2057,7 @@ button.log:hover {
   grid-column: 1 / -1;
 }
 .pin {
-  font-size: 22px;
+  font-size: 1.375rem;
   letter-spacing: 0.18em;
   font-variant-numeric: tabular-nums;
   color: var(--mark);
@@ -2088,7 +2088,7 @@ button.log:hover {
 .menu-items {
   display: grid;
   gap: 8px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .menu-row {
   display: flex;
@@ -2113,7 +2113,7 @@ button.log:hover {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  font-size: 14px;
+  font-size: 0.875rem;
   text-align: left;
 }
 .react-item:last-child:nth-child(odd) {
@@ -2132,7 +2132,7 @@ button.log:hover {
   border-radius: 99px;
   background: var(--bubble);
   color: var(--bubble-ink);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -2173,14 +2173,14 @@ button.log:hover {
   border-radius: 12px;
   background: var(--bg-a92);
   border: 1px solid var(--mark);
-  font-size: 14px;
+  font-size: 0.875rem;
   white-space: nowrap;
   height: max-content;
 }
 button.tiny,
 .primary.tiny {
   padding: 3px 9px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .chip.ready {
   margin-left: 6px;
@@ -2188,19 +2188,19 @@ button.tiny,
   border-radius: 99px;
   background: var(--good);
   color: var(--good-ink);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .ready-line {
   margin: 10px 0 0;
   color: var(--good);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .scoreboard {
   margin-top: 14px;
 }
 .scoreboard h3 {
   margin: 0 0 6px;
-  font-size: 15px;
+  font-size: 0.9375rem;
 }
 .score-scroll {
   overflow-x: auto;
@@ -2208,7 +2208,7 @@ button.tiny,
 .scoreboard table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
 }
 .scoreboard th,
@@ -2245,7 +2245,7 @@ button.tiny,
   white-space: normal;
   max-width: calc(100% - 16px);
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .game.compact .log-btn .lbl,
 .game.compact .menu-wrap .lbl {
@@ -2258,11 +2258,11 @@ button.tiny,
   gap: 8px;
   align-items: center;
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .level-select {
   padding: 2px 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   border-radius: 8px;
 }
 .level-list {
@@ -2282,11 +2282,11 @@ button.tiny,
   padding: 8px 12px;
 }
 .level-list button b {
-  font-size: 16px;
+  font-size: 1rem;
 }
 .level-list button small {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.35;
 }
 .level-list button.on {
@@ -2320,7 +2320,7 @@ button.tiny,
   position: relative;
   min-height: 32px;
   padding: 5px 12px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 /* A 44px hit target around the 32px button. */
 .lang-switch.small button::after {
@@ -2358,7 +2358,7 @@ button.tiny,
   justify-content: center;
   gap: 6px;
   padding: 6px 10px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   white-space: nowrap;
 }
 .hint-count {
@@ -2367,7 +2367,7 @@ button.tiny,
   border-radius: 99px;
   background: var(--mark);
   color: var(--mark-ink);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 800;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
@@ -2418,7 +2418,7 @@ button.tiny,
   background: var(--panel);
   border: 1px solid var(--mark);
   box-shadow: 0 8px 24px var(--shade-a45);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.4;
 }
 .coach.miss {
@@ -2432,7 +2432,7 @@ button.tiny,
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   color: var(--mark);
 }
 .coach.miss .coach-title {
@@ -2447,7 +2447,7 @@ button.tiny,
 .coach-note {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 .coach-actions {
   display: flex;
@@ -2461,7 +2461,7 @@ button.tiny,
 .game.compact .coach {
   max-height: 30dvh;
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .move-sets {
   display: flex;
@@ -2528,7 +2528,7 @@ button.guided {
 }
 .review-pos {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2569,7 +2569,7 @@ button.guided {
 .game.compact .review-ctrls > .guide-btn {
   min-width: 0;
   padding: 6px 8px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 /* ------------------------------ tutorial ------------------------------ */
@@ -2593,14 +2593,14 @@ button.guided {
   color: var(--mark);
 }
 .tutorial-entry-title {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 800;
   white-space: nowrap;
 }
 .tutorial-entry-desc {
   min-width: 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 0.875rem;
   white-space: normal;
 }
 .tutorial-entry:hover:not(:disabled) {
@@ -3128,7 +3128,7 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -3145,7 +3145,7 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 /* The narrowest phones: the home Theme button shows its icon only (the title stays its name). */
 @media (max-width: 379px) {
@@ -3354,7 +3354,7 @@ input {
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .practice-toggle {
   background: var(--bg-a85);
@@ -3366,7 +3366,7 @@ input {
 .practice-tag {
   flex-basis: 100%;
   text-align: center;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text);
   padding: 0 6px;
   white-space: nowrap;
@@ -3379,14 +3379,14 @@ input {
   order: 2;
   flex-basis: 100%;
   text-align: center;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--bad);
   padding: 0 6px;
 }
 /* Phones: the label goes on its own short line under the buttons. */
 .game.compact .practice-tag {
   order: 1;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .game.compact .practice-tag .lbl-long {
   display: none;
@@ -3462,7 +3462,7 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .watch-chip .watch-n {
   display: none;
@@ -3502,7 +3502,7 @@ input {
 .watch-pop {
   display: grid;
   gap: 6px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .watch-pop ul,
 .watch-list ul {
@@ -3541,7 +3541,7 @@ input {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .watch-head {
   display: flex;
@@ -3552,7 +3552,7 @@ input {
 .watch-settings {
   display: grid;
   gap: 6px;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 .watch-settings .check-row {
   display: flex;
@@ -3600,7 +3600,7 @@ input {
 .watch-na {
   order: 3;
   flex-basis: 100%;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .watch-actions {
@@ -3626,4 +3626,308 @@ input {
   .bubble {
     animation-name: bubble-fade;
   }
+}
+
+/* ------------------------------ accessibility ------------------------------ */
+/* Text size: the browser's own font size is the base (Normal leaves it alone); text sizes above are in rem. */
+:root[data-text='large'] {
+  font-size: 112.5%;
+}
+:root[data-text='larger'] {
+  font-size: 125%;
+}
+/* Larger text: the side column and the turn buttons, fixed in px at the normal size, grow with it so labels fit. */
+:root:is([data-text='large'], [data-text='larger']) .game:not(.compact) {
+  --side: 12.25rem;
+}
+:root:is([data-text='large'], [data-text='larger']) .game:not(.compact) .turn-btns {
+  width: 12.25rem;
+}
+:root:is([data-text='large'], [data-text='larger']) .game:not(.compact) .draw-col {
+  width: 5.25rem;
+}
+/* Tile size: the table's tiles are sized by the layout code (Board.tsx); the rack, mini tiles and the drag ghost here. */
+:root[data-tiles='large'] .rack {
+  --tw-max: clamp(42px, 9.2vh, 72px);
+  --tw-min: max(36px, calc(var(--tw-max) * 0.62));
+}
+:root[data-tiles='large'] .game.compact .rack {
+  --tw-max: 44px;
+  --tw-min: 32px;
+}
+:root[data-shapes='on'] .tile.small {
+  --tw: 21px;
+}
+:root[data-tiles='large'] .tile.small {
+  --tw: 23px;
+}
+:root[data-tiles='large'] .drag-ghost {
+  --tw: 54px;
+}
+
+/* Bigger shape marks: each colour's shape grows and repeats small beside the number, so no tile depends on colour. */
+.tile .glyph-mark {
+  display: none;
+}
+:root[data-shapes='on'] .tile .num {
+  font-size: calc(var(--tw) * 0.47);
+  margin-top: 0;
+}
+:root[data-shapes='on'] .tile .glyph {
+  width: calc(var(--tw) * 0.46);
+  height: calc(var(--tw) * 0.46);
+  margin-top: calc(var(--tw) * 0.05);
+  opacity: 1;
+}
+:root[data-shapes='on'] .tile .glyph-mark {
+  display: block;
+  position: absolute;
+  /* Top left: on a crowded rack the next tile overlaps a tile's right edge, never its left. */
+  top: calc(var(--tw) * 0.07);
+  left: calc(var(--tw) * 0.07);
+  width: max(5px, calc(var(--tw) * 0.19));
+  height: max(5px, calc(var(--tw) * 0.19));
+  fill: var(--tc);
+}
+
+/* Keyboard focus on a tile: the focus ring (3:1 on the felt and the rack), above its neighbours. A selected tile
+ * keeps its selection as an inner ring and wears the focus ring outside it. */
+.tile:focus-visible {
+  z-index: 3;
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.tile.selected:focus-visible {
+  outline-color: var(--focus);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 calc(var(--tw) * 0.1) calc(var(--tw) * 0.18) var(--tile-drop);
+}
+/* The table and the rack themselves take focus only when they hold no tile to focus. */
+.table-grid:focus-visible,
+.rack:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+/* Picking up a set with the keyboard: the set waits where it was, the outline shows where it would land. */
+.set.kb-lifted {
+  opacity: 0.45;
+}
+.drop-hint.kb-hint {
+  border-width: 3px;
+}
+
+/* Text only for screen readers (the live region, extra names). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The Accessibility section (home screen popover and in-game menu). */
+.a11y-settings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.a11y-settings .menu-row {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.a11y-settings .seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.a11y-settings .seg.small button {
+  padding: 4px 8px;
+  font-size: 0.875rem;
+}
+/* In the in-game menu the section opens on request, so the menu still fits a phone screen. */
+.a11y-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.a11y-toggle[aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}
+/* The home controls' popovers hang from the row's right edge (not their own button's), so they stay on screen. With
+ * the Accessibility button the row needs a little room: Theme shows its icon only below 420px, and below 380px the
+ * language buttons drop their stretch. Larger text may take a second row rather than run off the screen. */
+.home-prefs {
+  position: relative;
+}
+:root:is([data-text='large'], [data-text='larger']) .home-prefs {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+@media (max-width: 419px) {
+  .home-prefs .theme-wrap .lbl {
+    display: none;
+  }
+}
+@media (max-width: 379px) {
+  .home-prefs {
+    gap: 8px;
+  }
+  .home-prefs .lang-switch.small {
+    grid-template-columns: repeat(2, auto);
+  }
+  .home-prefs .lang-switch.small button {
+    padding-inline: 8px;
+  }
+}
+.home-prefs .a11y-wrap,
+.home-prefs .theme-wrap {
+  position: static;
+}
+.home-prefs .a11y-wrap .popover {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.a11y-note {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.a11y-wrap .popover {
+  width: min(320px, calc(100vw - 24px));
+  /* Larger text on a short phone screen: the panel scrolls rather than run past the bottom. */
+  max-height: calc(100dvh - 130px);
+  overflow-y: auto;
+}
+.a11y-keys {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Keyboard shortcuts: a dialog over everything. */
+.keys-dialog {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: calc(18px * var(--r-k));
+  padding: 18px 20px;
+}
+.keys-dialog h2 {
+  margin: 0 0 4px;
+}
+.keys-dialog .sub {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+.keys-dialog h3 {
+  margin: 14px 0 6px;
+  font-size: 0.9375rem;
+}
+.keys-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+}
+.keys-list dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.keys-list dd {
+  margin: 0;
+  color: var(--text);
+}
+.keys-list kbd {
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--btn-edge);
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+.keys-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+@media (max-width: 480px) {
+  .keys-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .keys-list dd {
+    margin-bottom: 6px;
+  }
+}
+
+/* Reduced motion forced on in the Accessibility settings: the same rules as the system setting above (a unit test
+ * keeps the two in step). */
+:root[data-motion='reduce'] .table-grid.glide .set,
+:root[data-motion='reduce'] .table-grid.glide .set .slot,
+:root[data-motion='reduce'] .table-grid.glide .set .tile {
+  transition: none;
+}
+:root[data-motion='reduce'] .turn-banner {
+  animation: turn-banner-fade 1.45s ease forwards;
+}
+:root[data-motion='reduce'] .rack.cue,
+:root[data-motion='reduce'] .pcard.cue,
+:root[data-motion='reduce'] .ring.low,
+:root[data-motion='reduce'] .timer.low {
+  animation: none;
+}
+:root[data-motion='reduce'] .slot.glow .tile {
+  animation: none;
+  box-shadow:
+    0 calc(var(--tw) * 0.06) 0 var(--face-edge),
+    0 0 0 3px var(--glow);
+}
+:root[data-motion='reduce'] .pcard.few-last {
+  animation: none;
+  box-shadow: var(--turn-glow), var(--few-bar), 0 0 0 3px var(--few-strong-a45);
+}
+:root[data-motion='reduce'] .rack-slot.guided .tile,
+:root[data-motion='reduce'] .slot.guided .tile,
+:root[data-motion='reduce'] .draw-btn.guided,
+:root[data-motion='reduce'] button.guided {
+  animation: none;
+}
+:root[data-motion='reduce'] .tutorial-entry {
+  transition: none;
+}
+:root[data-motion='reduce'] .net-pulse {
+  animation: none;
+}
+:root[data-motion='reduce'] .slot.fx-settle,
+:root[data-motion='reduce'] .slot.fx-settle.fx-alt,
+:root[data-motion='reduce'] .rack-slot.fx-settle,
+:root[data-motion='reduce'] .rack-slot.fx-settle.fx-alt,
+:root[data-motion='reduce'] .set.fx-snap,
+:root[data-motion='reduce'] .set.fx-snap.fx-alt,
+:root[data-motion='reduce'] .set.fx-snap::after,
+:root[data-motion='reduce'] .slot.fx-last,
+:root[data-motion='reduce'] .slot.fx-last.fx-alt,
+:root[data-motion='reduce'] .rack.fx-out::after {
+  animation: none;
+}
+:root[data-motion='reduce'] .set.fx-snap::after,
+:root[data-motion='reduce'] .rack.fx-out::after {
+  opacity: 0;
+}
+:root[data-motion='reduce'] .bubble {
+  animation-name: bubble-fade;
 }

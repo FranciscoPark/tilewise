@@ -1,3 +1,4 @@
+import { A11yMenu } from './Accessibility.tsx';
 import { LANGS, useI18n } from './i18n.ts';
 import { Icon } from './Icon.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
@@ -43,6 +44,7 @@ export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; on
           <LanguageSwitch compact />
           <SoundToggle />
           <ThemeMenu />
+          <A11yMenu />
         </div>
         <Brand />
         <div className="mode-grid">

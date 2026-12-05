@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
-import type { Hint, HintMove, TileId } from '../engine/index.ts';
-import { useI18n } from './i18n.ts';
+import { type ReactNode, useEffect, useId } from 'react';
+import { type Hint, type HintMove, type TileId, tileInfo } from '../engine/index.ts';
+import { announce } from './announce.ts';
+import { type MessageKey, type T, useI18n } from './i18n.ts';
 import { Icon } from './Icon.tsx';
 import { Tile } from './Tile.tsx';
 
@@ -64,18 +65,40 @@ export function MoveSets({ move }: { move: HintMove }) {
 
 /** A panel over the table: a title, a body and a row of actions. */
 export function CoachPanel({ title, children, actions, testid, tone = 'info' }: { title: ReactNode; children?: ReactNode; actions?: ReactNode; testid: string; tone?: 'info' | 'miss' | 'good' }) {
+  // A labelled region; its news is read through the page's live region (announce), so it is not one itself.
+  const id = useId();
   return (
-    <section className={`coach ${tone}`} data-testid={testid} role="status" aria-live="polite">
-      <h2 className="coach-title">{title}</h2>
+    <section className={`coach ${tone}`} data-testid={testid} aria-labelledby={id}>
+      <h2 className="coach-title" id={id}>
+        {title}
+      </h2>
       {children}
       {actions && <div className="coach-actions">{actions}</div>}
     </section>
   );
 }
 
+/** A hint in words, for the live region: what to do and, for a play, the tiles of each set to make. */
+export function hintSpeech(hint: Hint, t: T): string {
+  if (hint.kind !== 'play') return t(hint.kind === 'draw' ? 'hint.draw' : 'hint.pass');
+  const text = hint.move.from.length ? t('hint.playTable', { count: hint.move.tiles.length }) : t('hint.play', { count: hint.move.tiles.length });
+  const sets = hint.move.sets.map((s) => s.map((id) => tileName(id, t)).join(', '));
+  return `${text} ${sets.join('. ')}.`;
+}
+
+/** "teal 7" / "Joker". */
+export function tileName(id: TileId, t: T): string {
+  const info = tileInfo(id);
+  return info.joker ? t('tile.joker') : t(`tile.${info.color}` as MessageKey, { n: info.number });
+}
+
 /** The hint itself: the sets to make, or "draw". */
 export function HintCard({ hint, onClose }: { hint: Hint; onClose: () => void }) {
   const { t } = useI18n();
+  useEffect(() => {
+    announce(t('say.hint', { text: hintSpeech(hint, t) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hint]);
   return (
     <CoachPanel
       testid="hint-card"

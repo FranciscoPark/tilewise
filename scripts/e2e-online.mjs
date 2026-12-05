@@ -968,6 +968,7 @@ async function spectateSection() {
 }
 
 if (!want('main')) {
+  if (want('keys')) await keysSection();
   if (want('hints')) await hintsSection();
   if (want('review')) await reviewSection();
   if (want('themes')) await themesSection();
@@ -1873,6 +1874,7 @@ if (want('practice')) await practiceSection();
 // ------------------------------------------------------------------ dropped connections
 if (want('reconnect')) await reconnectChecks();
 if (want('spectate')) await spectateSection();
+if (want('keys')) await keysSection();
 await finish();
 
 /**
@@ -2207,4 +2209,110 @@ async function reconnectChecks() {
   await eve.ctx.close();
   await fay.ctx.close();
   await stopHost(host3);
+}
+
+/**
+ * Keyboard play online: the player whose turn it is lays a tile down with keys, takes it back and draws; the other
+ * player and a spectator hear it through the live region; the spectator can move around the table with the arrows
+ * but nothing they press changes it (and nothing is sent).
+ */
+async function keysSection() {
+  const L = 'online keys';
+  const focusAt = (page) =>
+    page.evaluate(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body) return 'BODY';
+      if (a.dataset.tile) return `${a.closest('[data-band="table"]') ? 'table' : 'rack'}:${a.dataset.tile}`;
+      return a.dataset.testid || a.className || a.tagName;
+    });
+  const tabTo = async (page, pred, max = 60) => {
+    for (let i = 0; i < max; i++) {
+      await page.keyboard.press('Tab');
+      if (pred(await focusAt(page))) return true;
+    }
+    return false;
+  };
+  const heard = (page, text, timeout = 6000) =>
+    page.waitForFunction((t) => document.querySelector('[data-testid="live-region"]')?.textContent.includes(t), text, { timeout }).then(
+      () => true,
+      () => false,
+    );
+  const live = (page) => page.$eval('[data-testid="live-region"]', (e) => e.textContent.trim());
+  const ria = await player('Ria', { width: 1440, height: 900 });
+  const sid = await player('Sid', { width: 1280, height: 720 });
+  const tess = await player('Tess', { width: 390, height: 844 });
+  const sentByTess = [];
+  tess.page.on('websocket', (ws) => ws.on('framesent', (f) => sentByTess.push(String(f.payload))));
+  await ria.page.goto(BASE);
+  await ria.page.click('[data-testid="mode-friends"]');
+  await ria.page.fill('[data-testid="name"]', 'Ria');
+  await ria.page.click('[data-testid="create-room"]');
+  await ria.page.waitForSelector('[data-testid="lobby"]');
+  const code = (await ria.page.textContent('[data-testid="room-code-display"]')).trim();
+  await sid.page.goto(`${BASE}/?room=${code}`);
+  await sid.page.fill('[data-testid="name"]', 'Sid');
+  await sid.page.click('[data-testid="join-room"]');
+  await sid.page.waitForSelector('[data-testid="lobby"]');
+  await tess.page.goto(`${BASE}/?room=${code}`);
+  await tess.page.fill('[data-testid="name"]', 'Tess');
+  await tess.page.click('[data-testid="watch-room"]');
+  await tess.page.waitForSelector('[data-testid="lobby-watching"]');
+  await setLobbyBox(ria.page, '[data-testid="lobby-bots"]', false);
+  await ria.page.click('[data-testid="lobby-count-2"]');
+  await ria.page.waitForFunction(() => document.querySelector('[data-testid="lobby-summary"]')?.textContent.startsWith('2 players'));
+  await ria.page.click('[data-testid="lobby-start"]');
+  for (const p of [ria, sid, tess]) await p.page.waitForSelector('[data-testid="game"]', { timeout: 10000 });
+  await Promise.race([waitMyTurn(ria.page, 15000), waitMyTurn(sid.page, 15000)]);
+  const mover = (await isMyTurn(ria.page)) ? ria : sid;
+  const other = mover === ria ? sid : ria;
+  const page = mover.page;
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const turn0 = await turnOf(page);
+
+  // The mover: Tab to the rack, select a tile, N lays it down as a new set (streamed to the others as usual).
+  await page.evaluate(() => document.activeElement?.blur());
+  const inRack = await tabTo(page, (a) => a.startsWith('rack:'));
+  const tile = (await focusAt(page)).slice(5);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('n');
+  const onTable = await page.waitForSelector(`[data-testid="board"] [data-tile="${tile}"]`, { timeout: 5000 }).then(() => true, () => false);
+  const focusTable = await focusAt(page);
+  const said = await heard(page, 'Set of 1, invalid');
+  const seenLive = await Promise.all([other, tess].map((p) => p.page.waitForSelector(`[data-testid="board"] [data-tile="${tile}"]`, { timeout: 5000 }).then(() => true, () => false)));
+  check(inRack && onTable && focusTable === `table:${tile}` && said, `${L}: ${mover.name} lays ${tile} on the table with Space and N; focus follows it; the live region says "${await live(page)}"`);
+  check(seenLive.every(Boolean), `${L}: the keyboard move reaches ${other.name} and the spectator like any other (live rearrangement)`);
+  await page.screenshot({ path: `${OUT}online-keys-mover-1440x900.png` });
+
+  // The spectator: one tab stop on the table, arrows move, but Space, Enter, M and Backspace change nothing.
+  const tp = tess.page;
+  const sent0 = sentByTess.length;
+  await tp.evaluate(() => document.activeElement?.blur());
+  const tReach = await tabTo(tp, (a) => a.startsWith('table:'));
+  const tAt = await focusAt(tp);
+  const tRack = await tp.$('[data-testid="rack"] [tabindex="0"]').then((e) => !!e && e.isVisible());
+  for (const k of ['Space', 'Enter', 'm', 'n', 'Backspace']) await tp.keyboard.press(k);
+  const readOnly = await heard(tp, 'You are watching');
+  const stillThere = await tp.$(`[data-testid="board"] [data-tile="${tile}"]`);
+  await tp.waitForTimeout(400);
+  const tessSent = sentByTess.slice(sent0).map((f) => JSON.parse(f).t).filter((t) => t !== 'ping' && t !== 'pong');
+  const tFocus = await focusAt(tp);
+  check(tReach && tAt === `table:${tile}` && !tRack && readOnly && !!stillThere && tFocus !== 'BODY', `${L}: the spectator reaches the table tile with Tab (${tAt}), has no rack, and keys only say "${await live(tp)}"`);
+  check(tessSent.length === 0, `${L}: nothing the spectator pressed was sent (${tessSent.join(', ') || 'no game messages'})`);
+  await tp.screenshot({ path: `${OUT}online-keys-spectator-390x844.png` });
+
+  // The mover takes it back (Backspace), then draws from the keyboard; everyone hears the turn change.
+  await page.keyboard.press('Backspace');
+  const back = await page.waitForSelector(`[data-testid="rack"] [data-tile="${tile}"]`, { timeout: 5000 }).then(() => true, () => false);
+  const backFocus = await focusAt(page);
+  const toDraw = await tabTo(page, (a) => a === 'draw');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn0, { timeout: 10000 });
+  await page.waitForTimeout(300);
+  const afterDraw = await focusAt(page);
+  const otherTurn = await heard(other.page, 'Your turn');
+  const tessHeard = await heard(tp, `${mover.name} drew a tile`);
+  check(back && backFocus === `rack:${tile}` && toDraw && afterDraw !== 'BODY', `${L}: Backspace takes the tile back (focus ${backFocus}); Draw from the keyboard ends the turn and focus stays on the page (${afterDraw})`);
+  check(otherTurn && tessHeard, `${L}: ${other.name} hears "Your turn" and the spectator hears "${await live(tp)}"`);
+  check([ria, sid, tess].every((p) => p.errors.length === 0), `${L}: no page errors ${[ria, sid, tess].flatMap((p) => p.errors).join(' | ')}`);
+  for (const p of [ria, sid, tess]) await p.ctx.close();
 }

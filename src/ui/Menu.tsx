@@ -1,9 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { REACTIONS, isReaction } from '../net/protocol.ts';
+import { useFocusTrap } from './focusTrap.ts';
 import { Icon } from './Icon.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
 
-/** A small popover anchored to a top-bar button; closes on outside click or Escape. */
+/**
+ * A small popover anchored to a top-bar button; closes on outside click or Escape. While open, Tab stays inside it;
+ * closing gives focus back to its button.
+ */
 export function Popover({
   label,
   title,
@@ -11,6 +15,7 @@ export function Popover({
   children,
   className = '',
   disabled,
+  role = 'dialog',
 }: {
   label: ReactNode;
   title: string;
@@ -18,6 +23,8 @@ export function Popover({
   children: (close: () => void) => ReactNode;
   className?: string;
   disabled?: boolean;
+  /** 'menu' for a list of actions (reactions); a panel of settings is a non-modal dialog. */
+  role?: 'menu' | 'dialog';
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -36,14 +43,24 @@ export function Popover({
   }, [open]);
   return (
     <div className={`popover-wrap ${className}`} ref={ref}>
-      <button className="ghost-btn pop-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} title={title} data-testid={testid} disabled={disabled}>
+      <button className="ghost-btn pop-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup={role} title={title} data-testid={testid} disabled={disabled}>
         {label}
       </button>
       {open && !disabled && (
-        <div className="popover" role="menu" data-testid={`${testid}-panel`}>
+        <PopoverPanel role={role} label={title} testid={testid}>
           {children(() => setOpen(false))}
-        </div>
+        </PopoverPanel>
       )}
+    </div>
+  );
+}
+
+function PopoverPanel({ role, label, testid, children }: { role: 'menu' | 'dialog'; label: string; testid: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref);
+  return (
+    <div className="popover" role={role} aria-label={label} data-testid={`${testid}-panel`} ref={ref}>
+      {children}
     </div>
   );
 }
@@ -52,7 +69,7 @@ export function Popover({
 export function ReactionPicker({ onPick, disabled }: { onPick: (id: string) => void; disabled?: boolean }) {
   const { t } = useI18n();
   return (
-    <Popover label={<Icon name="smile" />} title={disabled ? t('react.off') : t('react.title')} testid="react" className="react-wrap" disabled={disabled}>
+    <Popover label={<Icon name="smile" />} title={disabled ? t('react.off') : t('react.title')} testid="react" className="react-wrap" disabled={disabled} role="menu">
       {(close) => <ReactionGrid onPick={onPick} close={close} />}
     </Popover>
   );

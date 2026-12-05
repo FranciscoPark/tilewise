@@ -6,6 +6,7 @@ import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.
 import { Board, type UiError, engineErrorKey } from './Board.tsx';
 import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
+import { announce } from './announce.ts';
 import { Icon } from './Icon.tsx';
 import { Popover, ReactionIcon, ReactionPicker, reactionLabel } from './Menu.tsx';
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
@@ -273,6 +274,17 @@ export function Online({ intent, onExit, onNeedPin, onWatch }: { intent: OnlineI
     history.replaceState(null, '', '/');
     onExit();
   };
+  // Losing the line, giving up and being back are read out too (the banner shows the same).
+  const statusSeen = useRef(c.status);
+  useEffect(() => {
+    const before = statusSeen.current;
+    statusSeen.current = c.status;
+    if (!c.room || before === c.status) return;
+    if (c.status === 'lost') announce(t('online.lost'));
+    else if (c.status === 'failed') announce(`${t('online.failed')} ${t('online.failedHint')}`);
+    else if (c.status === 'open' && (before === 'lost' || before === 'failed')) announce(t('say.back'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [c.status]);
 
   if (c.fatal) {
     // No seat for this person (the game has started, or every seat is taken): watching is the other way in.

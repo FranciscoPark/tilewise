@@ -4,6 +4,7 @@ import type { PublicGame } from '../net/protocol.ts';
 import { Board } from './Board.tsx';
 import { CoachPanel, MoveSets } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
+import { announce } from './announce.ts';
 import { Icon } from './Icon.tsx';
 
 /*
@@ -59,11 +60,22 @@ export function Review({ review, onClose }: { review: GameReview; onClose: () =>
   const missCount = [...misses.current.values()].filter(Boolean).length;
   const nextMiss = own.find((k) => k > index && misses.current.get(k));
   useEffect(() => setBetter(false), [index]);
+  // Each step is read out as it is shown: which turn, and what was done.
+  useEffect(() => {
+    const s = steps[index];
+    if (!s) return;
+    const who = review.players[s.seat]?.name ?? '?';
+    const mineNow = s.seat === me;
+    const head = mineNow ? t('review.titleMine', { turn: s.turn }) : t('review.titleOther', { turn: s.turn, name: who });
+    announce(`${head}. ${t(`review.did.${s.kind}` as MessageKey, { name: mineNow ? t('review.youName') : who, count: s.tiles })}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index]);
 
   const go = (i: number) => setIndex(Math.max(0, Math.min(steps.length - 1, i)));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.('input,textarea,select')) return;
+      // Arrows on the table or the rack move between tiles there (Board handles them first).
+      if (e.defaultPrevented || (e.target as HTMLElement)?.closest?.('input,textarea,select')) return;
       if (e.key === 'ArrowLeft') setIndex((i) => Math.max(0, i - 1));
       else if (e.key === 'ArrowRight') setIndex((i) => Math.min(steps.length - 1, i + 1));
     };

@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import type { RoundRecord } from '../engine/index.ts';
 import type { PublicGame } from '../net/protocol.ts';
 import { type MessageKey, isDefaultName, useI18n } from './i18n.ts';
+import { announce } from './announce.ts';
+import { useFocusTrap } from './focusTrap.ts';
 import { Scoreboard } from './Scoreboard.tsx';
 import { Tile } from './Tile.tsx';
 
@@ -45,13 +47,32 @@ export function Results({
   const me = view.mySeat;
   const readyNames = ready ? view.players.filter((p) => ready[p.seat]) : [];
   const iAmReady = !!ready?.[me];
+  // A dialog: focus starts on it (its title is read), Tab stays inside, Escape goes back to the table.
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref, { initial: 'self' });
+  const title = r.winner === me ? t('results.youWin') : t('results.wins', { name: winner.name });
+  const sub = `${r.reason === 'out' ? t('results.out', { name: winner.name }) : t('results.blocked')} ${t('results.meta', { players: view.players.length, turns: view.turn })}`;
+  useEffect(() => {
+    announce(`${title}. ${sub}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return (
-    <div className="overlay" role="dialog" aria-modal aria-labelledby="results-title">
+    <div
+      className="overlay"
+      role="dialog"
+      aria-modal
+      aria-labelledby="results-title"
+      tabIndex={-1}
+      ref={ref}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div className="results" data-testid="results">
-        <h2 id="results-title">{r.winner === me ? t('results.youWin') : t('results.wins', { name: winner.name })}</h2>
-        <p className="sub">
-          {r.reason === 'out' ? t('results.out', { name: winner.name }) : t('results.blocked')} {t('results.meta', { players: view.players.length, turns: view.turn })}
-        </p>
+        <h2 id="results-title">{title}</h2>
+        <p className="sub">{sub}</p>
         <ol className="standings">
           {r.standings.map((s) => (
             <li key={s.seat} className={`${s.rank === 1 ? 'first' : ''} ${s.seat === me ? 'you' : ''}`} data-testid="standing">

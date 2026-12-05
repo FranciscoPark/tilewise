@@ -1,0 +1,73 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { DEFICIENCIES, HARD_DELTA_E, TILE_COLOURS, confusedPairs, simulate } from '../colourVision.ts';
+import { Tile } from '../Tile.tsx';
+import { colour, deltaE, parseThemeSheet } from '../themeTokens.ts';
+
+const CSS = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+const sheet = parseThemeSheet(CSS);
+const THEMES = ['classic', 'daylight', 'midnight', 'sorbet'];
+
+describe('colour-vision simulation', () => {
+  it('leaves greys alone and pulls red and green together for red-green deficiencies', () => {
+    for (const kind of DEFICIENCIES) {
+      const grey = simulate([128, 128, 128, 1], kind);
+      expect(Math.max(...grey.slice(0, 3).map((v) => Math.abs(v - 128)))).toBeLessThanOrEqual(2);
+    }
+    const red: [number, number, number, number] = [200, 40, 40, 1];
+    const green: [number, number, number, number] = [40, 160, 40, 1];
+    const typical = deltaE(red, green);
+    expect(deltaE(simulate(red, 'protanopia'), simulate(green, 'protanopia'))).toBeLessThan(typical / 2);
+    expect(deltaE(simulate(red, 'deuteranopia'), simulate(green, 'deuteranopia'))).toBeLessThan(typical / 2);
+    // Tritanopia confuses blue and green, not red and green.
+    expect(deltaE(simulate(red, 'tritanopia'), simulate(green, 'tritanopia'))).toBeGreaterThan(typical / 2);
+  });
+
+  it('reports the tile colour pairs each theme leaves hard to tell apart (theme colours are not changed here)', () => {
+    const report = confusedPairs(sheet, THEMES);
+    // Printed for the record: which pairs a theme leaves to the shape marks.
+    console.info(
+      `Tile colour pairs under deltaE ${HARD_DELTA_E}:\n${report.map((p) => `  ${p.theme} ${p.vision}: ${p.pair.join(' / ')} (${p.deltaE})`).join('\n') || '  none'}`,
+    );
+    // With typical colour vision every theme keeps its four tile colours apart.
+    expect(report.filter((p) => p.vision === 'typical')).toEqual([]);
+    // The known pairs: coral and amber under red-green deficiencies. Pinned, so a theme change that adds or removes one
+    // shows up here (Classic's tile colours are as shipped: darkening them is a pending owner decision).
+    expect(report.map((p) => `${p.theme} ${p.vision} ${p.pair.join('/')}`)).toEqual([
+      'classic deuteranopia coral/amber',
+      'daylight protanopia coral/amber',
+      'daylight deuteranopia coral/amber',
+      'sorbet protanopia coral/amber',
+      'sorbet deuteranopia coral/amber',
+    ]);
+    // Classic's tile inks are exactly the shipped ones.
+    expect(TILE_COLOURS.map((c) => colour(sheet, 'classic', `--c-${c}`).slice(0, 3).join(','))).toEqual(['13,138,140', '224,83,47', '185,128,10', '122,62,161']);
+  });
+
+  it('every colour has its own shape, drawn twice (big and beside the number); a joker has its star instead', () => {
+    const shapes = TILE_COLOURS.map((c) => {
+      const html = renderToStaticMarkup(createElement(Tile, { id: `${c}.7.1` }));
+      const glyphs = [...html.matchAll(/<svg class="(glyph|glyph-mark)"[^>]*>(.*?)<\/svg>/g)];
+      expect(glyphs.map((g) => g[1])).toEqual(['glyph', 'glyph-mark']);
+      expect(glyphs[0][2]).toBe(glyphs[1][2]);
+      return glyphs[0][2];
+    });
+    expect(new Set(shapes).size).toBe(4);
+    const joker = renderToStaticMarkup(createElement(Tile, { id: 'J.1' }));
+    expect(joker).toContain('joker-mark');
+    expect(joker).not.toContain('glyph');
+  });
+
+  it('with the option on, the shape is bigger and the mark beside the number shows', () => {
+    const rule = (sel: string) => new RegExp(`${sel.replace(/[.[\]'()*]/g, '\\$&')} \\{([^}]*)\\}`).exec(CSS)?.[1] ?? '';
+    expect(rule('.tile .glyph-mark')).toContain('display: none');
+    expect(rule(":root[data-shapes='on'] .tile .glyph-mark")).toContain('display: block');
+    const size = (body: string) => Number(/width: calc\(var\(--tw\) \* ([\d.]+)\)/.exec(body)?.[1]);
+    expect(size(rule(":root[data-shapes='on'] .tile .glyph"))).toBeGreaterThanOrEqual(1.5 * size(rule('.tile .glyph')));
+    // Mini tiles grow a little too, so the shapes stay readable in hints, the review, theme swatches and results.
+    expect(rule(":root[data-shapes='on'] .tile.small")).toMatch(/--tw: 2\dpx/);
+  });
+});
