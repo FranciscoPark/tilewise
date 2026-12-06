@@ -5,11 +5,12 @@
  * - The AudioContext is created lazily on the first user gesture (browser autoplay
  *   policies), never at import time.
  * - Nothing plays while the tab is hidden, except the "your turn" cue.
+ * - Tile landings never pile up into noise: within a short window only the first one sounds.
  *
  * Every call to play() is reported to `window.__tilewiseSoundSpy` when a test
  * installs one, so browser tests can check which cues fire without hearing them.
  */
-export type Cue = 'yourTurn' | 'place' | 'invalid' | 'warning' | 'win' | 'lose';
+export type Cue = 'yourTurn' | 'place' | 'invalid' | 'warning' | 'win' | 'lose' | 'snap' | 'lastTile' | 'emote';
 
 export const SOUND_MUTE_KEY = 'tilewise.soundMuted';
 /** Master volume (0..1). Kept low on purpose. */
@@ -114,6 +115,19 @@ const CUES: Record<Cue, Note[]> = {
   ],
   // Soft wooden "tock".
   place: [{ at: 0, freq: 540, to: 320, dur: 0.07, type: 'triangle', gain: 0.9 }],
+  // A set clicks into place: the tock, then a soft high tick a beat later.
+  snap: [
+    { at: 0, freq: 620, to: 360, dur: 0.06, type: 'triangle', gain: 0.8 },
+    { at: 0.055, freq: 1568, dur: 0.07, type: 'sine', gain: 0.32 },
+  ],
+  // The last tile leaves the rack: a short, slightly bigger sparkle.
+  lastTile: [
+    { at: 0, freq: 587.3, dur: 0.1, type: 'triangle', gain: 0.7 },
+    { at: 0.07, freq: 880, dur: 0.1, type: 'triangle', gain: 0.7 },
+    { at: 0.14, freq: 1174.7, dur: 0.24, type: 'sine', gain: 0.6 },
+  ],
+  // Someone else's reaction pops up: one soft, short bubble note (the only cue a spectator hears).
+  emote: [{ at: 0, freq: 880, to: 1046.5, dur: 0.09, type: 'sine', gain: 0.4 }],
   // Low double buzz, filtered.
   invalid: [
     { at: 0, freq: 196, dur: 0.1, type: 'square', gain: 0.45, lp: 900 },
@@ -169,16 +183,28 @@ function render(notes: Note[]) {
   }
 }
 
+/** Cues for tiles landing: when several fire close together (a block of tiles, quick taps) only the first sounds. */
+const TAPS: ReadonlySet<Cue> = new Set(['place', 'snap', 'lastTile']);
+const TAP_GAP_MS = 90;
+let lastTap = -Infinity;
+
 /**
  * Play a cue. Returns whether it was allowed to sound (not muted, and the tab is
  * visible or the cue is "your turn"); it may still be silent before the first gesture.
  */
 export function play(cue: Cue): boolean {
   const hidden = typeof document !== 'undefined' && document.hidden === true;
-  const allowed = !muted && (!hidden || cue === 'yourTurn');
+  let allowed = !muted && (!hidden || cue === 'yourTurn');
+  let throttled = false;
+  if (allowed && TAPS.has(cue)) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    throttled = now - lastTap < TAP_GAP_MS;
+    if (throttled) allowed = false;
+    else lastTap = now;
+  }
   try {
     const spy = (globalThis as any).__tilewiseSoundSpy;
-    if (typeof spy === 'function') spy(cue, { played: allowed, muted, hidden });
+    if (typeof spy === 'function') spy(cue, throttled ? { played: false, muted, hidden, throttled } : { played: allowed, muted, hidden });
   } catch {
     /* test hook */
   }

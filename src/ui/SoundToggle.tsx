@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { Icon } from './Icon.tsx';
 import { useI18n } from './i18n.ts';
 import { isMuted, setMuted, subscribeMuted } from './sound.ts';
 
@@ -18,7 +19,7 @@ export function SoundToggle({ className = '' }: { className?: string }) {
       title={label}
       onClick={() => setMuted(!muted)}
     >
-      <span aria-hidden>{muted ? '🔇' : '🔊'}</span>
+      <Icon name={muted ? 'soundOff' : 'soundOn'} />
     </button>
   );
 }

@@ -21,11 +21,14 @@ export const Tile = memo(function Tile({
   selected,
   invalid,
   small,
+  tabIndex,
 }: {
   id: TileId;
   selected?: boolean;
   invalid?: boolean;
   small?: boolean;
+  /** A keyboard stop on the rack or the table (roving: 0 for the one stop of its region, -1 for the rest); it is then an option. */
+  tabIndex?: number;
 }) {
   const { t: tr } = useI18n();
   const t = tileInfo(id);
@@ -33,7 +36,14 @@ export const Tile = memo(function Tile({
     .filter(Boolean)
     .join(' ');
   return (
-    <div className={cls} data-tile={id} aria-label={t.joker ? tr('tile.joker') : tr(`tile.${t.color}` as MessageKey, { n: t.number })}>
+    <div
+      className={cls}
+      data-tile={id}
+      aria-label={t.joker ? tr('tile.joker') : tr(`tile.${t.color}` as MessageKey, { n: t.number })}
+      role={tabIndex === undefined ? undefined : 'option'}
+      aria-selected={tabIndex === undefined ? undefined : !!selected}
+      tabIndex={tabIndex}
+    >
       {t.joker ? (
         <svg className="joker-mark" viewBox="0 0 24 24" aria-hidden>
           <path d="M12 1.5l2.6 6.6 7 .5-5.4 4.5 1.7 6.9L12 16.3 6.1 20l1.7-6.9L2.4 8.6l7-.5z" />
@@ -42,6 +52,10 @@ export const Tile = memo(function Tile({
         <>
           <span className="num">{t.number}</span>
           <svg className="glyph" viewBox="0 0 12 12" aria-hidden>
+            <Glyph color={t.color} />
+          </svg>
+          {/* With bigger shape marks on: the shape again, small, beside the number (hidden otherwise, see styles.css). */}
+          <svg className="glyph-mark" viewBox="0 0 12 12" aria-hidden>
             <Glyph color={t.color} />
           </svg>
         </>

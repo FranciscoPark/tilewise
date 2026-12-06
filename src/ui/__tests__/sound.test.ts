@@ -65,6 +65,13 @@ describe('sound mute preference', () => {
     for (const c of ['yourTurn', 'place', 'invalid', 'warning', 'win', 'lose'] as const) expect(s.play(c)).toBe(false);
   });
 
+  it('the emote cue follows the sound switch and is never throttled with tile landings', async () => {
+    expect((await load(fakeStorage({ 'tilewise.soundMuted': '1' }))).play('emote')).toBe(false);
+    const s = await load(fakeStorage());
+    expect(s.play('place')).toBe(true);
+    expect(s.play('emote')).toBe(true);
+  });
+
   it('hidden tab: only the "your turn" cue sounds', async () => {
     const s = await load(fakeStorage(), true);
     expect(s.play('yourTurn')).toBe(true);
@@ -77,5 +84,26 @@ describe('sound mute preference', () => {
     vi.stubGlobal('__tilewiseSoundSpy', spy);
     expect(s.play('place')).toBe(true);
     expect(spy).toHaveBeenCalledWith('place', { played: true, muted: false, hidden: false });
+  });
+
+  it('the new cues respect the mute toggle too', async () => {
+    const s = await load(fakeStorage({ 'tilewise.soundMuted': '1' }));
+    for (const c of ['snap', 'lastTile'] as const) expect(s.play(c)).toBe(false);
+  });
+
+  it('tiles landing together sound once, not as a pile-up', async () => {
+    const s = await load(fakeStorage());
+    const spy = vi.fn();
+    vi.stubGlobal('__tilewiseSoundSpy', spy);
+    let t = 1000;
+    vi.stubGlobal('performance', { now: () => t });
+    expect(s.play('place')).toBe(true);
+    t += 20;
+    expect(s.play('snap')).toBe(false);
+    expect(spy).toHaveBeenLastCalledWith('snap', { played: false, muted: false, hidden: false, throttled: true });
+    // Other cues are not held back by a landing.
+    expect(s.play('invalid')).toBe(true);
+    t += 200;
+    expect(s.play('place')).toBe(true);
   });
 });

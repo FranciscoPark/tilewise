@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { type Action, type GameState, type RoundRecord, SUBSTITUTE_LEVEL, addRound, botActions, checkTurn, createGame, reducer, roundRecord, thinkTimeMs } from '../engine/index.ts';
+import { type Action, type GameReview, type GameState, type Hint, type RoundRecord, SUBSTITUTE_LEVEL, addRound, botActions, checkTurn, createGame, planHint, reducer, reviewFor, roundRecord, thinkTimeMs } from '../engine/index.ts';
 import { publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
+import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { useI18n } from './i18n.ts';
 import { Results } from './Results.tsx';
+import { Review } from './Review.tsx';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
 import { SPEED_THINK, type Settings, rulesFor } from './Setup.tsx';
@@ -107,8 +109,26 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
     if (remaining === 0 && deadline && fresh) dispatch({ type: '__timeout', turn: deadline.turn, elapsedMs: Date.now() - turnStart.current });
   }, [remaining, deadline, fresh]);
 
+  /* ---------------- hints (unlimited in solo play) ---------------- */
+  const [hint, setHint] = useState<{ turn: number; hint: Hint | null } | null>(null);
+  const shownHint = myTurn && hint?.turn === state.turn ? hint.hint : null;
+  const askHint = () => {
+    const turn = state.turn;
+    setHint({ turn, hint: null });
+    // Let the button show that it is looking before the search runs.
+    window.setTimeout(() => {
+      const s = stateRef.current;
+      if (s.turn === turn && s.phase === 'playing') setHint({ turn, hint: planHint(s, HUMAN) });
+    }, 30);
+  };
+
+  /** The post-game review, while it is open. */
+  const [review, setReview] = useState<GameReview | null>(null);
+
   // A finished turn charges the mover's chess-clock bank with the time it took.
   const boardDispatch = useCallback((a: Action) => dispatch(a.type === 'endTurn' || a.type === 'draw' ? { ...a, elapsedMs: Date.now() - turnStart.current } : a), []);
+
+  if (review) return <Review review={review} onClose={() => setReview(null)} />;
 
   return (
     <Board
@@ -130,6 +150,9 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
       dispatch={boardDispatch}
       onQuit={onQuit}
       waitingText={(name) => t('game.thinking', { name })}
+      turnExtra={<HintButton disabled={!myTurn || autopilot} busy={myTurn && hint?.turn === state.turn && !hint.hint} onClick={askHint} />}
+      guide={hintGuide(shownHint, state.table)}
+      coach={shownHint && <HintCard hint={shownHint} onClose={() => setHint(null)} />}
       results={(close) => (
         <Results
           view={view}
@@ -141,6 +164,7 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
           }}
           onClose={close}
           onQuit={onQuit}
+          onReview={() => setReview(reviewFor(state, HUMAN))}
         />
       )}
     />

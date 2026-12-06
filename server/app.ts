@@ -3,7 +3,7 @@ import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { ClientMsg, ServerMsg } from '../src/net/protocol.ts';
+import type { ClientMsg, PingMsg, PongMsg, ServerMsg } from '../src/net/protocol.ts';
 import { type Conn, type ManagerOptions, type Room, type RoomOptions, RoomManager } from './room.ts';
 
 export interface HostOptions extends Partial<RoomOptions>, ManagerOptions {
@@ -35,7 +35,7 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
-const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'leave']);
+const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'hint', 'review', 'leave', 'watch', 'sit', 'removeWatcher']);
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -58,6 +58,17 @@ function parse(raw: string): ClientMsg | null {
   try {
     const m = JSON.parse(raw);
     return m && typeof m === 'object' && typeof m.t === 'string' && MSG_TYPES.has(m.t) ? (m as ClientMsg) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A keep-alive ping (answered straight away, outside any room), or null. */
+function keepAlive(raw: string): PingMsg | null {
+  if (raw.length > 64 || !raw.includes('"ping"')) return null;
+  try {
+    const m = JSON.parse(raw);
+    return m?.t === 'ping' ? { t: 'ping', n: Number.isFinite(m.n) ? m.n : 0 } : null;
   } catch {
     return null;
   }
@@ -119,15 +130,16 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     let room: Room | null = null;
     alive.set(ws, true);
-    const conn: Conn = {
-      ip: clientIp(req),
-      send(msg: ServerMsg) {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-      },
+    const send = (msg: ServerMsg | PongMsg) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
     };
+    const conn: Conn = { ip: clientIp(req), send };
     ws.on('pong', () => alive.set(ws, true));
     ws.on('message', (data) => {
-      const msg = parse(data.toString());
+      const raw = data.toString();
+      const ping = keepAlive(raw);
+      if (ping) return send({ t: 'pong', n: ping.n });
+      const msg = parse(raw);
       if (!msg) return conn.send({ t: 'error', message: 'Bad message.', code: 'bad' });
       try {
         room = rooms.dispatch(conn, room, msg);

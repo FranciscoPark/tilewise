@@ -57,7 +57,7 @@ async function oppBoxes(page) {
 }
 
 /** Every main element of the table screen: none may overlap another or leave the viewport. */
-const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]'];
+const LAYOUT_PARTS = ['[data-testid^="opp-"]', '[data-testid="me-card"]', '[data-testid="board"]', '[data-testid="rack"]', '[data-testid="draw"]', '[data-testid="sort-runs"]', '[data-testid="sort-groups"]', '[data-testid="end-turn"]', '[data-testid="undo"]', '[data-testid="pass"]', '[data-testid="hint"]'];
 
 async function checkLayout(page, label, n, vw, vh) {
   const boxes = await oppBoxes(page);
@@ -65,7 +65,7 @@ async function checkLayout(page, label, n, vw, vh) {
   const parts = await page.evaluate((sels) => sels.flatMap((sel) => [...document.querySelectorAll(sel)].map((e) => ({ sel: e.dataset.testid, ...e.getBoundingClientRect().toJSON() }))), LAYOUT_PARTS);
   const clashes = [];
   for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (overlaps(parts[i], parts[j])) clashes.push(`${parts[i].sel}/${parts[j].sel}`);
-  const expected = n - 1 + 8 + parts.filter((p) => p.sel === 'pass').length;
+  const expected = n - 1 + 9 + parts.filter((p) => p.sel === 'pass').length;
   check(parts.length === expected && clashes.length === 0, `${label}: player cards, table, rack and buttons do not overlap (${parts.length} parts${clashes.length ? `; ${clashes.join(', ')}` : ''})`);
   const outside = parts.filter((b) => !(b.x >= 0 && b.y >= 0 && b.x + b.width <= vw + 0.5 && b.y + b.height <= vh + 0.5)).map((b) => b.sel);
   check(outside.length === 0, `${label}: everything inside the ${vw}x${vh} viewport ${outside.join(', ')}`);
@@ -490,6 +490,36 @@ if (want('core')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- narrow phones: every top-bar control stays on screen
+if (want('topbar')) {
+  for (const [vw, vh] of [
+    [320, 700],
+    [360, 740],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const page = await ctx.newPage();
+    await openSolo(page, `${BASE}/?seed=e2enarrow&speed=fast`);
+    await page.click('[data-testid="count-4"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const bar = await page.evaluate(() =>
+      [...document.querySelectorAll('.topbar button, .topbar input, .topbar label')]
+        .filter((e) => e.getClientRects().length)
+        .map((e) => {
+          const b = e.getBoundingClientRect();
+          // Reachable: inside the viewport, and the control itself is what a tap at its centre hits.
+          const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+          return { id: e.dataset.testid || e.className, inside: b.left >= 0 && b.top >= 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, hit: !!hit && (hit === e || e.contains(hit) || hit.contains(e)) };
+        }),
+    );
+    const bad = bar.filter((c) => !c.inside || !c.hit).map((c) => c.id);
+    const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+    check(bar.length >= 8 && bad.length === 0 && docW <= vw, `top bar ${vw}x${vh}: all ${bar.length} controls inside the viewport and tappable, no sideways scroll (${docW}px${bad.length ? `; off: ${bad.join(', ')}` : ''})`);
+    await page.screenshot({ path: `${OUT}topbar-${vw}x${vh}.png` });
+    await ctx.close();
+  }
+}
+
 // ---------------------------------------------------------------- home: mode choice, Back, invite link
 async function homeChecks(page, vw, vh) {
   const label = `home ${vw}x${vh}`;
@@ -502,8 +532,10 @@ async function homeChecks(page, vw, vh) {
   const sameSize = Math.abs(solo.width - friends.width) < 1 && Math.abs(solo.height - friends.height) < 1;
   const arranged = vw > 560 ? Math.abs(solo.y - friends.y) < 1 && solo.x < friends.x : Math.abs(solo.x - friends.x) < 1 && solo.y < friends.y;
   check(inside && sameSize && arranged && solo.height >= 120, `${label}: both choices equal (${Math.round(solo.width)}x${Math.round(solo.height)}), ${vw > 560 ? 'side by side' : 'stacked'}, inside the viewport`);
-  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle').length);
-  check(others === 0, `${label}: nothing else on the home screen to click besides the language switch and the sound toggle (${others} other controls)`);
+  const others = await page.$$eval('[data-testid="home"] button, [data-testid="home"] input, [data-testid="home"] select, [data-testid="home"] a', (els) => els.filter((e) => !e.dataset.testid?.startsWith('mode-') && !e.dataset.testid?.startsWith('lang-') && e.dataset.testid !== 'sound-toggle' && e.dataset.testid !== 'theme' && e.dataset.testid !== 'a11y' && e.dataset.testid !== 'tutorial').length);
+  check(others === 0, `${label}: nothing else on the home screen to click besides the tutorial, the language switch, the sound toggle, the theme button and the Accessibility button (${others} other controls)`);
+  const tut = await page.$eval('[data-testid="tutorial"]', (e) => ({ text: e.textContent, lines: e.querySelector('.tutorial-entry-title').getClientRects().length, ...e.getBoundingClientRect().toJSON() }));
+  check(/Tutorial/.test(tut.text) && tut.lines === 1 && tut.y >= solo.y + solo.height && tut.y + tut.height <= vh + 0.5 && tut.x + tut.width <= vw + 0.5, `${label}: a Tutorial entry sits under the two choices, inside the viewport`);
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   check(!hscroll, `${label}: no sideways scroll`);
   await page.screenshot({ path: `${OUT}home-${vw}x${vh}.png` });
@@ -519,6 +551,16 @@ async function homeChecks(page, vw, vh) {
   const friendsUi = await Promise.all(['name', 'create-room', 'room-code', 'join-room'].map((t) => page.$(`[data-testid="${t}"]`)));
   check(friendsUi.every(Boolean) && (await page.$('[data-testid="start"]')) === null, `${label}: "Play with friends" opens name, Create room and Join room with a code field`);
   if (vw === 390) await page.screenshot({ path: `${OUT}friends-${vw}x${vh}.png` });
+  // "Just watch": a spectator's way into a room, with its eye icon, on one line inside the screen; it needs a name and a code too.
+  const watchBtn = await page.$eval('[data-testid="watch-room"]', (e) => ({ text: e.textContent.trim(), icon: !!e.querySelector('svg.icon'), ...e.getBoundingClientRect().toJSON() })).catch(() => null);
+  check(!!watchBtn && watchBtn.text === 'Just watch' && watchBtn.icon && watchBtn.x >= 0 && watchBtn.x + watchBtn.width <= vw + 0.5 && watchBtn.height < 56, `${label}: the join form offers "Just watch" with an eye icon, on screen and on one line`);
+  await page.click('[data-testid="watch-room"]');
+  const askName = (await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? '';
+  await page.fill('[data-testid="name"]', 'Wes');
+  await page.click('[data-testid="watch-room"]');
+  const askCode = (await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? '';
+  check(/name/.test(askName) && /code/.test(askCode) && (await page.$('[data-testid="friends"]')) !== null, `${label}: "Just watch" without a name or a code asks for them ("${askName}" / "${askCode}")`);
+  await page.fill('[data-testid="name"]', '');
   await page.click('[data-testid="join-room"]');
   check(/name/.test((await page.textContent('[data-testid="net-error"]').catch(() => '')) ?? ''), `${label}: joining without a name asks for one`);
   await page.click('[data-testid="back"]');
@@ -1111,6 +1153,9 @@ async function followDemo(page) {
   });
   await myTurn(page);
   // Low-tile warning: Basil (seat 2) holds 2 tiles, Ada (seat 1) 7.
+  // His card may have been on turn a moment ago: let its border transition finish before reading the colour.
+  await page.waitForSelector('[data-testid="opp-2"][data-few="low"]');
+  await page.$eval('[data-testid="opp-2"]', (e) => Promise.all(e.getAnimations().map((a) => a.finished)));
   const few = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, border: getComputedStyle(e).borderTopColor, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
   check(few.few === 'low' && few.badge === '2 left' && few.border.includes('180, 140, 255') && few.bg === 'rgb(180, 140, 255)' && !(await page.$('[data-testid="opp-1"][data-few]')), `${L}: a player with 3 or fewer tiles gets a violet card accent and a violet "2 left" badge (${JSON.stringify(few)})`);
   // Draw; Ada then opens with 6 tiles: they glow once the table has settled.
@@ -1138,13 +1183,16 @@ async function followDemo(page) {
   await page.keyboard.press('Escape');
   check(await page.waitForSelector('[data-testid="log-panel"]', { state: 'detached', timeout: 2000 }).then(() => true, () => false), `${L}: Escape closes the log panel`);
 
-  // One tile left: the strongest state.
+  // One tile left: the strongest state. Wait for your turn first, so no computer move changes Basil's rack meanwhile.
+  await myTurn(page);
   await page.evaluate(() => {
     const T = window.__tilewise;
     const s = T.getState();
     const players = s.players.map((p, i) => (i === 2 ? { ...p, rack: p.rack.slice(0, 1) } : p));
     T.replace({ ...s, players });
   });
+  // The replaced state renders on React's next pass: wait for it rather than reading the card too early.
+  await page.waitForSelector('[data-testid="opp-2"][data-few="last"]', { timeout: 5000 }).catch(() => {});
   const last = await page.$eval('[data-testid="opp-2"]', (e) => ({ few: e.dataset.few, badge: e.querySelector('.badge.few')?.textContent, anim: getComputedStyle(e).animationName, bg: getComputedStyle(e.querySelector('.badge.few')).backgroundColor }));
   await page.screenshot({ path: `${OUT}feature-low-tiles-1280x720.png` });
   check(last.few === 'last' && last.badge === 'last tile!' && last.anim === 'last-tile' && last.bg === 'rgb(165, 110, 255)', `${L}: at 1 tile the card turns a stronger violet and pulses ("${last.badge}", ${last.bg})`);
@@ -1524,6 +1572,438 @@ if (want('sound')) {
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- game feel: tiles settle, sets snap, the last tile's moment
+/** The animation a landed tile / snapped set runs right now: { fx, anim } for the element marked data-fx (null when none). */
+const fxOf = (page, sel) =>
+  page
+    .waitForSelector(sel, { timeout: 2000 })
+    .then((el) => el.evaluate((e) => ({ fx: e.dataset.fx, anim: getComputedStyle(e).animationName })))
+    .catch(() => null);
+async function feelDemo(page, label, { reduced = false } = {}) {
+  const calls = () => page.evaluate(() => window.__soundCalls.map((c) => c.cue));
+  const lastCall = (cue) => page.evaluate((c) => window.__soundCalls.filter((x) => x.cue === c).pop() ?? null, cue);
+  const waitCue = (cue, n = 1) => page.waitForFunction(([c, n]) => window.__soundCalls.filter((x) => x.cue === c).length >= n, [cue, n], { timeout: 5000 }).then(() => true, () => false);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.8.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feel' });
+  await page.evaluate(() => (window.__soundCalls.length = 0));
+  // One tile on an empty cell: it settles (transform/opacity keyframes) and clicks.
+  const t0 = Date.now();
+  await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+  const settle = await fxOf(page, `[data-fx="settle"] [data-tile="teal.10.1"]`).then(() => fxOf(page, `[data-testid="board"] [data-fx="settle"]`));
+  const onTable = !!(await page.$(boardTileSel('teal.10.1')));
+  check(onTable && settle?.fx === 'settle' && (reduced ? settle.anim === 'none' : settle.anim.startsWith('fx-settle')), `${label}: a tile dropped on the table is there at once and ${reduced ? 'does not animate (reduced motion)' : 'settles'} (${JSON.stringify(settle)}, ${Date.now() - t0} ms for the whole drag)`);
+  check((await waitCue('place')) && (await lastCall('place')).played === true, `${label}: and plays the soft "placed" click`);
+  await dragToCell(page, rackTile('teal.11.1'), 3, 3);
+  await page.waitForTimeout(150);
+  // The third tile makes the run valid: one "snap" cue instead of the click, and the set snaps.
+  const before = (await calls()).length;
+  await dragToCell(page, rackTile('teal.12.1'), 3, 4);
+  const snapFx = await fxOf(page, '[data-testid="set"][data-fx="snap"]');
+  await page.waitForTimeout(150);
+  const after = (await calls()).slice(before);
+  check(after.join() === 'snap' && snapFx?.fx === 'snap' && (reduced ? snapFx.anim === 'none' : snapFx.anim.startsWith('fx-snap')), `${label}: the tile that makes a set valid plays one "snap" (no extra click) and the set snaps into line (${after.join()}; ${JSON.stringify(snapFx)})`);
+  // Rearranging the rack: the tile settles in its new slot.
+  const free = (await rackSlots(page)).filter((x) => x.r === 1 && !x.id).pop();
+  await dragTo(page, rackTile('coral.8.1'), `[data-testid="slot-1-${free.c}"]`);
+  const rackFx = await fxOf(page, `[data-testid="slot-1-${free.c}"][data-fx="settle"]`);
+  check(rackFx?.fx === 'settle' && (reduced ? rackFx.anim === 'none' : rackFx.anim.startsWith('fx-settle')), `${label}: a tile moved within the rack settles in its new slot (${JSON.stringify(rackFx)})`);
+  await page.waitForTimeout(150);
+  // The last tile: one distinct moment (cue + bigger landing + a sweep over the empty tray), then End turn shows the results at once.
+  const before2 = (await calls()).length;
+  const coral = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  const [cr, cc] = coral.pos.split('-').map(Number);
+  await dragToCell(page, rackTile('coral.8.1'), cr, cc + 3);
+  const last = await fxOf(page, '[data-testid="board"] [data-fx="last"]');
+  const game = await page.$eval('[data-testid="game"]', (e) => e.dataset.fx).catch(() => null);
+  const sweep = await page.$eval('[data-testid="rack"]', (e) => getComputedStyle(e, '::after').animationName);
+  await page.waitForTimeout(150);
+  const after2 = (await calls()).slice(before2);
+  check(after2.join() === 'lastTile' && last?.fx === 'last' && game === 'last' && (reduced ? last.anim === 'none' && sweep === 'none' : last.anim.startsWith('fx-last') && sweep === 'fx-sweep'), `${label}: playing the last tile plays one "lastTile" cue with a bigger landing and a sweep over the tray (${after2.join()}; ${JSON.stringify(last)}, sweep ${sweep})`);
+  if (!reduced) await page.screenshot({ path: `${OUT}feel-last-tile-1280x720.png` });
+  const t1 = Date.now();
+  await page.click('[data-testid="end-turn"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 });
+  check(Date.now() - t1 < 1500 && (await waitCue('win')), `${label}: End turn then shows the results straight away, with the win cue (${Date.now() - t1} ms)`);
+}
+if (want('feel')) {
+  for (const reduced of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, ...(reduced ? { reducedMotion: 'reduce' } : {}) });
+    await ctx.addInitScript(() => {
+      window.__soundCalls = [];
+      window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await feelDemo(page, `feel${reduced ? ' (reduced motion)' : ''} 1280x720`, { reduced });
+    check(errors.length === 0, `feel${reduced ? ' (reduced motion)' : ''}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Sound off: the new cues are still invoked but silenced.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  await ctx.addInitScript(() => {
+    window.__soundCalls = [];
+    window.__tilewiseSoundSpy = (cue, info) => window.__soundCalls.push({ cue, ...info });
+    localStorage.setItem('tilewise.soundMuted', '1');
+  });
+  const page = await ctx.newPage();
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'amber.9.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feelmute' });
+  for (const [id, c] of [['teal.10.1', 2], ['teal.11.1', 3], ['teal.12.1', 4], ['amber.9.1', 8]]) {
+    await dragToCell(page, rackTile(id), 3, c);
+    await page.waitForTimeout(150);
+  }
+  const heard = await page.evaluate(() => window.__soundCalls.filter((c) => ['place', 'snap', 'lastTile'].includes(c.cue)));
+  check(['place', 'snap', 'lastTile'].every((k) => heard.some((c) => c.cue === k)) && heard.every((c) => c.played === false && c.muted === true), `feel: with sound off the click, snap and last-tile cues are all silenced (${heard.map((c) => `${c.cue}:${c.played}`).join(' ')})`);
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- touch controls: long-press multi-select, long-press set move, flick back, haptics
+/** Raw touch input over CDP (pointerType "touch"), with real pauses so a hold is a long-press. */
+async function touchInput(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const pt = (x, y) => [{ x, y, id: 1 }];
+  const at = async (sel) => {
+    const b = await page.locator(sel).boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  return {
+    start: (p) => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) }),
+    moveTo: async (from, to, steps = 10) => {
+      for (let i = 1; i <= steps; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps) });
+    },
+    end: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    at,
+    /** Press and hold `sel` for `ms` without moving. */
+    hold: async (sel, ms = 650) => {
+      const p = await at(sel);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) });
+      await page.waitForTimeout(ms);
+      return p;
+    },
+  };
+}
+const selectedTiles = (page) => page.$$eval('.tile.selected', (e) => e.map((x) => x.dataset.tile));
+const vibes = (page) => page.evaluate(() => window.__vibes ?? []);
+const VIBRATE_SPY = () => {
+  window.__vibes = [];
+  Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: (p) => (window.__vibes.push(p), true) });
+};
+/** Nothing scrolled the page and no text got selected. */
+const pageCalm = (page) => page.evaluate(() => ({ scroll: window.scrollY + document.scrollingElement.scrollTop, sel: String(getSelection()) }));
+
+async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touch' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => (window.__vibes.length = 0));
+
+  // 1. Long-press a rack tile: it is selected and multi-select starts (with a short buzz); taps add more tiles.
+  await T.hold(rackTile('teal.10.1'));
+  await T.end();
+  const mode = await page.$eval('[data-testid="selection-line"]', (e) => ({ mode: e.dataset.mode, text: e.textContent })).catch(() => null);
+  check((await selectedTiles(page)).join() === 'teal.10.1' && mode?.mode === 'select' && (await vibes(page)).includes(12), `${label}: long-press on a rack tile selects it and starts multi-select with a buzz ("${mode?.text}")`);
+  await page.tap(rackTile('teal.12.1'));
+  await page.tap(rackTile('teal.11.1'));
+  check((await selectedTiles(page)).length === 3, `${label}: then taps add tiles (${(await selectedTiles(page)).join(' ')})`);
+  if (shots) await page.screenshot({ path: `${OUT}touch-multiselect-${vw}x${vh}.png` });
+  // 2. Tap a spot on the table: all three move together, in run order.
+  const cell = await freeCell(page);
+  const p = await cellPoint(page, cell.r, cell.c);
+  await page.touchscreen.tap(p.x, p.y);
+  const run = (await tableSets(page)).find((x) => x.tiles.includes('teal.10.1'));
+  check(run?.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && run.pos === `${cell.r}-${cell.c}` && (await selectedTiles(page)).length === 0, `${label}: tapping a spot moves the selection there together (${run?.pos}: ${run?.tiles.join(' ')})`);
+
+  // 3. Long-press a set and drag: the whole set moves (after the opening meld any set may move).
+  await page.waitForTimeout(200);
+  const amberBefore = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  const target = await freeCell(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = await page.$eval('[data-testid="set"].lifted', (e) => e.querySelectorAll('[data-tile]').length).catch(() => 0);
+  const ghost = await page.$$eval('.drag-ghost [data-tile]', (e) => e.length);
+  if (shots) await page.screenshot({ path: `${OUT}touch-set-lift-${vw}x${vh}.png` });
+  const tp = await cellPoint(page, target.r, target.c + 1);
+  await T.moveTo(hp, tp);
+  await T.end();
+  const amberAfter = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(lifted === 3 && ghost === 3 && amberAfter?.pos === `${target.r}-${target.c}` && amberAfter.tiles.join() === amberBefore.tiles.join(), `${label}: long-press lifts the whole set (${lifted} tiles, ghost ${ghost}) and a drag moves it ${amberBefore.pos} -> ${amberAfter?.pos}`);
+  // A long-press let go without moving leaves the set where it is.
+  await page.waitForTimeout(200);
+  await T.hold(boardTileSel('amber.2.1'));
+  await T.end();
+  const stay = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
+  check(stay?.pos === amberAfter?.pos && !(await page.$('[data-testid="toast"]')), `${label}: a long-press released in place moves nothing (${stay?.pos})`);
+
+  // 4. A misdrop: a lone tile on the table makes nothing valid. A quick downward flick sends it back to its rack slot.
+  const slot = await slotOf(page, 'coral.5.1');
+  const lone = await freeCell(page);
+  await dragToCell(page, rackTile('coral.5.1'), lone.r, lone.c);
+  const misdropped = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
+  await page.waitForTimeout(200);
+  const fp = await T.at(boardTileSel('coral.5.1'));
+  await T.start(fp);
+  await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3);
+  const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
+  await T.end();
+  check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
+  // The step undo is still there: Undo move puts the flicked tile back on the table.
+  await page.tap('[data-testid="undo-move"]');
+  const undone = !!(await page.$(boardTileSel('coral.5.1')));
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
+  // Or drag it back onto the rack, in one gesture.
+  const bp = await T.at(boardTileSel('coral.5.1'));
+  const rp = await T.at('[data-testid="rack"]');
+  await T.start(bp);
+  await T.moveTo(bp, rp, 12);
+  await T.end();
+  check(!!(await page.$(rackTile('coral.5.1'))), `${label}: a misdropped tile dragged back onto the rack returns`);
+
+  // 5. A refused move buzzes differently: a turn-start table tile cannot go to the rack.
+  await page.evaluate(() => (window.__vibes.length = 0));
+  const ap = await T.at(boardTileSel('amber.1.1'));
+  await T.start(ap);
+  await T.moveTo(ap, rp, 12);
+  await T.end();
+  await page.waitForSelector('[data-testid="toast"]', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(100);
+  const v = await vibes(page);
+  check(v.some((x) => Array.isArray(x) && x.length === 3), `${label}: a refused move gives the "invalid" buzz (${JSON.stringify(v)})`);
+  const drops = await page.evaluate(() => window.__vibes.length);
+  await dragToCell(page, rackTile('amber.9.1'), (await freeCell(page)).r, (await freeCell(page)).c);
+  await page.waitForTimeout(100);
+  check((await vibes(page)).slice(drops).includes(18), `${label}: a drop gives the short "drop" buzz`);
+
+  const calm = await pageCalm(page);
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(calm.scroll === 0 && calm.sel === '' && docW <= vw, `${label}: no page scroll, no text selected, nothing wider than the screen after all that dragging (${JSON.stringify(calm)}, ${docW}px)`);
+}
+
+/** Before the opening meld a turn-start set cannot be picked up, by long-press or otherwise. */
+async function touchLockedDemo(page, label) {
+  const T = await touchInput(page);
+  await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: 'touchlock' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const before = await tableSets(page);
+  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const lifted = !!(await page.$('[data-testid="set"].lifted'));
+  await T.moveTo(hp, { x: hp.x + 80, y: hp.y + 60 });
+  await T.end();
+  const after = await tableSets(page);
+  check(!lifted && JSON.stringify(after) === JSON.stringify(before) && (await selectedTiles(page)).length === 0 && !(await page.$('[data-testid="set-handle-0"]')), `${label}: before the opening meld, long-press on a turn-start set does nothing (no lift, no handle, no selection)`);
+}
+
+if (want('touch')) {
+  for (const [vw, vh] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    await ctx.addInitScript(VIBRATE_SPY);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await touchDemo(page, `touch ${vw}x${vh}`, vw, vh, { shots: true });
+    if (vw === 390) await touchLockedDemo(page, `touch ${vw}x${vh}`);
+    check(errors.length === 0, `touch ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Mouse play is unchanged: a press held still with the mouse is not a long-press (no selection, no set lift).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchmouse' });
+    const b = await page.locator(boardTileSel('amber.2.1')).boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    const lifted = !!(await page.$('[data-testid="set"].lifted'));
+    await page.mouse.up();
+    check(!lifted && (await selectedTiles(page)).join() === 'amber.2.1', `touch: with a mouse, holding still is a plain click (selects the tile, lifts nothing)`);
+    await page.close();
+  }
+  // Haptics stay off with sound off or reduced motion, and a browser without navigator.vibrate is fine.
+  for (const [what, opts, init] of [
+    ['sound off', {}, () => localStorage.setItem('tilewise.soundMuted', '1')],
+    ['reduced motion', { reducedMotion: 'reduce' }, () => {}],
+    ['no vibrate support', {}, null],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, ...opts });
+    if (init) {
+      await ctx.addInitScript(VIBRATE_SPY);
+      await ctx.addInitScript(init);
+    } else await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'vibrate', { configurable: true, value: undefined }));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const T = await touchInput(page);
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchquiet' });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    await T.hold(rackTile('teal.10.1'));
+    await T.end();
+    const selected = (await selectedTiles(page)).length;
+    const cell = await freeCell(page);
+    await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+    const dropped = !!(await page.$(boardTileSel('coral.5.1')));
+    // Only the new select / drop / invalid buzzes count (the existing "your turn" buzz has its own rules).
+    const v = init ? (await vibes(page)).filter((x) => x === 12 || x === 18 || Array.isArray(x)) : [];
+    check(selected === 1 && dropped && v.length === 0 && errors.length === 0, `touch, ${what}: long-press and drop still work, with no vibration and no errors (${JSON.stringify(v)} ${errors.join(' | ')})`);
+    await ctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- practice: a private sketch of your own turn
+const realWorking = (page) => page.evaluate(() => JSON.stringify(window.__tilewise.getState().working));
+const sketching = (page) => page.$eval('[data-testid="board"]', (e) => e.dataset.sketch === 'true');
+/** Every practice control: on screen, label on one line, and (touch) at least 44px. */
+const practiceControls = (page) =>
+  page.$$eval('[data-testid="practice-bar"] button', (els) =>
+    els.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { id: b.dataset.testid, w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, wraps: b.scrollWidth > b.clientWidth + 1 || r.height > 60 };
+    }),
+  );
+
+async function practiceDemo(page, label, vw, vh, { touch = false, shots = false, lang = 'en' } = {}) {
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: false, seed: `practice-${vw}` });
+  // A turn timer: it keeps running (and showing) while you practise.
+  await page.evaluate(() => {
+    const T = window.__tilewise;
+    T.replace({ ...T.getState(), turnTimeLimit: 90 });
+  });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  const real0 = await realWorking(page);
+  const slots0 = JSON.stringify(await rackSlots(page));
+  const toggle = '[data-testid="practice-toggle"]';
+  const press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+  check(!!(await page.$(toggle)) && (await page.getAttribute(toggle, 'aria-pressed')) === 'false', `${label}: a Practice switch is offered on your turn`);
+  await press(toggle);
+  const endOff = await page.isDisabled('[data-testid="end-turn"]');
+  const drawOff = await page.isDisabled('[data-testid="draw"]');
+  const tag = await page.textContent('[data-testid="sketch-tag"]').catch(() => '');
+  check((await sketching(page)) && endOff && drawOff && tag.length > 0 && (await page.getAttribute(toggle, 'aria-pressed')) === 'true', `${label}: Practice on marks the table as a sketch ("${tag.trim()}"), End turn and Draw are off`);
+
+  // Try anything, even before the opening meld: take a table tile and build a run.
+  const cell = await freeCell(page);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  await dragToCell(page, boardTileSel('amber.3.1'), cell.r + 2, cell.c);
+  const sketched = await tableSets(page);
+  const keepBlocked = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block }));
+  const line = await page.textContent('[data-testid="practice-line"]').catch(() => '');
+  check(sketched.some((x) => x.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1') && (await realWorking(page)) === real0, `${label}: moves in the sketch change nothing in the real game (${sketched.length} sets on the sketch)`);
+  check(keepBlocked.off && keepBlocked.block === 'touch-before-meld' && line.length > 0, `${label}: Keep this is refused while the sketch touches the table before the opening meld (${keepBlocked.block}: "${line.trim()}")`);
+  const timer1 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  if (shots) {
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${OUT}practice-sketch-${lang}-${vw}x${vh}.png` });
+  }
+  // Reset: exactly the real turn again, rack slots included.
+  await press('[data-testid="practice-reset"]');
+  check((await sketching(page)) && JSON.stringify(await tableSets(page)) === JSON.stringify([{ pos: '0-0', tiles: ['amber.1.1', 'amber.2.1', 'amber.3.1'], invalid: false }]) && JSON.stringify(await rackSlots(page)) === slots0, `${label}: Reset restores the exact real table and rack, still in practice`);
+  // A lone tile is not a legal turn so far: Keep this stays off, drawn as unavailable, and the bar says why.
+  await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
+  const lone = await page.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block, bg: getComputedStyle(e).backgroundColor, described: e.getAttribute('aria-describedby') }));
+  const why = await page.textContent('[data-testid="practice-why"]').catch(() => '');
+  const whyBox = await page.$eval('[data-testid="practice-why"]', (e) => {
+    const r = e.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.scrollWidth <= e.clientWidth + 1;
+  }).catch(() => false);
+  check(lone.off && lone.block === 'invalid-set' && lone.described === 'practice-why' && why.includes(lang === 'ko' ? '고쳐' : 'Fix the invalid set') && whyBox, `${label}: with a lone tile on the sketch Keep this is off (fill ${lone.bg}) and the bar says why, in full ("${why.trim()}")`);
+  // Practice off does the same.
+  await press(toggle);
+  check(!(await sketching(page)) && (await realWorking(page)) === real0 && JSON.stringify(await rackSlots(page)) === slots0 && !(await page.$(boardTileSel('coral.5.1'))), `${label}: turning Practice off restores the exact real state`);
+  await page.waitForTimeout(1100);
+  const timer2 = await page.textContent('[data-testid="my-countdown"]').catch(() => null);
+  check(timer1 !== null && timer2 !== null && Number(timer2) < Number(timer1), `${label}: the turn timer kept running and showing through practice (${timer1} -> ${timer2})`);
+
+  // Keep this: a legal sketch becomes the real moves so far (one step Undo move takes back).
+  await press(toggle);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(page, rackTile(id), cell.r, cell.c + k);
+  const sketch = JSON.stringify(await tableSets(page));
+  const canKeep = !(await page.isDisabled('[data-testid="practice-keep"]'));
+  await press('[data-testid="practice-keep"]');
+  const w = JSON.parse(await realWorking(page));
+  check(canKeep && !(await sketching(page)) && JSON.stringify(await tableSets(page)) === sketch && w.table.some((s) => s.join() === 'teal.10.1,teal.11.1,teal.12.1') && !w.rack.includes('teal.10.1'), `${label}: Keep this makes the sketched run the real turn so far and leaves practice`);
+  await press('[data-testid="undo-move"]');
+  check((await realWorking(page)) === real0, `${label}: Undo move takes the kept sketch back in one step`);
+  if (touch) {
+    await press(toggle);
+    const ctl = await practiceControls(page);
+    check(ctl.length === 3 && ctl.every((c) => c.h >= 44 && c.w >= 44 && c.inside && !c.wraps), `${label}: practice controls are 44px or more, on screen, labels on one line (${ctl.map((c) => `${c.id} ${c.w}x${c.h}${c.inside ? '' : ' OUT'}${c.wraps ? ' WRAP' : ''}`).join(', ')})`);
+    await press(toggle);
+  } else {
+    const ctl = await practiceControls(page);
+    check(ctl.length === 1 && ctl.every((c) => c.inside && !c.wraps), `${label}: the Practice switch is on screen on one line (${JSON.stringify(ctl)})`);
+  }
+  const docW = await page.evaluate(() => document.documentElement.scrollWidth);
+  check(docW <= vw, `${label}: no horizontal page scroll (${docW}px)`);
+}
+
+if (want('practice')) {
+  for (const [vw, vh, touch, lang] of [
+    [1440, 900, false, 'en'],
+    [390, 844, true, 'en'],
+    [320, 700, true, 'en'],
+    [390, 844, true, 'ko'],
+    [1440, 900, false, 'ko'],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', ...(touch ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) });
+    if (lang === 'ko') await ctx.addInitScript(() => localStorage.setItem('tilewise.lang', 'ko'));
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const L = `practice ${lang} ${vw}x${vh}`;
+    if (lang === 'ko') {
+      // Korean: the same controls, labels on one line.
+      // stageTurn waits for the English status line; stage the same way and wait for the switch instead.
+      await openSolo(page, `${BASE}/?seed=practice-ko&speed=relaxed`);
+      await page.click('[data-testid="count-2"]');
+      await page.click('[data-testid="start"]');
+      await page.waitForSelector('[data-testid="game"]');
+      await page.evaluate(() => {
+        const T = window.__tilewise;
+        const E = window.__engine;
+        const s = T.getState();
+        const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+        const table = [['amber.1.1', 'amber.2.1', 'amber.3.1']];
+        const used = new Set([...rack, ...table.flat()]);
+        const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+        const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: true }));
+        const l = E.arrangeTable(table, { table: [], pos: [] });
+        T.replace({ ...s, players, pool: all.slice(14), current: 0, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+      });
+      await page.waitForSelector('[data-testid="practice-toggle"]', { timeout: 10000 });
+      await (touch ? page.tap('[data-testid="practice-toggle"]') : page.click('[data-testid="practice-toggle"]'));
+      await dragToCell(page, rackTile('teal.10.1'), 3, 2);
+      const ctl = await practiceControls(page);
+      const text = await page.textContent('[data-testid="practice-bar"]');
+      const koWhy = await page.$eval('[data-testid="practice-why"]', (e) => {
+        const r = e.getBoundingClientRect();
+        return { text: e.textContent, inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.scrollWidth <= e.clientWidth + 1 };
+      }).catch(() => ({ text: '', inside: false }));
+      check(koWhy.text.includes('틀린 세트를 고쳐 주세요') && koWhy.inside && (await page.isDisabled('[data-testid="practice-keep"]')), `${L}: Korean: Keep this is off and the bar says why, in full ("${koWhy.text}")`);
+      check(/연습/.test(text) && ctl.length === 3 && ctl.every((c) => c.inside && !c.wraps && (!touch || c.h >= 44)), `${L}: Korean practice bar fits, labels on one line ("${text.trim()}"; ${ctl.map((c) => `${c.w}x${c.h}`).join(' ')})`);
+      await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+      await page.screenshot({ path: `${OUT}practice-sketch-ko-${vw}x${vh}.png` });
+    } else await practiceDemo(page, L, vw, vh, { touch, shots: true, lang });
+    check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Not on other players' turns, and not in the tutorial (its steps expect specific moves).
+  {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`${BASE}/?seed=practice-off&speed=relaxed`);
+    await page.click('[data-testid="mode-solo"]');
+    await page.click('[data-testid="count-4"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="status"]')?.textContent?.startsWith('Your turn'), null, { timeout: 60000 });
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: no Practice switch while another player is moving');
+    await page.goto(BASE);
+    await page.click('[data-testid="tutorial"]');
+    await page.click('[data-testid="tutorial-next"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+    check(!(await page.$('[data-testid="practice-toggle"]')), 'practice: the tutorial steps offer no Practice switch');
+    await page.close();
+  }
+}
+
 // ---------------------------------------------------------------- player cards: turn (yellow) vs low on tiles (violet)
 async function cardColours(vw, vh, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: vw, height: vh }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: vw, height: vh } });
@@ -1802,6 +2282,1391 @@ if (want('levels')) {
     check(pauses.length >= 2 && pauses.every((ms) => ms >= 700 && ms <= 4000), `${L}: computer players pause before each move like a person (${pauses.join(', ')} ms)`);
     await page.close();
   }
+}
+
+/**
+ * Stage a 2-player solo position (dev hook): seat 0 to move with `rack`, the computer holding the rest.
+ * The table is empty and nobody has opened.
+ */
+async function stage(page, rack) {
+  await page.evaluate((rack) => {
+    const T = window.__tilewise;
+    const s = T.getState();
+    const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
+    const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: false }));
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, turns: [] });
+  }, rack);
+  await myTurn(page);
+}
+
+if (want('hint')) {
+  const L = 'hint';
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+    [360, 740],
+    [320, 700],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: vw, height: vh } });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await openSolo(page, `${BASE}/?seed=hint&speed=fast`);
+    await page.click('[data-testid="count-2"]');
+    await page.click('[data-testid="start"]');
+    await page.waitForSelector('[data-testid="game"]');
+    const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+    await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1']);
+    check(!(await page.$('[data-testid="hints-left"]')), `${L} ${vw}x${vh}: solo hints are unlimited (no counter on the button)`);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const glowing = (await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+    const shown = await page.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(kind === 'play' && JSON.stringify(glowing) === JSON.stringify(run) && run.every((x) => shown.includes(x)), `${L} ${vw}x${vh}: the hint points at the opening run ${glowing.join(' ')} and shows the set it makes`);
+    const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+    const inRack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+    check(onTable === 0 && inRack === 8, `${L} ${vw}x${vh}: the hint does not play the move for you (table ${onTable}, rack ${inRack})`);
+    const lines = await page.$eval('[data-testid="hint"] span', (e) => e.getClientRects().length);
+    check(lines === 1, `${L} ${vw}x${vh}: the Hint label stays on one line (${lines})`);
+    // The dock holds the Hint button too: every turn button is on screen, apart from the others, and shows its whole label.
+    const dock = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('.dock .turn-btns button, .dock .draw-col button')].filter((b) => b.getClientRects().length);
+      const boxes = els.map((b) => b.getBoundingClientRect());
+      const overlap = boxes.some((a, i) => boxes.some((b, j) => j > i && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5));
+      const outside = boxes.filter((r) => r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5).length;
+      const clipped = els.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.dataset.testid);
+      return { n: els.length, overlap, outside, clipped };
+    });
+    check(!dock.overlap && dock.outside === 0 && dock.clipped.length === 0, `${L} ${vw}x${vh}: the dock fits with the Hint button: no overlap, nothing off screen or cut short (${JSON.stringify(dock)})`);
+    const card = await page.$eval('[data-testid="hint-card"]', (e) => e.getBoundingClientRect().toJSON());
+    check(card.x >= 0 && card.x + card.width <= vw && card.y >= 0 && card.y + card.height <= vh, `${L} ${vw}x${vh}: the hint panel is inside the viewport`);
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
+    await page.screenshot({ path: `${OUT}hint-${vw}x${vh}.png` });
+    // Following the hint is a legal opening.
+    for (const [k, id] of run.entries()) await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, 1, 2 + k);
+    await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+    const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+    await page.click('[data-testid="end-turn"]');
+    await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+    check(!(await page.$('[data-testid="hint-card"]')), `${L} ${vw}x${vh}: playing the hinted run ends the turn and the hint goes away`);
+    // Nothing to play: the hint says so and points at Draw.
+    await stage(page, ['teal.1.1', 'coral.5.1', 'amber.9.1', 'plum.13.1']);
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-card"]');
+    const none = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
+    const drawCue = await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided'));
+    check(none === 'draw' && drawCue, `${L} ${vw}x${vh}: with no move the hint says draw and points at the Draw button`);
+    check(errors.length === 0, `${L} ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await page.close();
+  }
+}
+
+if (want('review')) {
+  const L = 'review';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openSolo(page, `${BASE}/?seed=review&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  // A deliberate miss: the rack opens with teal 10-11-12, but we draw.
+  const run = ['teal.10.1', 'teal.11.1', 'teal.12.1'];
+  await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1', 'plum.6.1', 'teal.1.1']);
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="draw"]');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn);
+  check(!(await page.$('[data-testid="review"]')), `${L}: no review is offered while the round is being played`);
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  check(!(await page.$('[data-testid="review-screen"]')), `${L}: the review does not open by itself when the round ends`);
+  const actions = await page.$$eval('.results-actions button', (b) => b.map((x) => x.dataset.testid ?? x.textContent));
+  check(actions.includes('review') && actions.includes('again') && actions.includes('new-setup'), `${L}: the results offer Review game beside the other actions (${actions.join(', ')})`);
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  const total = await page.$eval('[data-testid="review-pos"]', (e) => Number(e.textContent.match(/of (\d+)/)[1]));
+  const logged = await page.evaluate(() => window.__tilewise.getState().turns.length);
+  check(total === logged && total > 2, `${L}: the review steps through every turn of the round (${total} of ${logged})`);
+  // Step 1 is our draw: a missed play, with the move we could have made.
+  await page.waitForSelector('[data-testid="review-verdict"][data-miss]', { timeout: 20000 });
+  const first = await page.$eval('[data-testid="review-screen"]', (e) => ({ mine: e.dataset.mine, step: e.dataset.step }));
+  const verdict = await page.$eval('[data-testid="review-verdict"]', (e) => ({ miss: e.dataset.miss, text: e.textContent }));
+  const sets = await page.$$eval('[data-testid="review-card"] [data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(first.mine === 'true' && verdict.miss === 'true' && run.every((x) => sets.includes(x)), `${L}: our draw on turn 1 is flagged as a missed play with the opening run (${verdict.text})`);
+  await page.click('[data-testid="review-better"]');
+  await page.waitForSelector('[data-testid="review-actual"]');
+  const shownOnTable = (await page.$$eval('[data-testid="board"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+  check(run.every((x) => shownOnTable.includes(x)), `${L}: "Show the better move" puts that move on the board (${shownOnTable.join(' ')})`);
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}review-miss-1440x900.png` });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  const fits = await page.evaluate(() => {
+    const out = [...document.querySelectorAll('[data-testid="review-card"], .review-ctrls button')].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.left < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5;
+    }).length;
+    const wraps = [...document.querySelectorAll('.review-ctrls button span, .review-ctrls > button')].filter((e) => e.getClientRects().length > 1 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1)).length;
+    return { out, wraps, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.out === 0 && fits.wraps === 0 && fits.sw <= 390, `${L} 390x844: the review panel and controls fit, labels on one line (${JSON.stringify(fits)})`);
+  await page.screenshot({ path: `${OUT}review-miss-390x844.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Stepping: next, back, next missed play.
+  await page.click('[data-testid="review-next"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '1');
+  const pos = await page.textContent('[data-testid="review-pos"]');
+  await page.click('[data-testid="review-prev"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="review-screen"]').dataset.step === '0');
+  check(pos.startsWith('Turn 2 of'), `${L}: Next and Back step through the turns (${pos})`);
+  await page.waitForSelector('[data-testid="review-summary"][data-done="true"]', { timeout: 120000 });
+  const summary = await page.$eval('[data-testid="review-summary"]', (e) => ({ text: e.textContent, misses: Number(e.dataset.misses) }));
+  check(summary.misses >= 1, `${L}: every turn of ours was checked (${summary.text})`);
+  // Walk all steps: a miss is only ever claimed on our own turns.
+  let badClaim = 0;
+  for (let i = 1; i < total; i++) {
+    await page.click('[data-testid="review-next"]');
+    await page.waitForFunction((i) => document.querySelector('[data-testid="review-screen"]').dataset.step === String(i), i);
+    const st = await page.$eval('[data-testid="review-screen"]', (e) => e.dataset.mine);
+    const claims = await page.$('[data-testid="review-verdict"][data-miss="true"]');
+    if (st !== 'true' && claims) badClaim++;
+  }
+  check(badClaim === 0, `${L}: misses are only claimed on your own turns`);
+  await page.click('[data-testid="review-close"]');
+  await page.waitForSelector('[data-testid="results"]');
+  check(true, `${L}: closing the review returns to the results`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+/** The first visible table spot with room for `len` tiles and an empty cell on each side (and the rows around it free). */
+const freeSpot = (page, len) =>
+  page.evaluate((len) => {
+    const g = document.querySelector('[data-testid="table-grid"]');
+    const taken = new Set();
+    for (const s of document.querySelectorAll('[data-testid="board"] [data-testid="set"]')) {
+      const [r, c] = s.dataset.pos.split('-').map(Number);
+      const n = s.querySelectorAll('[data-tile]').length;
+      for (let k = -1; k <= n; k++) taken.add(`${r},${c + k}`);
+    }
+    const rows = Number(g.dataset.rows);
+    const cols = Number(g.dataset.cols);
+    for (let r = 0; r < rows; r++)
+      for (let c = 1; c + len < cols; c++) {
+        let ok = true;
+        for (let k = -1; k <= len && ok; k++) ok = !taken.has(`${r},${c + k}`);
+        if (ok) return { r, c };
+      }
+    return null;
+  }, len);
+
+if (want('tutorial')) {
+  const L = 'tutorial';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // The tutorial is local: it never opens the online game's socket (the dev server's own reload socket does not count).
+  const gameSockets = [];
+  page.on('websocket', (ws) => new URL(ws.url()).pathname === '/ws' && gameSockets.push(ws.url()));
+  const stepNow = () => page.$eval('[data-testid="tutorial-screen"]', (e) => e.dataset.step);
+  const waitStep = (id, timeout = 15000) => page.waitForFunction((id) => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === id, id, { timeout });
+  const glowing = () => page.$$eval('[data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile).sort());
+  /** Lay `tiles` (from the rack or the table) side by side at a free spot. */
+  const lay = async (tiles) => {
+    const at = await freeSpot(page, tiles.length);
+    for (const [k, id] of tiles.entries()) await dragToCell(page, `[data-tile="${id}"]`, at.r, at.c + k);
+  };
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  check((await stepNow()) === 'welcome', `${L}: the Tutorial entry on the home screen opens the guided game`);
+  await page.click('[data-testid="tutorial-next"]');
+  await waitStep('run');
+  const runGlow = await glowing();
+  check(JSON.stringify(runGlow) === JSON.stringify(['teal.10.1', 'teal.11.1', 'teal.12.1']), `${L}: the run step points at the tiles to play (${runGlow.join(' ')})`);
+  await lay(['teal.10.1', 'teal.11.1', 'teal.12.1']);
+  await waitStep('group');
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.screenshot({ path: `${OUT}tutorial-step-1440x900.png` });
+  check(true, `${L}: building the run on the real table moves on to the group step`);
+  await lay(['coral.9.1', 'amber.9.1', 'plum.9.1']);
+  await waitStep('meld');
+  check(await page.$eval('[data-testid="end-turn"]', (b) => b.classList.contains('guided') && !b.disabled), `${L}: the opening meld step points at End turn, which is ready`);
+  await page.click('[data-testid="end-turn"]');
+  check((await page.textContent('[data-testid="tutorial-text"]')).includes('is playing'), `${L}: during the opponent's turn the panel says so`);
+  await waitStep('add');
+  await myTurn(page);
+  // Add teal 13 to the end of the teal run.
+  const sets = await tableSets(page);
+  const run = sets.find((x) => x.tiles.includes('teal.12.1'));
+  const [rr, rc] = run.pos.split('-').map(Number);
+  await dragToCell(page, '[data-testid="rack"] [data-tile="teal.13.1"]', rr, rc + run.tiles.length);
+  await waitStep('rework');
+  // Take amber 13 off the opponent's run and group it with coral 13 and plum 13.
+  await lay(['amber.13.1', 'coral.13.1', 'plum.13.1']);
+  await waitStep('commit');
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('joker');
+  await myTurn(page);
+  await lay(['coral.5.1', 'J.1', 'coral.7.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('draw');
+  await myTurn(page);
+  check(await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided')), `${L}: the drawing step points at the Draw button`);
+  await page.click('[data-testid="draw"]');
+  await waitStep('win');
+  await myTurn(page);
+  await lay(['plum.1.1', 'plum.2.1', 'plum.3.1', 'plum.4.1']);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="end-turn"]').disabled);
+  await page.click('[data-testid="end-turn"]');
+  await waitStep('finish');
+  const done = await page.$$eval('[data-testid="tutorial-step"] button', (b) => b.map((x) => x.dataset.testid));
+  check(['tutorial-restart', 'tutorial-home', 'tutorial-play'].every((x) => done.includes(x)), `${L}: completed: run, group, opening meld, add, rework, joker, draw and going out (${done.join(', ')})`);
+  await page.screenshot({ path: `${OUT}tutorial-done-1440x900.png` });
+  await page.click('[data-testid="tutorial-restart"]');
+  await waitStep('welcome');
+  const rack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
+  const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+  check(rack === 15 && onTable === 0, `${L}: Restart deals the same hand again (${rack} tiles, table ${onTable})`);
+  await page.click('[data-testid="quit"]');
+  await page.waitForSelector('[data-testid="home"]');
+  check(true, `${L}: it can be left at any time (Quit returns home)`);
+  check(gameSockets.length === 0, `${L}: the whole tutorial runs without connecting to a host (${gameSockets.length} game sockets)`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  // Phone width: the step panel, the glowing tiles and the drag all work at 390x844.
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const perrors = [];
+  phone.on('pageerror', (e) => perrors.push(e.message));
+  await phone.goto(BASE);
+  await phone.click('[data-testid="tutorial"]');
+  await phone.click('[data-testid="tutorial-next"]');
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+  const at = await freeSpot(phone, 3);
+  for (const [k, id] of ['teal.10.1', 'teal.11.1', 'teal.12.1'].entries()) await dragToCell(phone, `[data-tile="${id}"]`, at.r, at.c + k);
+  await phone.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'group');
+  const fits = await phone.evaluate(() => {
+    const p = document.querySelector('[data-testid="tutorial-step"]').getBoundingClientRect();
+    const lines = [...document.querySelectorAll('[data-testid="tutorial-step"] button')].filter((b) => b.scrollWidth > b.clientWidth + 1).length;
+    return { inside: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, lines, sw: document.documentElement.scrollWidth };
+  });
+  check(fits.inside && fits.lines === 0 && fits.sw <= 390, `${L} 390x844: the step panel fits and its buttons do not wrap (${JSON.stringify(fits)})`);
+  await phone.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await phone.screenshot({ path: `${OUT}tutorial-step-390x844.png` });
+  check(perrors.length === 0, `${L} 390x844: no page errors ${perrors.join(' | ')}`);
+  await phone.close();
+}
+
+// ---------------------------------------------------------------- colour themes: picker, persistence, every screen, fit
+/** What each theme must paint: page background, the four tile numbers and the accent (turn, selection, primary action). */
+const THEME_LOOK = {
+  classic: { bg: 'rgb(15, 26, 36)', tiles: ['rgb(12, 122, 124)', 'rgb(165, 53, 25)', 'rgb(146, 101, 8)', 'rgb(122, 62, 161)'], accent: 'rgb(240, 184, 74)' },
+  daylight: { bg: 'rgb(239, 231, 217)', tiles: ['rgb(29, 90, 160)', 'rgb(181, 54, 27)', 'rgb(135, 88, 0)', 'rgb(35, 30, 26)'], accent: 'rgb(122, 43, 94)' },
+  midnight: { bg: 'rgb(6, 8, 11)', tiles: ['rgb(63, 211, 255)', 'rgb(255, 115, 71)', 'rgb(255, 212, 59)', 'rgb(244, 246, 250)'], accent: 'rgb(200, 245, 60)' },
+  sorbet: { bg: 'rgb(255, 243, 236)', tiles: ['rgb(0, 105, 92)', 'rgb(168, 50, 26)', 'rgb(122, 82, 0)', 'rgb(100, 56, 168)'], accent: 'rgb(194, 24, 91)' },
+};
+const THEME_IDS = Object.keys(THEME_LOOK);
+
+/** The page's theme as the player sees it: <html data-theme>, the stored choice, the page and tile colours, theme-color. */
+const themeState = (page) =>
+  page.evaluate(() => {
+    const root = document.documentElement;
+    const num = (c) => {
+      const e = document.querySelector(`.tile.c-${c}:not(.small) .num`);
+      return e ? getComputedStyle(e).color : null;
+    };
+    return {
+      id: root.dataset.theme,
+      saved: localStorage.getItem('tilewise.theme'),
+      bg: getComputedStyle(document.body).backgroundColor,
+      tiles: ['teal', 'coral', 'amber', 'plum'].map(num),
+      meta: document.querySelector('meta[name="theme-color"]')?.content,
+      bgToken: getComputedStyle(root).getPropertyValue('--bg').trim(),
+    };
+  });
+
+/** Every visible control (and an open popover) inside the viewport; no sideways scroll; no label on two lines. */
+const controlsFit = (page, scope, { vertical = true } = {}) =>
+  page.evaluate(
+    ([scope, vertical]) => {
+      const vw = innerWidth;
+      const vh = innerHeight;
+      const els = [...document.querySelectorAll(`${scope} :is(button, input, select, label.toggle), ${scope} .popover`)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+      const out = els
+        .filter((e) => {
+          const b = e.getBoundingClientRect();
+          return b.left < -0.5 || b.right > vw + 0.5 || (vertical && (b.top < -0.5 || b.bottom > vh + 0.5));
+        })
+        .map((e) => e.dataset.testid || e.className);
+      // A label that runs onto a second line, or out of its button.
+      const wrapped = [...document.querySelectorAll(`${scope} :is(.theme-opt, .pop-btn, .turn-btns button, .topbar button, .home-prefs button, .draw-col button)`)]
+        .filter((e) => {
+          if (!e.getClientRects().length) return false;
+          const box = e.getBoundingClientRect();
+          const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (!n.textContent.trim() || !n.parentElement.getClientRects().length) continue;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            const tops = new Set([...r.getClientRects()].map((q) => Math.round(q.top)));
+            const t = r.getBoundingClientRect();
+            if (tops.size > 1 || t.left < box.left - 0.5 || t.right > box.right + 0.5) return true;
+          }
+          return false;
+        })
+        .map((e) => e.dataset.testid || e.textContent);
+      return { n: els.length, out, wrapped, sw: document.documentElement.scrollWidth, vw };
+    },
+    [scope, vertical],
+  );
+
+/**
+ * What the player sees inside `scopes`, measured from the computed styles: every visible text 4.5:1 against what is
+ * painted behind it (a disabled control's label 3:1: its own fill and ink), every icon and every live control's edge
+ * (its border or its fill, whichever stands out more from what surrounds it) 3:1, the focus ring 3:1 against the
+ * surface it is drawn on, and each of `rings` (selection rings, the sketch frame: an outline) 3:1 too. A see-through
+ * layer is painted over what lies under it; a gradient counts at its worst stop.
+ */
+const paintAudit = (page, scopes, rings = []) =>
+  page.evaluate(
+    ([scopes, rings]) => {
+      const parse = (c) => {
+        c = c.trim();
+        if (c.startsWith('#')) {
+          const h = c.length === 4 ? [...c.slice(1)].map((x) => x + x).join('') : c.slice(1);
+          return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1);
+        }
+        const m = /rgba?\(([^)]+)\)/.exec(c);
+        if (!m) return null;
+        const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+        return [r, g, b, a];
+      };
+      const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+      const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ratio = (a, b) => {
+        const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+        return (x + 0.05) / (y + 0.05);
+      };
+      const shown = (e) => {
+        if (!e.getClientRects().length) return false;
+        for (let n = e; n && n.nodeType === 1; n = n.parentElement) {
+          const cs = getComputedStyle(n);
+          if (cs.visibility === 'hidden' || Number(cs.opacity) < 0.05) return false;
+        }
+        return true;
+      };
+      /** The colours painted at `e` (its own background included), page first: one per gradient stop of a layer. */
+      const behind = (e) => {
+        const chain = [];
+        for (let n = e; n; n = n.parentElement) chain.unshift(n);
+        let bases = [[255, 255, 255, 1]];
+        for (const n of chain) {
+          const cs = getComputedStyle(n);
+          const fill = parse(cs.backgroundColor);
+          if (fill && fill[3] > 0) bases = bases.map((b) => over(fill, b));
+          // Gradient layers that cover the box (a repeating pattern or a thin sized strip, like the rack's ledge, does not).
+          const sizes = cs.backgroundSize.split(',').map((x) => x.trim());
+          const layers = cs.backgroundImage.split(/,(?![^(]*\))(?![^(]*\([^(]*\))/);
+          const stops = layers
+            .filter((l, i) => /gradient/.test(l) && !/repeating/.test(l) && /^(auto|cover|100% 100%|auto auto)$/.test(sizes[i % sizes.length] ?? 'auto'))
+            .flatMap((l) => [...l.matchAll(/rgba?\([^)]+\)/g)].map((m) => parse(m[0])))
+            .filter((c) => c[3] > 0.02);
+          if (stops.length) bases = bases.flatMap((b) => stops.map((st) => over(st, b))).slice(0, 16);
+        }
+        return bases;
+      };
+      const worst = (fg, at) => Math.min(...behind(at).map((b) => ratio(over(fg, b), b)));
+      const name = (e) => e.dataset?.testid || e.getAttribute('aria-label') || (typeof e.className === 'string' ? e.className : e.tagName).trim() || e.tagName;
+      const root = getComputedStyle(document.documentElement);
+      const focus = parse(root.getPropertyValue('--focus'));
+      const els = [...new Set(scopes.flatMap((s) => [...document.querySelectorAll(`${s}, ${s} *`)]))].filter((e) => !e.closest('.tile, .theme-swatch') && shown(e));
+      const fails = [];
+      const n = { texts: 0, edges: 0, icons: 0, rings: 0 };
+      for (const e of els) {
+        const cs = getComputedStyle(e);
+        const off = !!e.closest('button:disabled, input:disabled, fieldset:disabled, label:has(input:disabled)');
+        // Text hidden from assistive tech is decoration (an avatar's initial beside the name).
+        if (!e.closest('[aria-hidden="true"]') && [...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim())) {
+          n.texts++;
+          const r = worst(parse(cs.color), e);
+          if (r < (off ? 3 : 4.5)) fails.push(`text "${e.textContent.trim().slice(0, 28)}" ${r.toFixed(2)}`);
+        }
+        if (e.matches('svg.icon') && !off) {
+          n.icons++;
+          const r = worst(parse(cs.stroke && cs.stroke !== 'none' ? cs.stroke : cs.color), e.parentElement);
+          if (r < 3) fails.push(`icon in ${name(e.parentElement)} ${r.toFixed(2)}`);
+        }
+        // A text link (.link-btn) and the log ticker are their own labels: no box, so only their text is judged.
+        if (e.matches('button:not(.link-btn):not(.log), select, input:not([type="checkbox"]):not([type="radio"])') && !off) {
+          n.edges++;
+          const border = parse(cs.borderTopColor);
+          const fill = parse(cs.backgroundColor);
+          const edge = Math.max(parseFloat(cs.borderTopWidth) > 0 && border ? worst(border, e.parentElement) : 1, fill && fill[3] > 0 ? worst(fill, e.parentElement) : 1);
+          if (edge < 3) fails.push(`edge ${name(e)} ${edge.toFixed(2)}`);
+          const ring = worst(focus, e.parentElement);
+          if (ring < 3) fails.push(`focus ring ${name(e)} ${ring.toFixed(2)}`);
+        }
+      }
+      for (const e of rings.flatMap((s) => [...document.querySelectorAll(s)]).filter(shown)) {
+        n.rings++;
+        const cs = getComputedStyle(e);
+        const r = worst(parse(cs.outlineColor), parseFloat(cs.outlineOffset) < 0 ? e : e.parentElement);
+        if (r < 3) fails.push(`ring ${name(e)} ${r.toFixed(2)}`);
+      }
+      return { ...n, fails };
+    },
+    [scopes, rings],
+  );
+
+async function pickTheme(page, id, where) {
+  const panel = where === 'home' ? 'theme' : 'menu';
+  if (!(await page.$(`[data-testid="${panel}-panel"]`))) await page.click(`[data-testid="${panel}"]`);
+  await page.click(`[data-testid="theme-opt-${id}"]`);
+  await page.waitForFunction((id) => document.documentElement.dataset.theme === id, id);
+  // Player cards ease their border colour over 0.2 s.
+  await page.waitForTimeout(300);
+}
+
+if (want('themes')) {
+  const L = 'themes';
+  // Fresh browser: Classic, and the first paint already carries the theme (set by index.html before the app runs).
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() =>
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') window.__themeAtParse = { theme: document.documentElement.dataset.theme, app: document.getElementById('root')?.childElementCount ?? -1 };
+    }),
+  );
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const sockets = [];
+  page.on('websocket', (ws) => !ws.url().includes('/@vite') && !ws.url().includes('token=') && sockets.push(ws.url()));
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  const first = await themeState(page);
+  check(first.id === 'classic' && first.saved === null && first.bg === THEME_LOOK.classic.bg && first.meta === first.bgToken, `${L}: a new browser starts in Classic (${first.id}, theme-color ${first.meta})`);
+
+  // Home: the Theme button opens the four themes, each with a live mini table; Classic is checked.
+  await page.click('[data-testid="theme"]');
+  const opts = await page.$$eval('[data-testid^="theme-opt-"]', (els) =>
+    els.map((e) => ({
+      id: e.dataset.testid.slice('theme-opt-'.length),
+      name: e.querySelector('.theme-name').textContent,
+      on: e.getAttribute('aria-checked'),
+      tiles: e.querySelectorAll('.theme-swatch .tile').length,
+      swatchTheme: e.querySelector('.theme-swatch').dataset.theme,
+      felt: getComputedStyle(e.querySelector('.theme-swatch')).backgroundImage,
+      num: getComputedStyle(e.querySelector('.theme-swatch .tile.c-teal .num')).color,
+    })),
+  );
+  check(opts.map((o) => o.name).join() === 'Classic,Daylight,Midnight,Sorbet' && opts.every((o) => o.tiles === 4 && o.swatchTheme === o.id) && opts.filter((o) => o.on === 'true').map((o) => o.id).join() === 'classic', `${L}: home Theme shows Classic, Daylight, Midnight and Sorbet, each with a 4-tile preview, Classic checked`);
+  check(new Set(opts.map((o) => o.felt)).size === 4 && opts.every((o) => o.num === THEME_LOOK[o.id].tiles[0]), `${L}: each preview is painted in its own theme while the page is in Classic (${opts.map((o) => o.num).join(' | ')})`);
+  await page.screenshot({ path: `${OUT}themes-picker-home-1440x900.png` });
+
+  // Home -> Daylight at once (no reload), and the previews keep their own colours.
+  await pickTheme(page, 'daylight', 'home');
+  const day = await themeState(page);
+  const swatchesAfter = await page.$$eval('.theme-swatch .tile.c-teal .num', (els) => els.map((e) => getComputedStyle(e).color));
+  check(day.id === 'daylight' && day.saved === 'daylight' && day.bg === THEME_LOOK.daylight.bg && day.meta === '#efe7d9' && swatchesAfter.join() === opts.map((o) => o.num).join(), `${L}: picking Daylight on home switches the page at once, saves it and updates theme-color (${day.bg}, ${day.meta})`);
+  await page.keyboard.press('Escape');
+
+  // A solo game: switch through all four from the in-game menu; the key colours follow every time.
+  await page.click('[data-testid="mode-solo"]');
+  await page.click('[data-testid="count-4"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await myTurn(page);
+  await page.click('[data-testid="rack"] [data-tile] >> nth=0');
+  const seen = {};
+  for (const id of THEME_IDS) {
+    await pickTheme(page, id, 'game');
+    const st = await themeState(page);
+    const live = await page.evaluate(() => ({
+      selected: getComputedStyle(document.querySelector('[data-testid="rack"] .tile.selected')).outlineColor,
+      me: getComputedStyle(document.querySelector('[data-testid="me-card"]')).borderTopColor,
+      draw: getComputedStyle(document.querySelector('[data-testid="draw"]')).backgroundColor,
+      checked: document.querySelector('[data-testid="menu-panel"] .theme-choices [aria-checked="true"]')?.dataset.testid,
+    }));
+    seen[id] = { ...st, ...live };
+    const want = THEME_LOOK[id];
+    const tilesOk = st.tiles.every((c, i) => c === null || c === want.tiles[i]) && st.tiles.some(Boolean);
+    check(st.id === id && st.saved === id && st.bg === want.bg && tilesOk && live.selected === want.accent && live.me === want.accent && live.draw === want.accent && live.checked === `theme-opt-${id}` && st.meta === st.bgToken, `${L}: in-game menu -> ${id}: page ${st.bg}, tile numbers ${st.tiles.filter(Boolean).join(' ')}, accent on the selection, the turn card and Draw (${JSON.stringify(live)})`);
+    await page.screenshot({ path: `${OUT}themes-game-${id}-1440x900.png` });
+  }
+  check(new Set(THEME_IDS.map((id) => seen[id].bg)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].selected)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].meta)).size === 4, `${L}: background, accent and theme-color differ in all four themes`);
+
+  // Sorbet tints each tile face in its colour; Midnight draws a flat 1px rim instead of a drop shadow.
+  await pickTheme(page, 'sorbet', 'game');
+  const faces = await page.$$eval('[data-testid="rack"] .tile:not(.joker)', (els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundImage))].length);
+  await pickTheme(page, 'midnight', 'game');
+  const rim = await page.$eval('[data-testid="rack"] .tile:not(.joker)', (e) => getComputedStyle(e).boxShadow);
+  check(faces >= 2 && /0px 0px 0px 1px inset/.test(rim), `${L}: Sorbet tints tile faces per colour (${faces} face colours in the rack); Midnight tiles have a 1px rim (${rim})`);
+
+  // Persisted per browser: a reload keeps Midnight from the very first paint.
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForSelector('[data-testid="home"]');
+  const parse = await page.evaluate(() => window.__themeAtParse);
+  const reloaded = await themeState(page);
+  check(parse?.theme === 'midnight' && parse.app === 0 && reloaded.id === 'midnight' && reloaded.bg === THEME_LOOK.midnight.bg, `${L}: after a reload the page is still Midnight, set before the app first renders (${JSON.stringify(parse)})`);
+
+  // Every screen follows the theme: setup, friends, tutorial, game with hint and log, results and review.
+  const screenBg = async (name) => {
+    const st = await themeState(page);
+    return `${name}:${st.id === 'midnight' && st.bg === THEME_LOOK.midnight.bg ? 'ok' : st.bg}`;
+  };
+  const screens = [];
+  await page.click('[data-testid="mode-friends"]');
+  await page.waitForSelector('[data-testid="friends"]');
+  screens.push(await screenBg('friends'));
+  await page.click('[data-testid="back"]');
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  screens.push(await screenBg('tutorial'));
+  await page.screenshot({ path: `${OUT}themes-tutorial-midnight-1440x900.png` });
+  await page.click('[data-testid="quit"]');
+  await page.waitForSelector('[data-testid="home"]');
+  await openSolo(page, `${BASE}/?seed=themes&speed=fast`);
+  screens.push(await screenBg('setup'));
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await myTurn(page);
+  await page.click('[data-testid="hint"]');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  screens.push(await screenBg('hint'));
+  await page.screenshot({ path: `${OUT}themes-hint-midnight-1440x900.png` });
+  await page.click('[data-testid="log-open"]');
+  await page.waitForSelector('[data-testid="log-panel"]');
+  screens.push(await screenBg('log'));
+  await page.click('[data-testid="log-close"]');
+  await page.check('[data-testid="autopilot"]');
+  await page.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+  screens.push(await screenBg('results'));
+  await page.screenshot({ path: `${OUT}themes-results-midnight-1440x900.png` });
+  await page.click('[data-testid="review"]');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  screens.push(await screenBg('review'));
+  await page.screenshot({ path: `${OUT}themes-review-midnight-1440x900.png` });
+  check(screens.every((s) => s.endsWith(':ok')), `${L}: Midnight carries through every screen (${screens.join(', ')})`);
+  check(sockets.length === 0, `${L}: choosing a theme in solo play opens no connection (${sockets.join(' ')})`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await ctx.close();
+
+  // Fit: at 1440x900, 390x844 and 320x700, in every theme, every control stays on screen (home with the picker open,
+  // the game with the menu open), labels keep one line, and the table layout holds.
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+    [320, 700],
+  ]) {
+    const phone = vw < 500;
+    const fctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const fp = await fctx.newPage();
+    const ferrors = [];
+    fp.on('pageerror', (e) => ferrors.push(e.message));
+    await fp.goto(BASE);
+    await fp.waitForSelector('[data-testid="home"]');
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'home');
+      const fit = await controlsFit(fp, '[data-testid="home"] .home-prefs', { vertical: true });
+      const page = await controlsFit(fp, '[data-testid="home"]', { vertical: false });
+      check(fit.n >= 8 && fit.out.length === 0 && page.out.length === 0 && fit.wrapped.length === 0 && page.sw <= vw, `${L} ${id} home ${vw}x${vh}: the picker and all ${page.n} home controls inside the viewport, labels on one line, no sideways scroll (${page.sw}px${[...fit.out, ...page.out, ...fit.wrapped].length ? `; ${[...fit.out, ...page.out, ...fit.wrapped].join(', ')}` : ''})`);
+      if (vw !== 1440 || id === 'sorbet') await fp.screenshot({ path: `${OUT}themes-picker-home-${id}-${vw}x${vh}.png` });
+      await fp.keyboard.press('Escape');
+    }
+    await openSolo(fp, `${BASE}/?seed=themefit&speed=fast`);
+    await fp.click('[data-testid="count-4"]');
+    await fp.click('[data-testid="start"]');
+    await fp.waitForSelector('[data-testid="game"]');
+    await myTurn(fp);
+    await fp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'game');
+      const fit = await controlsFit(fp, '[data-testid="game"]');
+      check(fit.n >= 20 && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} ${id} game ${vw}x${vh}: with the menu open, all ${fit.n} controls inside the viewport, labels on one line (${fit.sw}px${[...fit.out, ...fit.wrapped].length ? `; ${[...fit.out, ...fit.wrapped].join(', ')}` : ''})`);
+      await fp.screenshot({ path: `${OUT}themes-menu-${id}-${vw}x${vh}.png` });
+      await fp.keyboard.press('Escape');
+      // The table layout checks expect a table of 300px or more, which 320x700 does not leave room for in any theme.
+      if (vh >= 740) await checkLayout(fp, `${L} ${id} game ${vw}x${vh}`, 4, vw, vh);
+      await fp.screenshot({ path: `${OUT}themes-game-${id}-${vw}x${vh}.png` });
+    }
+
+    // Practice mode in every theme: the bar, its frame and the sketch marking, Keep this off with its reason (a lone
+    // tile is not a legal turn so far), then the multi-selection: all painted to the bar, all on screen.
+    await stageTurn(fp, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: `themepractice-${vw}` });
+    await fp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const press = (sel) => (phone ? fp.tap(sel) : fp.click(sel));
+    await press('[data-testid="practice-toggle"]');
+    const cell = await freeCell(fp);
+    await dragToCell(fp, rackTile('coral.5.1'), cell.r, cell.c);
+    for (const id of THEME_IDS) {
+      await pickTheme(fp, id, 'game');
+      await fp.keyboard.press('Escape');
+      await fp.waitForTimeout(250);
+      const keep = await fp.$eval('[data-testid="practice-keep"]', (e) => ({ off: e.disabled, block: e.dataset.block, bg: getComputedStyle(e).backgroundColor, accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() }));
+      const why = await fp.textContent('[data-testid="practice-why"]').catch(() => '');
+      const paint = await paintAudit(fp, ['[data-testid="practice-bar"]', '[data-testid="practice-line"]'], ['[data-testid="board"].sketch']);
+      const fit = await controlsFit(fp, '[data-testid="game"]');
+      check(
+        keep.off && keep.block === 'invalid-set' && why.includes('Fix the invalid set') && paint.texts >= 3 && paint.edges >= 2 && paint.rings === 1 && paint.fails.length === 0 && fit.out.length === 0 && fit.sw <= vw,
+        `${L} ${id} practice ${vw}x${vh}: Keep this is off and says why ("${why.trim()}", fill ${keep.bg}); bar, frame and sketch marking readable (${paint.texts} texts, ${paint.edges} controls, ${paint.icons} icons${paint.fails.length ? `; ${paint.fails.join(', ')}` : ''}); all on screen${fit.out.length ? ` (${fit.out.join(', ')})` : ''}`,
+      );
+      await fp.screenshot({ path: `${OUT}themes-practice-${id}-${vw}x${vh}.png` });
+      // Multi-select: two rack tiles picked (a long-press on touch does the same), the selection line under the table.
+      for (const t of ['teal.10.1', 'teal.11.1']) await press(rackTile(t));
+      const sel = await paintAudit(fp, ['[data-testid="selection-line"]', '[data-testid="practice-bar"]'], ['[data-testid="rack"] .tile.selected']);
+      check(sel.rings === 2 && sel.texts >= 2 && sel.fails.length === 0, `${L} ${id} practice ${vw}x${vh}: the multi-selection's rings and line read in this theme (${sel.rings} rings${sel.fails.length ? `; ${sel.fails.join(', ')}` : ''})`);
+      await fp.keyboard.press('Escape');
+      await fp.waitForFunction(() => !document.querySelector('[data-testid="rack"] .tile.selected'));
+    }
+    check(ferrors.length === 0, `${L} ${vw}x${vh}: no page errors ${ferrors.join(' | ')}`);
+    await fctx.close();
+  }
+
+  // Korean: the theme names and the label are translated, and still fit at 320 and 390.
+  for (const [vw, vh] of [
+    [390, 844],
+    [320, 700],
+  ]) {
+    const kctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: 'ko-KR', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const kp = await kctx.newPage();
+    await kp.goto(BASE);
+    await kp.waitForSelector('[data-testid="home"]');
+    await kp.click('[data-testid="theme"]');
+    const names = await kp.$$eval('.theme-name', (els) => els.map((e) => e.textContent).join());
+    const title = await kp.getAttribute('[data-testid="theme"]', 'title');
+    await pickTheme(kp, 'daylight', 'home');
+    const fit = await controlsFit(kp, '[data-testid="home"] .home-prefs');
+    check(names === '클래식,한낮,한밤,셔벗' && title === '테마' && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} Korean ${vw}x${vh}: "${title}" lists ${names} and fits (${fit.sw}px)`);
+    await kp.screenshot({ path: `${OUT}themes-picker-home-ko-${vw}x${vh}.png` });
+    await kp.keyboard.press('Escape');
+    await openSolo(kp, `${BASE}/?seed=themeko&speed=fast`);
+    await kp.click('[data-testid="start"]');
+    await kp.waitForSelector('[data-testid="game"]');
+    await pickTheme(kp, 'sorbet', 'game');
+    const gfit = await controlsFit(kp, '[data-testid="game"]');
+    const label = await kp.$eval('.menu-theme > span', (e) => e.textContent);
+    check(label === '테마' && gfit.out.length === 0 && gfit.wrapped.length === 0, `${L} Korean ${vw}x${vh}: the in-game menu's 테마 section fits (${gfit.n} controls)`);
+    await kp.screenshot({ path: `${OUT}themes-menu-ko-${vw}x${vh}.png` });
+    await kctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- accessibility: keyboard play, help, live region, shapes, sizes
+/** Where keyboard focus is: a tile (and whether it is on the table or the rack), a control's test id, or BODY. */
+const focusAt = (page) =>
+  page.evaluate(() => {
+    const a = document.activeElement;
+    if (!a || a === document.body) return 'BODY';
+    if (a.dataset.tile) return `${a.closest('[data-band="table"]') ? 'table' : a.closest('[data-band="rack"]') ? 'rack' : 'tile'}:${a.dataset.tile}`;
+    return a.dataset.testid || a.getAttribute('aria-label') || a.className || a.tagName;
+  });
+/**
+ * The focused element's ring as painted: its outline (style, width, colour) and the worst contrast of that colour
+ * against what is painted around it (the nearest backgrounds behind its parent, every gradient stop counted).
+ */
+const focusRing = (page) =>
+  page.evaluate(() => {
+    const parse = (c) => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      if (!m) return null;
+      const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+      return [r, g, b, a];
+    };
+    const over = (f, b) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+    const lum = (c) => c.slice(0, 3).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x + 0.05) / (y + 0.05);
+    };
+    const a = document.activeElement;
+    if (!a || a === document.body) return null;
+    const cs = getComputedStyle(a);
+    const chain = [];
+    for (let n = a.parentElement; n; n = n.parentElement) chain.unshift(n);
+    let bases = [[255, 255, 255, 1]];
+    for (const n of chain) {
+      const s = getComputedStyle(n);
+      const fill = parse(s.backgroundColor);
+      if (fill && fill[3] > 0) bases = bases.map((b) => over(fill, b));
+      const stops = s.backgroundImage
+        .split(/,(?![^(]*\))(?![^(]*\([^(]*\))/)
+        .filter((l) => /gradient/.test(l) && !/repeating/.test(l))
+        .flatMap((l) => [...l.matchAll(/rgba?\([^)]+\)/g)].map((m) => parse(m[0])))
+        .filter((c) => c[3] > 0.02);
+      if (stops.length) bases = bases.flatMap((b) => stops.map((st) => over(st, b))).slice(0, 16);
+    }
+    const ring = parse(cs.outlineColor);
+    const focus = getComputedStyle(document.documentElement).getPropertyValue('--focus').trim();
+    return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), colour: cs.outlineColor, contrast: ring ? Math.min(...bases.map((b) => ratio(ring, b))) : 0, isFocusToken: !!focus };
+  });
+const ringOk = (r) => !!r && r.style !== 'none' && r.width >= 2 && r.contrast >= 3;
+const liveText = (page) => page.$eval('[data-testid="live-region"]', (e) => e.textContent.trim());
+/** Wait until the live region has said something containing `text` (it is coalesced, so up to ~2 s). */
+const heard = (page, text, timeout = 4000) =>
+  page
+    .waitForFunction((t) => document.querySelector('[data-testid="live-region"]')?.textContent.includes(t), text, { timeout })
+    .then(() => true)
+    .catch(() => false);
+/** Press Tab (or Shift+Tab) until `pred(focusAt)` holds; the focus path, or null when it never got there. */
+async function tabTo(page, pred, { back = false, max = 40 } = {}) {
+  const path = [];
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press(back ? 'Shift+Tab' : 'Tab');
+    const at = await focusAt(page);
+    path.push(at);
+    if (pred(at)) return path;
+  }
+  return null;
+}
+/** Press `key` until focus is on `target` (at most `max` times); whether it got there. */
+async function arrowTo(page, target, key = 'ArrowRight', max = 30) {
+  for (let i = 0; i < max; i++) {
+    if ((await focusAt(page)) === target) return true;
+    await page.keyboard.press(key);
+  }
+  return (await focusAt(page)) === target;
+}
+/** With focus in the rack: select exactly `ids` with Home, the arrows and Space. */
+async function pickRack(page, ids) {
+  for (const id of ids) {
+    await page.keyboard.press('Home');
+    if (await arrowTo(page, `rack:${id}`)) await page.keyboard.press('Space');
+  }
+}
+const tableIds = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => [...s.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile)));
+const setNames = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => s.getAttribute('aria-label')));
+
+if (want('keys')) {
+  const L = 'keys';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const lost = [];
+  /** After every action: focus is somewhere (never the page itself) and its ring shows. */
+  const after = async (what) => {
+    await page.waitForTimeout(60);
+    const at = await focusAt(page);
+    const ring = await focusRing(page);
+    if (at === 'BODY' || !ringOk(ring)) lost.push(`${what}: ${at} ${JSON.stringify(ring)}`);
+    return at;
+  };
+
+  // A full solo turn from the keyboard alone: open with a run, add to it, undo, put it back, end the turn.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'teal.13.1', 'coral.5.1', 'amber.9.1'], seed: 'keys-turn' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const into = await tabTo(page, (a) => a.startsWith('rack:'));
+  check(!!into && into[into.length - 1] === 'rack:teal.10.1', `${L}: Tab reaches the rack as one stop, on its first tile (${into?.join(' > ')})`);
+  await after('tab into rack');
+  const order = into.slice(0, -1);
+  check(order.indexOf('menu') < order.indexOf('quit') && (order.includes('practice-toggle') ? order.indexOf('quit') < order.indexOf('practice-toggle') : true), `${L}: the tab order runs the top bar first, then the table's own bar, then the table and the rack (${order.join(', ')})`);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  const sel = await selectedTiles(page);
+  check(sel.join() === 'teal.10.1,teal.11.1,teal.12.1' && (await after('select')) === 'rack:teal.12.1', `${L}: Space and Shift+Right select three rack tiles (${sel.join(', ')}), focus on the last`);
+  check(await heard(page, '3 selected'), `${L}: the live region says how many are selected ("${await liveText(page)}")`);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 1);
+  const opened = await tableIds(page);
+  const focusOnTable = await after('new set');
+  check(opened[0]?.join() === 'teal.10.1,teal.11.1,teal.12.1' && focusOnTable === 'table:teal.10.1', `${L}: N lays them down as a new set and focus follows to the table (${opened.map((s) => s.join(' ')).join(' | ')}, focus ${focusOnTable})`);
+  check((await setNames(page))[0] === 'Run of 3, valid' && (await heard(page, 'Run of 3, valid')), `${L}: the set is a named group "Run of 3, valid", and the live region says so ("${await liveText(page)}")`);
+  // Add teal 13 at the end: Tab to the rack (next stop after the table), select, Shift+Tab back, End, Shift+Enter.
+  await page.keyboard.press('Tab');
+  const rackFocus = await after('tab to rack');
+  await page.keyboard.press('ArrowLeft'); // the rack's stop is its first tile; teal 13 is now first
+  await page.keyboard.press('Space');
+  // Back past the selection line's Clear link (a stop while something is selected) to the table.
+  const viaClear = await tabTo(page, (a) => a.startsWith('table:'), { back: true, max: 3 });
+  const back = await after('back to table');
+  await page.keyboard.press('End');
+  const end = await after('end of set');
+  await page.keyboard.press('Shift+Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const four = await tableIds(page);
+  check(rackFocus === 'rack:teal.13.1' && viaClear?.join() === 'clear-selection,table:teal.10.1' && end === 'table:teal.12.1' && four[0].join() === 'teal.10.1,teal.11.1,teal.12.1,teal.13.1', `${L}: Shift+Enter on the set's last tile adds the selection after it (${four[0].join(' ')}; focus ${rackFocus} > ${viaClear?.join(' > ')} > ${end})`);
+  check(await heard(page, 'Run of 4, valid'), `${L}: the live region reads the set it joined ("${await liveText(page)}")`);
+  // Undo the step (Ctrl+Z), redo it, then undo with the Undo move button reached by Tab.
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 3);
+  await after('ctrl+z');
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const toUndo = await tabTo(page, (a) => a === 'undo-move');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 3);
+  const afterUndo = await after('undo button');
+  check(!!toUndo && afterUndo !== 'BODY', `${L}: Ctrl+Z undoes and Ctrl+Shift+Z redoes the add; the Undo move button, reached with Tab, undoes it again (focus then ${afterUndo})`);
+  // Undo turn with the keyboard: everything back on the rack.
+  const toUndoTurn = await tabTo(page, (a) => a === 'undo');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 0);
+  const afterTurnUndo = await after('undo turn');
+  check(!!toUndoTurn && (await rackSlots(page)).filter((s) => s.id).length === 6 && afterTurnUndo !== 'BODY', `${L}: Undo turn from the keyboard puts all six tiles back, and focus stays on the page (${afterTurnUndo})`);
+  // Again, all four at once, then End turn with the keyboard.
+  const inRack = (await focusAt(page)).startsWith('rack:') ? ['rack'] : await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+  await pickRack(page, ['teal.10.1', 'teal.11.1', 'teal.12.1', 'teal.13.1']);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => document.querySelector('[data-testid="set"]')?.querySelectorAll('[data-tile]').length === 4);
+  const turn0 = await turnNow(page);
+  const toEnd = await tabTo(page, (a) => a === 'end-turn');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, turn0);
+  const afterEnd = await after('end turn');
+  const committed = await page.evaluate(() => window.__tilewise.getState().table.map((s) => s.join(' ')));
+  check(!!inRack && !!toEnd && committed.includes('teal.10.1 teal.11.1 teal.12.1 teal.13.1') && afterEnd !== 'BODY', `${L}: End turn from the keyboard commits the opening run (${committed.join(' | ')}); focus moves on to ${afterEnd}, not the page`);
+  check(await heard(page, 'turn', 6000), `${L}: the live region announces the turn change or the next play ("${await liveText(page)}")`);
+  await page.screenshot({ path: `${OUT}a11y-keys-turn-1440x900.png` });
+
+  // A keyboard-only draw.
+  await stageTurn(page, { rack: ['coral.1.1', 'amber.5.1', 'plum.9.1'], seed: 'keys-draw' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toDraw = await tabTo(page, (a) => a === 'draw', { max: 60 });
+  const t1 = await turnNow(page);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]').dataset.turn) > t, t1);
+  const afterDraw = await after('draw');
+  const rackNow = (await rackSlots(page)).filter((s) => s.id).length;
+  check(!!toDraw && rackNow === 4 && afterDraw !== 'BODY' && afterDraw !== 'draw', `${L}: Draw from the keyboard takes a tile (rack ${rackNow}) and, the button off, focus moves to ${afterDraw}`);
+
+  // Pick up a whole set with M, move it with the arrows, put it down with Enter; Escape puts one back.
+  await stageTurn(page, { rack: ['coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['teal.7.1', 'coral.7.1', 'plum.7.1']], melded: true, seed: 'keys-lift' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.focus('[data-testid="table-grid"] [tabindex="0"]');
+  const pos0 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  const from = await page.evaluate(() => document.activeElement.closest('[data-testid="set"]').dataset.pos);
+  await page.keyboard.press('m');
+  const lifted = await page.$eval('[data-testid="kb-lift"]', (e) => e.dataset.cell).catch(() => null);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  const target = await page.$eval('[data-testid="kb-lift"]', (e) => e.dataset.cell).catch(() => null);
+  await page.screenshot({ path: `${OUT}a11y-keys-lift-1440x900.png` });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((p) => [...document.querySelectorAll('[data-testid="set"]')].map((s) => s.dataset.pos).join() !== p, pos0.join());
+  const pos1 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  const afterLift = await after('set put down');
+  check(lifted === from && target !== lifted && pos1.includes(target) && afterLift.startsWith('table:'), `${L}: M picks up the focused set (${lifted}), arrows move its outline (${target}), Enter puts it down there (${pos1.join(', ')})`);
+  check(await heard(page, 'Set moved'), `${L}: the live region follows the pickup ("${await liveText(page)}")`);
+  await page.keyboard.press('m');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  const cancelled = await page.$('[data-testid="kb-lift"]');
+  const pos2 = await page.$$eval('[data-testid="set"]', (e) => e.map((s) => s.dataset.pos));
+  check(!cancelled && pos2.join() === pos1.join() && (await heard(page, 'Set put back')), `${L}: Escape puts a picked-up set back where it was`);
+  // Into an existing set at a chosen spot: coral 5 in front of the group's first tile is refused, at the end it is fine.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await tabTo(page, (a) => a.startsWith('table:'), { back: true, max: 3 });
+  const groupTile = await page.evaluate(() => [...document.querySelectorAll('[data-testid="set"]')].find((s) => s.querySelector('[data-tile="teal.7.1"]')).querySelector('[data-tile]').dataset.tile);
+  await page.keyboard.press('Home');
+  (await arrowTo(page, `table:${groupTile}`)) || (await arrowTo(page, `table:${groupTile}`, 'ArrowLeft'));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="set"]')].some((s) => s.querySelector('[data-tile="coral.5.1"]')));
+  const mixed = (await setNames(page)).find((n) => n.startsWith('Set of 4') || n.startsWith('Group of 4'));
+  check(!!mixed && mixed.includes('invalid') && (await heard(page, 'invalid')), `${L}: Enter puts the selection in front of the focused table tile; the group names itself invalid and the live region says why ("${mixed}")`);
+  // Backspace sends it back to the rack.
+  (await arrowTo(page, 'table:coral.5.1', 'ArrowLeft')) || (await arrowTo(page, 'table:coral.5.1', 'ArrowRight'));
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => !!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]'));
+  const afterBack = await after('backspace');
+  check(afterBack === 'rack:coral.5.1' && (await heard(page, 'Back on your rack')), `${L}: Backspace sends the focused table tile back to the rack, focus follows it (${afterBack})`);
+  // Escape clears a selection.
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Escape');
+  check((await selectedTiles(page)).length === 0, `${L}: Escape clears the selection`);
+
+  // Practice from the keyboard: toggle, sketch with keys, Reset, then Keep this.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'keys-practice' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toToggle = await tabTo(page, (a) => a === 'practice-toggle');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="board"]')?.dataset.sketch === 'true');
+  const sketchRun = async () => {
+    await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+    await pickRack(page, ['teal.10.1', 'teal.11.1', 'teal.12.1']);
+    await page.keyboard.press('n');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 2);
+  };
+  await sketchRun();
+  const real = await page.evaluate(() => window.__tilewise.getState().working.table.length);
+  const toReset = await tabTo(page, (a) => a === 'practice-reset', { back: true });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="set"]').length === 1);
+  const afterReset = await after('practice reset');
+  check(!!toToggle && real === 1 && !!toReset && afterReset !== 'BODY', `${L}: Practice on with Enter; a keyboard sketch stays private (real table ${real} set); Reset (Shift+Tab, Enter) clears it, focus ${afterReset}`);
+  await sketchRun();
+  const toKeep = await tabTo(page, (a) => a === 'practice-keep', { back: true });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="board"]')?.dataset.sketch !== 'true');
+  const kept = await page.evaluate(() => window.__tilewise.getState().working.table.map((s) => s.join(' ')));
+  const afterKeep = await after('practice keep');
+  check(!!toKeep && kept.includes('teal.10.1 teal.11.1 teal.12.1') && afterKeep !== 'BODY', `${L}: Keep this from the keyboard makes the sketch the real turn (${kept.join(' | ')}); focus ${afterKeep}`);
+  await page.screenshot({ path: `${OUT}a11y-keys-practice-1440x900.png` });
+
+  // The keyboard shortcuts help: the ? key and the menu; focus stays inside and comes back.
+  await page.focus('[data-testid="rack"] [tabindex="0"]');
+  const before = await focusAt(page);
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  const inside = [];
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Tab');
+    inside.push(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="keys-dialog"]')));
+  }
+  const rows = await page.$$eval('[data-testid="keys-dialog"] dt', (e) => e.length);
+  await page.screenshot({ path: `${OUT}a11y-keys-help-1440x900.png` });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="keys-dialog"]', { state: 'detached' });
+  const restored = await focusAt(page);
+  check(inside.every(Boolean) && rows >= 12 && restored === before, `${L}: ? opens the shortcuts (${rows} entries), Tab stays in the dialog, Escape closes it and focus returns to ${restored}`);
+  await page.focus('[data-testid="menu"]');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="menu-panel"]');
+  const firstInMenu = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]'));
+  const toA11y = await tabTo(page, (a) => a === 'menu-a11y');
+  const trapped = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]'));
+  await page.keyboard.press('Enter');
+  const toKeys = await tabTo(page, (a) => a === 'a11y-keys');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="keys-dialog"]', { state: 'detached' });
+  const menuBack = await focusAt(page);
+  check(firstInMenu && !!toA11y && trapped && !!toKeys && menuBack !== 'BODY', `${L}: the menu opens with focus inside it, its Accessibility section opens with Enter, and Keyboard shortcuts opens the help (focus back on ${menuBack})`);
+  await page.focus('[data-testid="menu"]');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="menu-panel"]');
+  let wrapped = true;
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press('Tab');
+    if (!(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="menu-panel"]')))) wrapped = false;
+  }
+  await page.keyboard.press('Escape');
+  const menuClosed = await focusAt(page);
+  check(wrapped && menuClosed === 'menu', `${L}: Tab cycles inside the open menu; Escape closes it and focus returns to the Menu button (${menuClosed})`);
+  check(lost.length === 0, `${L}: after every keyboard action focus was on a control or tile with a visible ring (3:1), never lost to the page ${lost.join(' | ')}`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  // Focus is visible in every theme: a rack tile, a table tile, a selected tile and a button.
+  const tp = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await stageTurn(tp, { rack: ['teal.10.1', 'teal.11.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'keys-themes' });
+  await tp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  for (const id of THEME_IDS) {
+    await pickTheme(tp, id, 'game');
+    await tp.keyboard.press('Escape');
+    const rings = {};
+    await tp.focus('[data-testid="rack"] [tabindex="0"]');
+    await tp.keyboard.press('ArrowRight');
+    rings.rack = await focusRing(tp);
+    await tp.keyboard.press('Space');
+    rings.selected = await focusRing(tp);
+    await tp.keyboard.press('Escape');
+    await tp.focus('[data-testid="table-grid"] [tabindex="0"]');
+    await tp.keyboard.press('ArrowRight');
+    rings.table = await focusRing(tp);
+    await tp.screenshot({ path: `${OUT}a11y-focus-table-${id}-1440x900.png` });
+    await tp.focus('[data-testid="draw"]');
+    await tp.keyboard.press('Shift+Tab');
+    await tp.keyboard.press('Tab');
+    rings.button = await focusRing(tp);
+    const bad = Object.entries(rings).filter(([, r]) => !ringOk(r));
+    check(bad.length === 0, `${L} ${id}: the focus ring shows on a rack tile, a selected tile, a table tile and a button, 3:1 or better (${Object.entries(rings).map(([k, r]) => `${k} ${r?.width}px ${r?.contrast?.toFixed(1)}`).join(', ')})`);
+  }
+  await tp.close();
+}
+
+if (want('keys-guide')) {
+  const L = 'keys-guide';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Hint: asked for with the keyboard, read out, and the rack's keyboard stop is on the first tile it points at.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.9.1'], seed: 'keys-hint' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
+  const toHint = await tabTo(page, (a) => a === 'hint', { max: 60 });
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  const said = await heard(page, 'Hint:');
+  const stop = await page.$eval('[data-testid="rack"] [tabindex="0"]', (e) => e.dataset.tile);
+  const glow = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  check(!!toHint && said && glow.includes(stop), `${L}: Hint from the keyboard is read out ("${await liveText(page)}") and the rack's tab stop is on a glowing tile (${stop})`);
+  check((await liveText(page)).includes('teal 10'), `${L}: the hint's sets are read as tile names`);
+
+  // Tutorial: each step is read out; the step's tiles are where Tab lands in the rack; it can be done with keys.
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  const welcome = await heard(page, 'Welcome to Tilewise');
+  await page.focus('[data-testid="tutorial-next"]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'run');
+  const runSaid = await heard(page, 'A run');
+  const runTiles = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  await page.evaluate(() => document.activeElement?.blur());
+  const toRack = await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+  const landed = toRack?.[toRack.length - 1];
+  check(welcome && runSaid && landed === `rack:${runTiles[0]}`, `${L}: the tutorial reads each step ("A run"), and Tab lands on the step's first glowing tile (${landed})`);
+  await pickRack(page, runTiles);
+  await page.keyboard.press('n');
+  const next = await page.waitForFunction(() => document.querySelector('[data-testid="tutorial-screen"]')?.dataset.step === 'group', null, { timeout: 5000 }).then(() => true, () => false);
+  check(next && (await heard(page, 'A group')), `${L}: the step's run made with the keyboard moves the tutorial on, and the next step is read ("${await liveText(page)}")`);
+  await page.screenshot({ path: `${OUT}a11y-keys-tutorial-1440x900.png` });
+
+  // Review: from the results with the keyboard; arrows on the table move between tiles, elsewhere they step turns.
+  // Two turns of ours (open with a run, then go out with another), so the review has steps to move between.
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'coral.6.1', 'coral.7.1'], seed: 'keys-review' });
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+  let toEnd = true;
+  for (const run of [
+    ['teal.10.1', 'teal.11.1', 'teal.12.1'],
+    ['coral.5.1', 'coral.6.1', 'coral.7.1'],
+  ]) {
+    await myTurn(page);
+    await page.evaluate(() => document.activeElement?.blur());
+    await tabTo(page, (a) => a.startsWith('rack:'), { max: 60 });
+    await pickRack(page, run);
+    await page.keyboard.press('n');
+    toEnd = toEnd && !!(await tabTo(page, (a) => a === 'end-turn'));
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForSelector('[data-testid="results"]', { timeout: 60000 });
+  const inDialog = await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+  const resultSaid = await heard(page, 'You win the round');
+  const toReview = await tabTo(page, (a) => a === 'review');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="review-screen"]');
+  const step0 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  await page.focus('[data-testid="review-next"]');
+  await page.keyboard.press('ArrowRight');
+  const step1 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  const tableTile = await page.$('[data-testid="table-grid"] [tabindex="0"]');
+  if (tableTile) await tableTile.focus();
+  const f0 = await focusAt(page);
+  await page.keyboard.press('ArrowRight');
+  const step2 = await page.$eval('[data-testid="review-screen"]', (e) => Number(e.dataset.step));
+  const f1 = await focusAt(page);
+  const reviewSaid = await heard(page, 'Turn');
+  check(!!toEnd && inDialog && resultSaid && !!toReview, `${L}: the results open as a dialog with focus inside and are read out; Review is reached with Tab`);
+  check(step1 === step0 + 1 && (!tableTile || (step2 === step1 && f1 !== f0)) && reviewSaid, `${L}: in the review the arrows step turns (${step0} -> ${step1}), but on the table they move between tiles (${f0} -> ${f1}, still step ${step2}); each step is read ("${await liveText(page)}")`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+}
+
+if (want('shapes')) {
+  const L = 'shapes';
+  // Bigger shape marks in every theme: on the rack, on the table and in mini tiles (theme swatches, hint), at phone and desktop size.
+  for (const [vw, vh] of [
+    [390, 844],
+    [1440, 900],
+  ]) {
+    const phone = vw < 500;
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const page = await ctx.newPage();
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.10.1', 'amber.10.1', 'plum.10.1', 'J.1', 'teal.3.1'], table: [['teal.7.1', 'coral.7.1', 'amber.7.1', 'plum.7.1']], melded: true, seed: `shapes-${vw}` });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const measure = () =>
+      page.evaluate(() => {
+        const one = (sel) => {
+          const t = document.querySelector(sel);
+          if (!t) return null;
+          const g = t.querySelector('.glyph')?.getBoundingClientRect();
+          const m = t.querySelector('.glyph-mark');
+          const tb = t.getBoundingClientRect();
+          const n = t.querySelector('.num')?.getBoundingClientRect();
+          return { tw: tb.width, glyph: g ? g.width : 0, mark: m && getComputedStyle(m).display !== 'none' ? m.getBoundingClientRect().width : 0, markTop: m ? m.getBoundingClientRect().top - tb.top : 0, inside: !!g && g.bottom <= tb.bottom + 0.5 && (!n || n.bottom <= g.top + 1) };
+        };
+        const shapes = [...document.querySelectorAll('[data-testid="rack"] .tile:not(.joker) .glyph')].map((g) => g.innerHTML.replace(/\s+/g, ' '));
+        return { rack: one('[data-testid="rack"] .tile.c-coral'), table: one('[data-testid="board"] .tile.c-amber'), joker: !!document.querySelector('[data-testid="rack"] .tile.joker .joker-mark') && !document.querySelector('[data-testid="rack"] .tile.joker .glyph'), shapes: new Set(shapes).size };
+      });
+    const off = await measure();
+    await page.evaluate(() => window.__a11y.set({ shapes: true }));
+    for (const id of THEME_IDS) {
+      await pickTheme(page, id, 'game');
+      const swatch = await page.evaluate(() => {
+        const t = document.querySelector('[data-testid="menu-panel"] .theme-swatch .tile.c-plum');
+        const g = t.querySelector('.glyph').getBoundingClientRect();
+        const m = t.querySelector('.glyph-mark');
+        return { tw: t.getBoundingClientRect().width, glyph: g.width, mark: getComputedStyle(m).display !== 'none' ? m.getBoundingClientRect().width : 0 };
+      });
+      await page.keyboard.press('Escape');
+      const on = await measure();
+      const fill = await page.$$eval('[data-testid="rack"] .tile:not(.joker)', (els) => els.map((e) => getComputedStyle(e.querySelector('.glyph-mark')).fill === getComputedStyle(e.querySelector('.num')).color));
+      check(
+        on.rack.glyph >= off.rack.glyph * 1.4 && on.table.glyph >= off.table.glyph * 1.4 && on.rack.mark >= 5 && on.table.mark >= 5 && on.rack.inside && on.table.inside && on.joker && on.shapes === 4 && fill.every(Boolean),
+        `${L} ${id} ${vw}x${vh}: bigger shapes on the rack (${off.rack.glyph.toFixed(1)} -> ${on.rack.glyph.toFixed(1)}px) and the table (${off.table.glyph.toFixed(1)} -> ${on.table.glyph.toFixed(1)}px), a ${on.rack.mark.toFixed(1)}px mark beside the number, four shapes, the joker its star`,
+      );
+      check(swatch.mark >= 5 && swatch.glyph >= 0.4 * swatch.tw, `${L} ${id} ${vw}x${vh}: mini tiles (theme swatch, ${swatch.tw.toFixed(0)}px) show the bigger shape (${swatch.glyph.toFixed(1)}px) and the mark (${swatch.mark.toFixed(1)}px)`);
+      await page.screenshot({ path: `${OUT}a11y-shapes-${id}-${vw}x${vh}.png` });
+    }
+    // The hint's mini tiles too.
+    await page.click('[data-testid="hint"]');
+    await page.waitForSelector('[data-testid="hint-text"]');
+    const mini = await page.$$eval('[data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
+    check(mini.length > 0 && mini.every((m) => m.glyph >= 0.4 * m.tw && m.mark >= 5), `${L} ${vw}x${vh}: the hint's mini tiles carry the bigger shape and the mark (${mini.length} tiles, ${mini[0]?.tw.toFixed(0)}px)`);
+    await page.screenshot({ path: `${OUT}a11y-shapes-hint-${vw}x${vh}.png` });
+    await ctx.close();
+  }
+}
+
+if (want('sizes')) {
+  const L = 'sizes';
+  // Every text size and tile size, in every theme, from 320 to 1920 px wide: nothing off screen, no label on two lines,
+  // the table a usable size, and Fit still frames the whole table.
+  const COMBOS = ['normal', 'large', 'larger'].flatMap((text) => ['normal', 'large'].map((tiles) => ({ text, tiles })));
+  /** Like controlsFit, but a control inside a scrolling panel that is itself on screen counts as reachable. */
+  const reach = (page, scope) =>
+    page.evaluate((scope) => {
+      const vw = innerWidth;
+      const vh = innerHeight;
+      const scroller = (e) => {
+        for (let n = e.parentElement; n; n = n.parentElement) {
+          const cs = getComputedStyle(n);
+          if (/(auto|scroll)/.test(cs.overflowY + cs.overflowX) && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1)) return n;
+        }
+        return null;
+      };
+      const inView = (b) => b.left >= -0.5 && b.right <= vw + 0.5 && b.top >= -0.5 && b.bottom <= vh + 0.5;
+      const els = [...document.querySelectorAll(`${scope} :is(button, input, select, label.toggle), ${scope} .popover`)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+      const out = els
+        .filter((e) => {
+          if (inView(e.getBoundingClientRect())) return false;
+          const s = scroller(e);
+          return !(s && s !== document.documentElement && inView(s.getBoundingClientRect()));
+        })
+        .map((e) => e.dataset.testid || e.className);
+      const wrapped = [...document.querySelectorAll(`${scope} :is(.theme-opt, .pop-btn, .turn-btns button, .topbar button, .home-prefs button, .draw-col button, .practice-slot button, .seg button)`)]
+        .filter((e) => {
+          if (!e.getClientRects().length) return false;
+          const box = e.getBoundingClientRect();
+          const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (!n.textContent.trim() || !n.parentElement.getClientRects().length) continue;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            const tops = new Set([...r.getClientRects()].map((q) => Math.round(q.top)));
+            const t = r.getBoundingClientRect();
+            if (tops.size > 1 || t.left < box.left - 0.5 || t.right > box.right + 0.5) return true;
+          }
+          return false;
+        })
+        .map((e) => e.dataset.testid || e.textContent);
+      const board = document.querySelector('[data-testid="board"]')?.getBoundingClientRect();
+      return { n: els.length, out, wrapped, sw: document.documentElement.scrollWidth, board: board ? { w: Math.round(board.width), h: Math.round(board.height) } : null };
+    }, scope);
+  for (const [vw, vh] of [
+    [320, 700],
+    [390, 844],
+    [1440, 900],
+    [1920, 1080],
+  ]) {
+    const phone = vw < 500;
+    const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(BASE);
+    await page.waitForSelector('[data-testid="home"]');
+    const homeBad = [];
+    for (const c of COMBOS)
+      for (const id of THEME_IDS) {
+        await page.evaluate(([c, id]) => (window.__a11y.set({ ...c, shapes: true }), localStorage.setItem('tilewise.theme', id), (document.documentElement.dataset.theme = id)), [c, id]);
+        await page.click('[data-testid="a11y"]');
+        const f = await reach(page, '[data-testid="home"] .home-prefs');
+        if (f.out.length || f.wrapped.length || f.sw > vw) homeBad.push(`${c.text}/${c.tiles}/${id}: ${[...f.out, ...f.wrapped].join(' ')} ${f.sw}px`);
+        if (c.text === 'larger' && c.tiles === 'large' && id === 'classic') await page.screenshot({ path: `${OUT}a11y-sizes-home-larger-${vw}x${vh}.png` });
+        await page.keyboard.press('Escape');
+      }
+    check(homeBad.length === 0, `${L} home ${vw}x${vh}: with the Accessibility panel open, the home controls fit at all 6 size combinations in all 4 themes ${homeBad.join(' | ')}`);
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await stageTurn(page, { rack: ['teal.1.1', 'teal.2.1', 'teal.3.1', 'teal.4.1', 'coral.5.1', 'coral.6.1', 'amber.7.1', 'amber.8.1', 'plum.9.1', 'plum.10.1', 'teal.11.1', 'coral.12.1', 'amber.13.1', 'J.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['plum.4.1', 'coral.4.1', 'amber.4.1'], ['teal.8.1', 'teal.9.1', 'teal.10.1', 'teal.11.2']], melded: true, seed: `sizes-${vw}` });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    const gameBad = [];
+    const boards = [];
+    for (const c of COMBOS) {
+      for (const id of THEME_IDS) {
+        await page.evaluate(([c, id]) => (window.__a11y.set({ ...c, shapes: true }), localStorage.setItem('tilewise.theme', id), (document.documentElement.dataset.theme = id)), [c, id]);
+        await page.waitForTimeout(60);
+        const f = await reach(page, '[data-testid="game"]');
+        if (f.out.length || f.wrapped.length || f.sw > vw) gameBad.push(`${c.text}/${c.tiles}/${id}: ${[...f.out, ...f.wrapped].join(' ')} ${f.sw}px`);
+        // The menu open, with its Accessibility section open too.
+        await page.click('[data-testid="menu"]');
+        await page.click('[data-testid="menu-a11y"]');
+        const m = await reach(page, '[data-testid="game"]');
+        if (m.out.length || m.wrapped.length || m.sw > vw) gameBad.push(`menu ${c.text}/${c.tiles}/${id}: ${[...m.out, ...m.wrapped].join(' ')} ${m.sw}px`);
+        await page.keyboard.press('Escape');
+        if (id === 'classic') boards.push(`${c.text}/${c.tiles} ${f.board.w}x${f.board.h}`);
+        if (id === 'classic' && c.text === 'larger' && c.tiles === 'large') await page.screenshot({ path: `${OUT}a11y-sizes-game-larger-${vw}x${vh}.png` });
+      }
+      // Fit and zoom still work at this size: Fit frames every set without a scrollbar; zoom changes the tile size.
+      await page.click('[data-testid="fit"]');
+      await page.waitForTimeout(80);
+      const fitted = await fitCheck(page);
+      const cw = () => page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
+      const tw0 = await cw();
+      await page.click('[data-testid="zoom-in"]');
+      const tw1 = await cw();
+      await page.click('[data-testid="zoom-out"]');
+      const tw2 = await cw();
+      if (!(fitsNoScroll(fitted) && (tw1 > tw0 || tw0 >= 62) && tw2 < Math.max(tw1, tw0 + 1))) gameBad.push(`fit/zoom ${c.text}/${c.tiles}: ${fitText(fitted)} zoom ${tw0}->${tw1}->${tw2}`);
+    }
+    const minBoard = Math.min(...boards.map((b) => Number(b.split(' ')[1].split('x')[1])));
+    check(gameBad.length === 0, `${L} game ${vw}x${vh}: every control on screen (or in its scrolling panel), no label on two lines, with and without the menu open, at all 6 size combinations in all 4 themes; Fit and zoom work at each ${gameBad.join(' | ')}`);
+    check(minBoard >= (vh >= 840 ? 200 : 150), `${L} game ${vw}x${vh}: the table stays a usable size (${boards.join(', ')})`);
+    // Large tiles really are larger: on the table (by default size) and on the rack.
+    // On a small table (Auto shrinks a big one to fit). The rack's columns fill the dock's width, so where the dock is
+    // the limit (1440 wide) its tiles grow only a little; they must still grow.
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await stageTurn(page, { rack: ['teal.1.1', 'coral.2.1', 'amber.3.1', 'plum.4.1'], table: [['teal.7.1', 'teal.8.1', 'teal.9.1']], melded: true, seed: `sizes-small-${vw}` });
+    const sizesNow = () => page.evaluate(() => ({ rack: document.querySelector('[data-testid="rack"] .tile').getBoundingClientRect().width, table: document.querySelector('[data-testid="board"] .tile').getBoundingClientRect().width }));
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
+    await page.waitForTimeout(400);
+    const small = await sizesNow();
+    await page.evaluate(() => window.__a11y.set({ tiles: 'large' }));
+    await page.waitForTimeout(400);
+    const big = await sizesNow();
+    const root = await page.evaluate(() => [getComputedStyle(document.documentElement).fontSize, (window.__a11y.set({ text: 'larger' }), getComputedStyle(document.documentElement).fontSize)]);
+    check(big.table > small.table * 1.15 && big.rack > small.rack && root[0] === '16px' && root[1] === '20px', `${L} ${vw}x${vh}: large tiles are larger on the table (${small.table.toFixed(0)} -> ${big.table.toFixed(0)}px) and on the rack (${small.rack.toFixed(0)} -> ${big.rack.toFixed(0)}px); Larger text is 125% of the browser's size (${root.join(' -> ')})`);
+    await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal', shapes: false }));
+    check(errors.length === 0, `${L} ${vw}x${vh}: no page errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+  // Remembered per browser and applied before the first paint.
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() =>
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') window.__a11yAtParse = { ...document.documentElement.dataset, app: document.getElementById('root')?.childElementCount ?? -1 };
+    }),
+  );
+  const page = await ctx.newPage();
+  await page.goto(BASE);
+  await page.click('[data-testid="a11y"]');
+  await page.click('[data-testid="a11y-text-larger"]');
+  await page.click('[data-testid="a11y-tiles-large"]');
+  await page.check('[data-testid="a11y-shapes"]');
+  await page.check('[data-testid="a11y-motion"]');
+  await page.screenshot({ path: `${OUT}a11y-settings-home-1440x900.png` });
+  await page.reload();
+  await page.waitForSelector('[data-testid="home"]');
+  const parse = await page.evaluate(() => window.__a11yAtParse);
+  const saved = await page.evaluate(() => ['tilewise.textSize', 'tilewise.tileSize', 'tilewise.shapes', 'tilewise.motion'].map((k) => localStorage.getItem(k)));
+  check(parse?.text === 'larger' && parse.tiles === 'large' && parse.shapes === 'on' && parse.motion === 'reduce' && parse.app === 0 && saved.join() === 'larger,large,1,reduce', `${L}: the settings are saved in this browser and on <html> before the app renders (${JSON.stringify(parse)})`);
+  // Reduce motion forced on: the turn banner fades instead of moving, like the system setting.
+  await openSolo(page, `${BASE}/?seed=motion&speed=fast`);
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  const banner = await page.waitForSelector('[data-testid="turn-banner"]', { timeout: 20000 }).then((b) => b.evaluate((e) => getComputedStyle(e).animationName)).catch(() => null);
+  check(banner === 'turn-banner-fade', `${L}: Reduce motion forced on uses the reduced-motion animations without the system setting (banner: ${banner})`);
+  // Korean: the section and the dialog are translated.
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="lang-ko"]');
+  await page.click('[data-testid="menu-a11y"]');
+  const ko = await page.$eval('[data-testid="a11y-settings"]', (e) => e.textContent);
+  await page.screenshot({ path: `${OUT}a11y-settings-menu-ko-1440x900.png` });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  const koHelp = await page.$eval('[data-testid="keys-dialog"] h2', (e) => e.textContent);
+  await page.screenshot({ path: `${OUT}a11y-keys-help-ko-1440x900.png` });
+  await page.keyboard.press('Escape');
+  check(/모양 표시 크게/.test(ko) && /글자 크기/.test(ko) && /움직임 줄이기/.test(ko) && koHelp === '키보드 단축키', `${L}: in Korean the Accessibility section and the shortcuts are translated ("${koHelp}")`);
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="lang-en"]');
+  await ctx.close();
+  // Korean at phone size, largest text and tiles: home with the panel, and the game.
+  const kctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await kctx.addInitScript(() => {
+    localStorage.setItem('tilewise.textSize', 'larger');
+    localStorage.setItem('tilewise.tileSize', 'large');
+    localStorage.setItem('tilewise.shapes', '1');
+  });
+  const kp = await kctx.newPage();
+  await kp.goto(BASE);
+  await kp.click('[data-testid="a11y"]');
+  const kfit = await controlsFit(kp, '[data-testid="home"] .home-prefs');
+  await kp.screenshot({ path: `${OUT}a11y-settings-home-ko-390x844.png` });
+  check(kfit.out.length === 0 && kfit.wrapped.length === 0 && kfit.sw <= 390, `${L}: Korean at 390px with the largest text: the Accessibility panel fits (${kfit.n} controls)`);
+  await kctx.close();
+}
+
+if (want('axtree')) {
+  const L = 'axtree';
+  /*
+   * An automated rule check without a new dependency: Chrome's own accessibility tree (CDP Accessibility domain) and
+   * the DOM. Rules: every control and option has an accessible name; listbox options carry aria-selected; every
+   * aria-labelledby / aria-describedby / aria-controls points at an element that exists; ids are unique; no positive
+   * tabindex; every image-like element is named or hidden.
+   */
+  const audit = async (page) => {
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    await cdp.detach();
+    const ROLES = new Set(['button', 'checkbox', 'radio', 'option', 'link', 'textbox', 'combobox', 'listbox', 'menuitem', 'switch', 'slider', 'spinbutton', 'tab', 'dialog', 'group', 'radiogroup']);
+    const unnamed = nodes
+      .filter((n) => !n.ignored && ROLES.has(n.role?.value) && !(n.name?.value ?? '').trim())
+      // A group or radiogroup without a name is only a wrapper; the others must be named.
+      .filter((n) => !['group'].includes(n.role.value))
+      .map((n) => `${n.role.value}#${n.backendDOMNodeId}`);
+    const dom = await page.evaluate(() => {
+      const ids = [...document.querySelectorAll('[id]')].map((e) => e.id);
+      const dup = ids.filter((id, i) => ids.indexOf(id) !== i);
+      const refs = [...document.querySelectorAll('[aria-labelledby], [aria-describedby], [aria-controls]')].flatMap((e) =>
+        ['aria-labelledby', 'aria-describedby', 'aria-controls'].flatMap((a) => (e.getAttribute(a) ?? '').split(/\s+/).filter(Boolean).filter((id) => !document.getElementById(id)).map((id) => `${a}=${id}`)),
+      );
+      const positive = [...document.querySelectorAll('[tabindex]')].filter((e) => Number(e.getAttribute('tabindex')) > 0).length;
+      const options = [...document.querySelectorAll('[role="option"]')].filter((e) => !e.hasAttribute('aria-selected')).length;
+      const svgs = [...document.querySelectorAll('svg')].filter((s) => s.getAttribute('aria-hidden') !== 'true' && !s.closest('[aria-hidden="true"]') && !s.getAttribute('aria-label') && !s.querySelector('title')).length;
+      return { dup, refs, positive, options, svgs };
+    });
+    return { unnamed, ...dom, nodes: nodes.length };
+  };
+  const ok = (a) => a.unnamed.length === 0 && a.dup.length === 0 && a.refs.length === 0 && a.positive === 0 && a.options === 0 && a.svgs === 0;
+  const text = (a) => `${a.nodes} nodes${a.unnamed.length ? `; unnamed ${a.unnamed.slice(0, 6).join(' ')}` : ''}${a.dup.length ? `; duplicate ids ${a.dup.join(' ')}` : ''}${a.refs.length ? `; broken refs ${a.refs.join(' ')}` : ''}${a.positive ? `; ${a.positive} positive tabindex` : ''}${a.options ? `; ${a.options} options without aria-selected` : ''}${a.svgs ? `; ${a.svgs} unnamed svgs` : ''}`;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const screens = [];
+  await page.goto(BASE);
+  await page.waitForSelector('[data-testid="home"]');
+  screens.push(['home', await audit(page)]);
+  await page.click('[data-testid="a11y"]');
+  screens.push(['home accessibility panel', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="theme"]');
+  screens.push(['home theme picker', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['coral.7.1', 'plum.7.1']], melded: true, seed: 'axtree' });
+  screens.push(['game', await audit(page)]);
+  await page.click('[data-testid="menu"]');
+  await page.click('[data-testid="menu-a11y"]');
+  screens.push(['game menu', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="hint"]');
+  await page.waitForSelector('[data-testid="hint-text"]');
+  screens.push(['game hint', await audit(page)]);
+  await page.click('[data-testid="practice-toggle"]');
+  screens.push(['game practice', await audit(page)]);
+  await page.keyboard.press('?');
+  await page.waitForSelector('[data-testid="keys-dialog"]');
+  screens.push(['shortcuts', await audit(page)]);
+  await page.keyboard.press('Escape');
+  await page.click('[data-testid="log-open"]');
+  screens.push(['game log', await audit(page)]);
+  await page.click('[data-testid="log-close"]');
+  await page.goto(BASE);
+  await page.click('[data-testid="tutorial"]');
+  await page.waitForSelector('[data-testid="tutorial-screen"]');
+  screens.push(['tutorial', await audit(page)]);
+  for (const [name, a] of screens) check(ok(a), `${L} ${name}: Chrome's accessibility tree and the DOM pass the rule check (${text(a)})`);
+  await page.close();
 }
 
 await browser.close();

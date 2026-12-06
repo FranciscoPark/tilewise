@@ -56,6 +56,29 @@ export interface LogEntry {
   tiles: number;
 }
 
+/**
+ * One finished turn, kept for the post-game review: what the mover held and
+ * the table it left. Only ever sent to the mover themselves (see reviewFor).
+ */
+export interface TurnRecord {
+  turn: number;
+  seat: number;
+  kind: LogKind;
+  /** Rack tiles the turn put on the table. */
+  tiles: number;
+  /** The mover's rack at the start of the turn. */
+  rack: TileId[];
+  /** Whether the mover had made the opening meld before this turn. */
+  melded: boolean;
+  /** Every player's tile count at the start of the turn (public: the player cards show it). */
+  counts: number[];
+  /** Committed table after the turn; absent when the turn left it unchanged (a draw, pass or timeout). */
+  table?: TileId[][];
+  pos?: Cell[];
+  /** The table at the start of the turn, only when it is not the one the records before left (a staged position). */
+  start?: { table: TileId[][]; pos: Cell[] };
+}
+
 export interface Standing {
   seat: number;
   name: string;
@@ -100,6 +123,8 @@ export interface GameState {
   errorCode?: ErrorCode | null;
   errorParams?: Record<string, number> | null;
   log: LogEntry[];
+  /** Every finished turn with the mover's rack (post-game review; absent in states saved before it existed). */
+  turns?: TurnRecord[];
   result: GameResult | null;
   /**
    * The last committed play: who, which global turn, and every tile it put
@@ -169,6 +194,8 @@ export type Action =
   | { type: 'moveMany'; tiles: TileId[]; to: DropTarget }
   | { type: 'moveSet'; set: number; to: Cell }
   | { type: 'setWorking'; working: WorkingInput }
+  /** Take over a sketched arrangement (practice mode) as the turn so far: checked by sketchIssue, one undoable step. */
+  | { type: 'applyWorking'; working: Working }
   | { type: 'undoTurn' }
   /** Step undo / redo of the current player's last edit this turn. */
   | { type: 'undoStep' }
@@ -247,6 +274,7 @@ export function createGame(opts: NewGameOptions): GameState {
     phase: 'playing',
     error: null,
     log: [],
+    turns: [],
     result: null,
   };
 }
@@ -354,6 +382,30 @@ export function checkTurn(state: GameState, working: WorkingInput = state.workin
   return { ok: true, played, meldPoints, sets };
 }
 
+/**
+ * Can a sketched working copy (practice mode) become the real turn so far? It
+ * must hold the same tiles as checkTurn demands (layout, tiles-mismatch,
+ * table-to-rack), and before the opening meld leave the turn-start sets as they
+ * were (touch-before-meld). Invalid sets and an unfinished meld are allowed: the
+ * turn is not over, and End turn still runs the full checkTurn.
+ */
+export function sketchIssue(state: GameState, working: Working): { code: TurnIssueCode; error: string } | null {
+  const c = checkTurn(state, working);
+  if (c.code === 'layout' || c.code === 'tiles-mismatch' || c.code === 'table-to-rack') return { code: c.code, error: c.error! };
+  if (!state.players[state.current].hasMelded) {
+    const startTable = new Set(state.table.flat());
+    const startKeys = new Map<string, number>();
+    for (const s of state.table) startKeys.set(setKey(s), (startKeys.get(setKey(s)) ?? 0) + 1);
+    for (const s of working.table) {
+      if (!s.some((t) => startTable.has(t))) continue;
+      const left = startKeys.get(setKey(s)) ?? 0;
+      if (!left) return { code: 'touch-before-meld', error: 'Before your initial meld you may not touch tiles on the table' };
+      startKeys.set(setKey(s), left - 1);
+    }
+  }
+  return null;
+}
+
 export function isTableValid(table: readonly TileId[][], rules: RuleSet): boolean {
   return table.every((s) => analyzeSet(s, rules).valid);
 }
@@ -388,6 +440,32 @@ export function placeWorking(w: WorkingInput, prev: TableLayout): Working {
 function pushLog(state: GameState, entry: Omit<LogEntry, 'turn' | 'seat'>): LogEntry[] {
   const log = [...state.log, { turn: state.turn, seat: state.current, ...entry }];
   return log.length > LOG_LIMIT ? log.slice(log.length - LOG_LIMIT) : log;
+}
+
+function pushTurn(state: GameState, kind: LogKind, tiles: number, after?: { table: TileId[][]; pos: Cell[] }): TurnRecord[] {
+  const p = state.players[state.current];
+  const prev = state.turns ?? [];
+  let left: TileId[][] = [];
+  for (let i = prev.length - 1; i >= 0; i--) {
+    if (prev[i].table) {
+      left = prev[i].table!;
+      break;
+    }
+  }
+  const staged = left.map(setKey).join('|') !== state.table.map(setKey).join('|');
+  const rec: TurnRecord = {
+    turn: state.turn,
+    seat: state.current,
+    kind,
+    tiles,
+    rack: [...p.rack],
+    melded: p.hasMelded,
+    counts: state.players.map((x) => x.rack.length),
+    ...(after ? { table: after.table, pos: after.pos } : {}),
+    ...(staged ? { start: { table: state.table, pos: state.tablePos } } : {}),
+  };
+  const turns = [...prev, rec];
+  return turns.length > LOG_LIMIT ? turns.slice(turns.length - LOG_LIMIT) : turns;
 }
 
 function advance(state: GameState): GameState {
@@ -463,6 +541,7 @@ function drawAndPass(state: GameState, kind: 'draw' | 'timeout', elapsedMs?: num
   const pool = state.pool.slice(0, state.pool.length - take);
   const players = state.players.map((p, i) => (i === state.current ? { ...p, rack: [...player.rack, ...drawn] } : p));
   const passes = take === 0 ? state.passesWithEmptyPool + 1 : 0;
+  const logKind = take === 0 ? (kind === 'timeout' ? 'timeout' : 'pass') : kind;
   let next: GameState = {
     ...state,
     clock: chargeClock(state, elapsedMs),
@@ -470,7 +549,8 @@ function drawAndPass(state: GameState, kind: 'draw' | 'timeout', elapsedMs?: num
     pool,
     working: freshWorking(state, players[state.current].rack),
     passesWithEmptyPool: passes,
-    log: pushLog(state, { kind: take === 0 ? (kind === 'timeout' ? 'timeout' : 'pass') : kind, tiles: take }),
+    log: pushLog(state, { kind: logKind, tiles: take }),
+    turns: pushTurn(state, logKind, 0),
   };
   if (passes >= state.players.length) return finish(next, 'blocked');
   return advance(next);
@@ -684,6 +764,11 @@ export function reducer(state: GameState, action: Action): GameState {
       return recordStep(state, moveWholeSet(state, action.set, action.to));
     case 'setWorking':
       return { ...accept(state, placeWorking(action.working, state.working)), undo: undefined };
+    case 'applyWorking': {
+      const issue = sketchIssue(state, action.working);
+      if (issue) return reject(state, issue.code, issue.error);
+      return recordStep(state, accept(state, placeWorking(action.working, state.working)));
+    }
     case 'undoTurn':
       // A full reset; it is itself one undoable step.
       return recordStep(state, accept(state, freshWorking(state, state.players[state.current].rack)));
@@ -739,6 +824,7 @@ export function reducer(state: GameState, action: Action): GameState {
         clock: chargeClock(state, action.elapsedMs),
         passesWithEmptyPool: 0,
         log: pushLog(state, { kind: firstMeld ? 'meld' : 'play', tiles: check.played.length }),
+        turns: pushTurn(state, firstMeld ? 'meld' : 'play', check.played.length, { table, pos: tablePos }),
       };
       if (state.working.rack.length === 0) return finish(next, 'out');
       return advance(next);

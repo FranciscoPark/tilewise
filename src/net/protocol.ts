@@ -10,6 +10,8 @@
  * DOM-free: imported by the Node server and by the browser client.
  */
 import type { BotLevel, GameResult, GameState, LastMove, LogEntry, UndoHistory, Working } from '../engine/game.ts';
+import type { Hint } from '../engine/hint.ts';
+import type { GameReview } from '../engine/review.ts';
 import { type Cell, layoutIssue } from '../engine/layout.ts';
 import type { RuleSet } from '../engine/rules.ts';
 import type { RoundRecord } from '../engine/scores.ts';
@@ -54,6 +56,14 @@ export interface PublicGame {
 }
 
 const clonePos = (pos: readonly Cell[]) => pos.map((p) => ({ r: p.r, c: p.c }));
+
+/**
+ * What a spectator sees: the public part of the state only. Built without any
+ * seat, so no rack can end up in it (myRack is empty, mySeat is -1).
+ */
+export function spectatorView(state: GameState): PublicGame {
+  return publicView(state, -1);
+}
 
 export function publicView(state: GameState, seat: number): PublicGame {
   const mine = state.players[seat];
@@ -163,6 +173,12 @@ export interface RoomConfig {
   deal16: boolean;
   /** Chess clock instead of the per-turn timer, or null. */
   clock: { bankSec: number; incrementSec: number } | null;
+  /** People without a seat may watch (default on). The host can change it at any time. */
+  spectators: boolean;
+  /** Emotes in this room (default on). */
+  emotes: boolean;
+  /** Spectators may send emotes too (default on). */
+  spectatorEmotes: boolean;
 }
 
 export type SeatKind = 'human' | 'bot' | 'open';
@@ -200,12 +216,30 @@ export interface RoomView {
   round: number;
   /** Finished rounds in this room: the running scoreboard. */
   history: RoundRecord[];
+  /**
+   * The viewer's hints this round: how many are left, and the one they asked
+   * for on their current turn (so it shows again after a reload). Counted by the server.
+   */
+  hints: { left: number; hint: Hint | null };
+  /** Spectators connected now (`me`: the viewer). Absent from rooms of older servers. */
+  watchers?: WatcherView[];
+  /** Seats a spectator can take now: open lobby seats, or computer seats between rounds. */
+  freeSeats?: number;
 }
 
-/** Preset reactions: emojis shown as they are, phrases translated on each client. No free text. */
-export const REACTION_EMOJI = ['👍', '👏', '😄', '😮', '😅', '🤔', '🎉', '😬'];
-export const REACTION_PHRASES = ['nice', 'gg', 'thinking', 'hurry', 'oops', 'wow'];
-export const REACTIONS = [...REACTION_EMOJI, ...REACTION_PHRASES];
+export interface WatcherView {
+  id: number;
+  name: string;
+  me: boolean;
+}
+
+/** Most spectators one room takes. */
+export const WATCHERS_MAX = 8;
+
+/** Emotes: a fixed set, each an icon plus a short label translated on each client. No free text. */
+export const REACTIONS = ['nice', 'wow', 'oops', 'thinking', 'hurry', 'thanks', 'gg'] as const;
+export type ReactionId = (typeof REACTIONS)[number];
+export const isReaction = (id: unknown): id is ReactionId => typeof id === 'string' && (REACTIONS as readonly string[]).includes(id);
 
 /** Error codes the server sends; each client turns them into its own language. */
 export type ErrorCode =
@@ -226,7 +260,13 @@ export type ErrorCode =
   | 'pin'
   | 'rate-pin'
   | 'rate-create'
-  | 'rate-react';
+  | 'rate-react'
+  | 'no-hints'
+  | 'watching'
+  | 'watch-full'
+  | 'watch-off'
+  | 'emotes-off'
+  | 'no-seat';
 
 export type ClientMsg =
   | { t: 'create'; name: string }
@@ -246,17 +286,41 @@ export type ClientMsg =
   /** Take back a seat the computer is playing (effective at the seat's next turn). */
   | { t: 'reclaim' }
   | { t: 'react'; id: string }
+  /** Watch the room without a seat (a returning spectator sends `join` with its token instead). */
+  | { t: 'watch'; room: string; name: string }
+  /** Spectator: take a free seat (lobby, or a computer seat between rounds). */
+  | { t: 'sit' }
+  /** Host: send a spectator away. */
+  | { t: 'removeWatcher'; id: number }
+  /** A hint for the viewer's current turn (counts against their hints unless they already got one this turn). */
+  | { t: 'hint'; turn: number }
+  /** The finished round's review (the viewer's own racks only). */
+  | { t: 'review' }
   | { t: 'leave' };
 
 export type ServerMsg =
+  /** `seat` is -1 (and `pin` empty) for a spectator. */
   | { t: 'joined'; room: string; seat: number; token: string; pin: string }
   | { t: 'room'; room: RoomView }
   /** Live preview of the active player's table while they rearrange it. */
   | { t: 'live'; turn: number; seat: number; table: TileId[][]; pos: Cell[] }
   /** A preset reaction from a seat (`n` increases, so a repeat still shows). */
   | { t: 'react'; seat: number; id: string; n: number }
+  /** An emote from a spectator (`watcher` is its id in RoomView.watchers). */
+  | { t: 'watchReact'; watcher: number; name: string; id: string; n: number }
+  /** Answer to `review`: only after the round is over, and only to the asking player. */
+  | { t: 'review'; review: GameReview }
   /** `message` is English (logs, old clients); clients translate `code` (+ `params`). */
   | { t: 'error'; message: string; code?: ErrorCode; params?: Record<string, string | number> };
 
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const NAME_MAX = 16;
+
+/*
+ * Keep-alive, kept apart from ClientMsg/ServerMsg: browsers cannot see
+ * WebSocket ping frames, so the client sends { t: 'ping' } now and then (and
+ * whenever the page wakes up or the network comes back) and treats a missing
+ * pong as a dead connection. The server answers it without touching any room.
+ */
+export type PingMsg = { t: 'ping'; n: number };
+export type PongMsg = { t: 'pong'; n: number };
