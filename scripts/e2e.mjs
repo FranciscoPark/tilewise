@@ -2021,7 +2021,8 @@ async function cardColours(vw, vh, phone) {
       const all = [...s.pool, ...s.players.flatMap((p) => p.rack)];
       const racks = [all.splice(0, mine), all.splice(0, 9), all.splice(0, opp2), all.splice(0, 9)];
       const players = s.players.map((p, i) => ({ ...p, rack: racks[i] }));
-      T.replace({ ...s, players, pool: all, current: 0, table: [], tablePos: [], working: { table: [], rack: [...racks[0]], pos: [] }, error: null });
+      // A new turn number: a computer move already scheduled for the old turn is dropped instead of playing ours.
+      T.replace({ ...s, players, pool: all, current: 0, turn: s.turn + 1, table: [], tablePos: [], working: { table: [], rack: [...racks[0]], pos: [] }, error: null });
     }, [mine, opp2]);
   const look = (sel) =>
     page.$eval(sel, (e) => {
