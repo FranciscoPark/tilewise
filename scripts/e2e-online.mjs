@@ -772,7 +772,7 @@ async function spectateSection() {
     for (const f of sam.frames) {
       const m = JSON.parse(f);
       if (m.t === 'joined') continue; // Sam's own spectator token (seat -1, empty PIN)
-      if (/"(pool|seed|rng|working|rack|pin)"\s*:/.test(f)) bad++;
+      if (/"(pool|seed|rng|botKey|working|rack|pin)"\s*:/.test(f)) bad++;
       if (m.t === 'room' && m.room.game?.myRack?.length) myRack++;
       for (const id of f.match(TILE_RE) ?? []) if (racks.has(id)) leaked++;
     }
@@ -1334,7 +1334,7 @@ for (const p of [ana, ben, cy]) {
   let forbidden = 0;
   const leaked = new Set();
   for (const f of p.frames) {
-    if (/"(pool|seed|rng|working)"\s*:/.test(f)) forbidden++;
+    if (/"(pool|seed|rng|botKey|working)"\s*:/.test(f)) forbidden++;
     const m = JSON.parse(f);
     if (m.t === 'room' && m.room.game?.result) continue; // racks are revealed at the end
     for (const id of f.match(TILE_RE) ?? []) if (othersFinal.has(id) && !shownOnTable.has(id)) leaks++, leaked.add(id);
@@ -1426,7 +1426,9 @@ for (const p of [ana, ben, cy]) {
   for (let i = 0; i < 200 && !SEED; i++) {
     const g = E.createGame({ seed: `cmp-${i}-1`, turnTimeLimit: 0, players: [{ name: 'A', isBot: false }, { name: 'B', isBot: false }] });
     const plan = E.planBotTurn(g);
-    if (plan && plan.table.length >= 2 && plan.table.every((x) => x.length <= 5)) (SEED = `cmp-${i}`), (deal = { mover: g.current, sets: plan.table.map((x) => E.analyzeSet(x, g.rules).ordered ?? x) });
+    // No joker in the opening: its value label can stick out past a phone-width board (a known layout limit),
+    // which this section does not test; it checks compaction and the banner.
+    if (plan && plan.table.length >= 2 && plan.table.every((x) => x.length <= 5) && !plan.table.flat().some((t) => t.startsWith('J.'))) (SEED = `cmp-${i}`), (deal = { mover: g.current, sets: plan.table.map((x) => E.analyzeSet(x, g.rules).ordered ?? x) });
   }
   check(!!SEED, `found a seed whose first mover can meld (${SEED}: seat ${deal?.mover} plays ${deal?.sets.map((x) => x.length).join('+')} tiles)`);
   const host2 = spawn(process.execPath, ['server/main.ts'], { env: { ...process.env, PORT: String(PORT2), TILEWISE_SEED: SEED, TILEWISE_DATA_DIR: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });

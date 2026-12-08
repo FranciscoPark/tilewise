@@ -56,7 +56,8 @@ describe('hints', () => {
     expect(v.players[1].rack).toHaveLength(2);
     expect(v.players[1].rack).not.toContain(t('teal', 8));
     expect(v.pool).not.toContain(t('plum', 1));
-    expect(v.seed).toBe(0);
+    expect(v.botKey).toBe('');
+    expect(a.botKey).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('is always a legal move or none, over many real positions', () => {

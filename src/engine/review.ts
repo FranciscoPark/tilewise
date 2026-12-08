@@ -93,10 +93,9 @@ export function reviewState(review: GameReview, step: ReviewStep): GameState | n
     score: 0,
   }));
   return {
-    version: 1,
+    version: 2,
     rules: review.rules,
-    seed: 0,
-    rng: 0,
+    botKey: '',
     players,
     // The search never looks at the pool.
     pool: [],
