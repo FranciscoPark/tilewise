@@ -953,12 +953,13 @@ async function crowded(page, label, file) {
   });
   check(framed.out === 0 || framed.n === 0, `${label}: Fit frames all ${framed.n} sets (${framed.out} outside)`);
   // Still usable: drop a rack tile on a free cell below the sets, then take it back.
-  const layout = await page.evaluate(() => window.__tilewise.getState().working.pos);
-  const lastRow = Math.max(...layout.map((p) => p.r));
+  // The first free cell with room on both sides, wherever the seeded deal left one (not a fixed row
+  // under the lowest set: near the board's bottom edge the drag auto-scrolls and the drop moves a row).
+  const spot = await freeSpot(page, 1);
   const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
-  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, lastRow + 1, 0);
+  await dragToCell(page, `[data-testid="rack"] [data-tile="${id}"]`, spot.r, spot.c);
   const placed = (await tableSets(page)).find((s) => s.tiles.includes(id));
-  check(placed?.pos === `${lastRow + 1}-0`, `${label}: a tile dropped on a free cell of the crowded table lands there (${placed?.pos})`);
+  check(placed?.pos === `${spot.r}-${spot.c}`, `${label}: a tile dropped on a free cell of the crowded table lands there (${placed?.pos})`);
   await page.click('[data-testid="undo"]');
   // Zoom still works.
   const tw0 = await page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
@@ -966,7 +967,7 @@ async function crowded(page, label, file) {
   const tw1 = await page.$eval('[data-testid="table-grid"]', (e) => Number(e.dataset.cw));
   check(tw1 > tw0, `${label}: zoom in enlarges the table cells (${tw0} -> ${tw1}px)`);
 }
-if (want('core')) {
+if (want('core') || want('crowded')) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await crowded(page, 'crowded 1280x720', '6p-crowded-1280x720');
   await checkLayout(page, 'crowded 1280x720', 6, 1280, 720);
@@ -1166,8 +1167,15 @@ async function followDemo(page) {
       return g.length ? g : null;
     }, null, { timeout: 15000 })
     .then((h) => h.jsonValue(), () => []);
-  await page.waitForTimeout(900);
-  const anim = await page.$eval('[data-testid="board"] [data-glow="true"] .tile', (e) => ({ name: getComputedStyle(e).animationName, delay: getComputedStyle(e).animationDelay, shadow: getComputedStyle(e).boxShadow })).catch(() => null);
+  // Catch the glow while it is lit rather than at one fixed moment: the next computer move re-renders the
+  // board after its think time, which depends on the game's computer-player key.
+  const readGlow = () => page.$eval('[data-testid="board"] [data-glow="true"] .tile', (e) => ({ name: getComputedStyle(e).animationName, delay: getComputedStyle(e).animationDelay, shadow: getComputedStyle(e).boxShadow })).catch(() => null);
+  const anim = await page
+    .waitForFunction(() => {
+      const e = document.querySelector('[data-testid="board"] [data-glow="true"] .tile');
+      return e && getComputedStyle(e).boxShadow.includes('255, 214, 102');
+    }, null, { timeout: 3000, polling: 50 })
+    .then(readGlow, readGlow);
   await page.screenshot({ path: `${OUT}feature-glow-1280x720.png` });
   check(glow.length === 6 && anim?.name === 'settle-glow' && anim.delay === '0.34s' && anim.shadow.includes('255, 214, 102'), `${L}: Ada's 6 new tiles glow (after a 0.34 s settle delay) for everyone (${glow.join(' ')}; ${anim?.name} ${anim?.delay})`);
   const gone = await page.waitForFunction(() => !document.querySelector('[data-testid="board"] [data-glow="true"]'), null, { timeout: 6000 }).then(() => true, () => false);
@@ -2441,8 +2449,9 @@ if (want('review')) {
 }
 
 /** The first visible table spot with room for `len` tiles and an empty cell on each side (and the rows around it free). */
-const freeSpot = (page, len) =>
-  page.evaluate((len) => {
+/** The first table cell (row by row) where `len` tiles fit with an empty cell on both sides. */
+function freeSpot(page, len) {
+  return page.evaluate((len) => {
     const g = document.querySelector('[data-testid="table-grid"]');
     const taken = new Set();
     for (const s of document.querySelectorAll('[data-testid="board"] [data-testid="set"]')) {
@@ -2460,6 +2469,7 @@ const freeSpot = (page, len) =>
       }
     return null;
   }, len);
+}
 
 if (want('tutorial')) {
   const L = 'tutorial';
