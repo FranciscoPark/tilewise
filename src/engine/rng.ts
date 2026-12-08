@@ -211,23 +211,11 @@ export function chachaSource(key: Uint8Array): RandomSource {
   };
 }
 
-/** A seed as the text that is hashed: numbers and strings alike, so `?seed=7` and `seed: 7` deal the same. */
-export const seedText = (seed: number | string) => String(seed);
-
 /**
  * Deterministic source for an explicit seed. `purpose` separates independent
- * streams from one seed (the deal, the computer players' key).
+ * streams from one seed (the deal, the computer players' key). Numbers and
+ * strings hash alike, so `?seed=7` and `seed: 7` deal the same.
  */
 export function seededSource(seed: number | string, purpose: string): RandomSource {
-  return chachaSource(sha256(`tilewise/v2/${purpose}\u0000${seedText(seed)}`));
-}
-
-/**
- * The FNV-1a 32-bit hash games used before version 2 (kept for tests that show
- * why it was replaced: different seeds collided on the same deal).
- */
-export function legacySeed32(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) h = Math.imul(h ^ input.charCodeAt(i), 16777619);
-  return h >>> 0;
+  return chachaSource(sha256(`tilewise/v2/${purpose}\u0000${String(seed)}`));
 }

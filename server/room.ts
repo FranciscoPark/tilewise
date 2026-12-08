@@ -796,7 +796,7 @@ export class Room {
     room.host = room.seats[snap.host] ?? null;
     const migrated = migrateSnapshot(snap);
     room.config = { ...DEFAULT_CONFIG, ...migrated.config };
-    room.state = migrated.state as GameState | null;
+    room.state = migrated.state;
     room.round = snap.round;
     room.history = snap.history ?? [];
     room.turnKey = snap.turnKey;
@@ -910,7 +910,8 @@ export class Room {
  *            is already shuffled and plays out as dealt) and the computer
  *            players get a fresh secret key from `freshKey` (node:crypto).
  */
-export function migrateSnapshot(snap: RoomSnapshot, freshKey: () => string = secretKey): RoomSnapshot {
+export function migrateSnapshot(snap: RoomSnapshot, freshKey: () => string = secretKey): RoomSnapshot & { state: GameState | null } {
+  if (snap.v === SNAPSHOT_VERSION) return snap as RoomSnapshot & { state: GameState | null };
   let out = snap;
   if (out.v === 1) {
     const config = { ...out.config, botLevels: (out.config?.botLevels ?? DEFAULT_CONFIG.botLevels).map((l) => migrateLegacyLevel(l)) };
@@ -927,8 +928,7 @@ export function migrateSnapshot(snap: RoomSnapshot, freshKey: () => string = sec
       : null;
     out = { ...out, v: 2, config, state };
   }
-  if (out.v === 2) out = { ...out, v: 3, state: out.state ? migrateGameState(out.state, freshKey) : null };
-  return out;
+  return { ...out, v: SNAPSHOT_VERSION, state: out.state ? migrateGameState(out.state, freshKey) : null };
 }
 
 /* ==================================================================== manager */
@@ -1023,6 +1023,8 @@ export class RoomManager {
       try {
         const room = Room.restore(snap, this.opts, now);
         this.track(room);
+        // A migrated room is written back at once, so the old seed leaves the disk and the new key sticks.
+        if (snap.v !== SNAPSHOT_VERSION) room.onChange?.();
         this.scheduleExpiry(room, snap.lastActive + this.idleTtlMs - now);
         restored++;
       } catch (e) {

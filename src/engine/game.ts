@@ -269,6 +269,7 @@ export function createGame(opts: NewGameOptions): GameState {
   }
   const seeded = opts.seed !== undefined && opts.seed !== '';
   if (!seeded && !opts.random) throw new Error('createGame needs a seed or a random source');
+  if (seeded && opts.random) throw new Error('createGame takes a seed or a random source, not both');
   // One stream deals the tiles and picks the first seat; the computer players get their own key.
   const src = seeded ? seededSource(opts.seed!, 'deal') : opts.random!;
   const botKey = randomHex(seeded ? seededSource(opts.seed!, 'bot') : opts.random!);

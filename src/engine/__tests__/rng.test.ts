@@ -2,7 +2,7 @@ import { createHash, randomFillSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { botRandom } from '../levels.ts';
 import { type GameStateV1, GAME_STATE_VERSION, createGame, migrateGameState, reducer } from '../game.ts';
-import { type RandomSource, bufferedSource, chacha20Block, legacySeed32, randomBelow, randomHex, seededSource, sha256, shuffle, toHex, utf8 } from '../rng.ts';
+import { type RandomSource, bufferedSource, chacha20Block, randomBelow, randomHex, seededSource, sha256, shuffle, toHex, utf8 } from '../rng.ts';
 import { createTileSet } from '../tiles.ts';
 import { STANDARD_RULES } from '../rules.ts';
 
@@ -182,6 +182,7 @@ describe('unseeded games', () => {
   it('need an injected random source (the engine never falls back to the clock)', () => {
     expect(() => createGame({ players: players(2) })).toThrow(/seed or a random source/);
     expect(() => createGame({ players: players(2), seed: '' })).toThrow(/seed or a random source/);
+    expect(() => createGame({ players: players(2), seed: 0, random: crypto() })).toThrow(/not both/);
   });
 
   it('deal differently every time and keep no seed in the state', () => {
@@ -265,6 +266,13 @@ const GOLDEN = {
   poolTop: ['plum.9.1', 'coral.6.1', 'coral.7.1'],
   botKey: '8707f23afc409dcd',
 };
+
+/** The FNV-1a 32-bit hash that squeezed every seed before version 2. */
+function legacySeed32(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) h = Math.imul(h ^ input.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
 
 /** The deal pipeline before version 2 (mulberry32 + float index), for the collision test only. */
 function legacyDeck(seed: number): string[] {

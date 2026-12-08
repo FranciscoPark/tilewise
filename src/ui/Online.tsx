@@ -68,8 +68,9 @@ interface Connection {
  * Reconnect timing (ms). Browser checks shrink it through window.__TILEWISE_NET__;
  * players always get these values.
  */
-/** Key for this browser's Auto (autoplay) choices; the server's computer-player key never reaches a client. */
-const AUTO_KEY = randomHex(browserRandom);
+/** Key for this browser's Auto (autoplay) choices, made on first use; the server's computer-player key never reaches a client. */
+let autoKey = '';
+const getAutoKey = () => (autoKey ||= randomHex(browserRandom));
 
 const NET = { pingEvery: 10000, pongWithin: 5000, connectWithin: 8000, maxBackoff: 5000, giveUpAfter: 45000 };
 function netTiming(): typeof NET {
@@ -796,7 +797,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   useEffect(() => {
     if (!myTurn || !autopilot || pending || botHasMySeat || offline) return;
     // The client never has the server's key; Auto's own choices use a key made in this browser.
-    const state = { ...localState(view), botKey: AUTO_KEY };
+    const state = { ...localState(view), botKey: getAutoKey() };
     const plan = planTurn(state, SUBSTITUTE_LEVEL, { poolCount: view.poolCount });
     const actions: Action[] = plan ? [{ type: 'setWorking', working: plan }, { type: 'endTurn' }] : [{ type: 'draw' }];
     // No timer: no limit. With a turn timer or a chess clock, an empty bank still caps the pause (0 would mean no limit).

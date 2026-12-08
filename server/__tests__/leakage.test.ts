@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -263,6 +263,12 @@ describe('snapshot migration', () => {
       expect(room).toBeDefined();
       expect(room.state!.version).toBe(GAME_STATE_VERSION);
       expect(room.state!.botKey).toMatch(/^[0-9a-f]{64}$/);
+      // Written back as v3 straight away (debounce 0), with the same key.
+      m.flush();
+      const saved = JSON.parse(readFileSync(join(dir, 'rooms', `${snap.code}.json`), 'utf8'));
+      expect(saved.v).toBe(SNAPSHOT_VERSION);
+      expect(saved.state.botKey).toBe(room.state!.botKey);
+      expect(saved.state.seed).toBeUndefined();
       m.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
