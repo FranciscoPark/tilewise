@@ -772,7 +772,7 @@ async function spectateSection() {
     for (const f of sam.frames) {
       const m = JSON.parse(f);
       if (m.t === 'joined') continue; // Sam's own spectator token (seat -1, empty PIN)
-      if (/"(pool|seed|rng|working|rack|pin)"\s*:/.test(f)) bad++;
+      if (/"(pool|seed|rng|botKey|working|rack|pin)"\s*:/.test(f)) bad++;
       if (m.t === 'room' && m.room.game?.myRack?.length) myRack++;
       for (const id of f.match(TILE_RE) ?? []) if (racks.has(id)) leaked++;
     }
@@ -1334,7 +1334,7 @@ for (const p of [ana, ben, cy]) {
   let forbidden = 0;
   const leaked = new Set();
   for (const f of p.frames) {
-    if (/"(pool|seed|rng|working)"\s*:/.test(f)) forbidden++;
+    if (/"(pool|seed|rng|botKey|working)"\s*:/.test(f)) forbidden++;
     const m = JSON.parse(f);
     if (m.t === 'room' && m.room.game?.result) continue; // racks are revealed at the end
     for (const id of f.match(TILE_RE) ?? []) if (othersFinal.has(id) && !shownOnTable.has(id)) leaks++, leaked.add(id);

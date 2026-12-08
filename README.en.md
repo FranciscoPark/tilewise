@@ -150,7 +150,7 @@ There are four levels, from weakest to strongest.
 - **Think time.** Every computer player pauses for about 1 to 3 seconds before it moves, a little longer for bigger moves, and never past the turn timer or the chess-clock bank. Strength does not depend on the pause. In solo play the speed setting scales it.
 - **Stand-ins play at Easy.** When the computer plays for a human (the host's **Bot** button on an absent player's card, or the **Bot** switch in the top bar that plays your own turns), it always plays at Easy, whatever level the lobby uses.
 - **Where you choose.** Solo: in the setup screen (remembered). Online: the host picks a level for each computer seat in the lobby.
-- Beginner and Easy draw their randomness from the game seed, so a seeded game plays out the same way every time. Every plan still goes through the same turn check, so a computer player never leaves an invalid table. When the pool is empty, the weak levels stop missing moves, so they cannot stall a game.
+- Beginner and Easy draw their randomness from a secret key made fresh for every round (see [Randomness and fairness](#randomness-and-fairness)). In a seeded game the key comes from the seed too, so the game plays out the same way every time. Every plan still goes through the same turn check, so a computer player never leaves an invalid table. When the pool is empty, the weak levels stop missing moves, so they cannot stall a game.
 
 ![Choosing the computer level](docs/screenshots/setup-levels-en.png)
 
@@ -162,41 +162,57 @@ With 106 tiles, 5 or 6 players leave very little in the pool: 6 players get 84 o
 
 | setup | went out | stalemate | turns per player (avg) | opening turn (avg) | never opened | pool left (avg) |
 |---|---|---|---|---|---|---|
-| 2 players, 106 tiles | 87.7% | 12.3% | 58.6 | 3.7 | 0.0% | 10.6 |
-| 3 players, 106 tiles | 88.7% | 11.3% | 31.9 | 3.5 | 0.0% | 12.1 |
-| 4 players, 106 tiles | 86.3% | 13.7% | 18.4 | 3.4 | 0.0% | 12.6 |
-| 5 players, 160 tiles | 99.3% | 0.7% | 18.5 | 3.5 | 0.4% | 41.8 |
-| 6 players, 160 tiles | 99.0% | 1.0% | 12.6 | 3.4 | 2.4% | 37.7 |
-| 5 players, 106 tiles (comparison) | 83.0% | 17.0% | 11.7 | 3.2 | 2.3% | 7.8 |
-| 6 players, 106 tiles (comparison) | 47.0% | 53.0% | 8.1 | 2.3 | 15.7% | 2.1 |
+| 2 players, 106 tiles | 85.7% | 14.3% | 59.1 | 3.6 | 0.0% | 9.8 |
+| 3 players, 106 tiles | 86.7% | 13.3% | 32.4 | 3.6 | 0.0% | 11.2 |
+| 4 players, 106 tiles | 85.3% | 14.7% | 18.4 | 3.5 | 0.3% | 12.2 |
+| 5 players, 160 tiles | 99.7% | 0.3% | 18.2 | 3.5 | 0.5% | 42.5 |
+| 6 players, 160 tiles | 100.0% | 0.0% | 12.6 | 3.3 | 2.3% | 38.1 |
+| 5 players, 106 tiles (comparison) | 79.0% | 21.0% | 12.0 | 3.2 | 2.5% | 7.4 |
+| 6 players, 106 tiles (comparison) | 47.3% | 52.7% | 8.4 | 2.3 | 14.9% | 1.8 |
 
-- 5 players with 160 tiles play much like 4 players with 106: about 18.5 turns each, opening on the third or fourth turn.
-- With 160 tiles, stalemates (the pool runs out and nobody can play) drop to about 1%. With 106 tiles, 6 players stalemate in 53% of games.
+- 5 players with 160 tiles play much like 4 players with 106: about 18 turns each, opening on the third or fourth turn.
+- With 160 tiles, stalemates (the pool runs out and nobody can play) drop below 1%. With 106 tiles, 6 players stalemate in 53% of games.
 - No seat has a clear advantage: win rates per seat stay within a few points of an even share.
 
 **Each level against a Normal field** (one seat at the level, every other seat Normal, the level's seat rotates; 300 games per cell):
 
 | level | 4 players: win rate (even share 25%) | 6 players: win rate (even share 16.7%) |
 |---|---|---|
-| Beginner | 6.7% | 0.3% |
-| Easy | 13.3% | 2.0% |
-| Normal | 26.3% | 13.3% |
-| Hard | 79.7% | 74.3% |
+| Beginner | 5.7% | 1.7% |
+| Easy | 14.7% | 4.0% |
+| Normal | 23.0% | 18.0% |
+| Hard | 81.7% | 72.3% |
 
-At 6 players the weak levels win much less often. The 160-tile pool rarely runs out, so Beginner and Easy rarely reach the end phase where they play at full strength, and on a big table Normal gains more from rearranging tricks they do not use. A weak seat also makes games a little longer: at 4 players, stalemates rise from 9.3% to 19.0% (Easy) and 24.7% (Beginner).
+At 6 players the weak levels win much less often. The 160-tile pool rarely runs out, so Beginner and Easy rarely reach the end phase where they play at full strength, and on a big table Normal gains more from rearranging tricks they do not use. A weak seat also makes games a little longer: at 4 players, stalemates rise from 12.3% to 29.0% (Easy) and 28.7% (Beginner).
 
 **14 or 16 tiles at 5 to 6 players** (Normal level, 100 games per row):
 
 | setup | went out | turns per player (avg) | opening turn (avg) | never opened | pool left (avg) |
 |---|---|---|---|---|---|
-| 5 players, 14 tiles | 100.0% | 17.8 | 3.3 | 1.2% | 43.7 |
-| 5 players, 16 tiles | 99.0% | 16.6 | 2.5 | 0.2% | 40.0 |
-| 6 players, 14 tiles | 100.0% | 12.5 | 3.4 | 0.8% | 38.0 |
-| 6 players, 16 tiles | 98.0% | 10.5 | 2.5 | 1.7% | 35.7 |
+| 5 players, 14 tiles | 98.0% | 17.7 | 3.3 | 0.8% | 44.3 |
+| 5 players, 16 tiles | 100.0% | 16.6 | 2.6 | 0.2% | 40.4 |
+| 6 players, 14 tiles | 99.0% | 12.9 | 3.2 | 1.7% | 37.3 |
+| 6 players, 16 tiles | 100.0% | 10.2 | 2.4 | 2.0% | 36.9 |
 
-Two more tiles each bring the opening meld almost a turn earlier and shorten the game by 7 to 16%. Stalemates stay rare either way, so 14 remains the default and 16 is an option for groups that want a faster start. With 100 games per row, differences of a few points are within noise.
+Two more tiles each bring the opening meld almost a turn earlier and shorten the game by 6 to 21%. Stalemates stay rare either way, so 14 remains the default and 16 is an option for groups that want a faster start. With 100 games per row, differences of a few points are within noise.
 
 The full report (also Hard against Normal, and the same deal comparison with Hard players) takes a little over a minute: `npm run simulate`.
+
+## Randomness and fairness
+
+**The shuffle.** Games without a seed (every online room, and solo play without `?seed=`) are shuffled straight from the operating system's cryptographic random number generator: `node:crypto` on the host, `crypto.getRandomValues` in the browser. The shuffle is Fisher-Yates, and every index is drawn with rejection sampling (values that would bias a plain modulo are thrown away and drawn again), so every order of the tiles is equally likely. There is no seed, so there is nothing to recover later. The first seat is drawn from the same generator.
+
+**Computer players.** When Beginner and Easy miss a move or hold back their opening meld, and how long any computer player thinks, comes from a 256-bit secret key made fresh for every round. The key stays on the host. It says nothing about the pool order, and without it nobody can tell in advance when a computer player will miss a move.
+
+**What is never sent.** Each player receives their own rack, everyone's tile counts and the table. The pool, other players' racks before the round ends, and the computer key are never in any message: not in the spectator view, the lobby, hints, results, the review, a reconnect, or the view after a host restart. A test (`server/__tests__/leakage.test.ts`) checks every message and log line the server produces against the server's state at that moment.
+
+**Seeded games.** `?seed=`, `TILEWISE_SEED`, the unit tests and `npm run simulate` replay exactly from a seed. The seed text is hashed with SHA-256 into a 256-bit key for a ChaCha20 keystream. Unlike before, the seed is no longer squeezed into 32 bits, so different seeds practically never deal the same game. On the other hand, anyone who knows the seed knows the whole deal: use seeds for testing and replays only. This change means a given seed now deals a different game than it did in earlier versions.
+
+**Limits.**
+
+- **Solo play keeps everything in your browser.** The pool and the computer players' racks are in the page's memory, and anyone who opens the developer tools can read them. Solo play is only as fair as your own restraint.
+- **The host can see everything.** The server process and the saved files in `data/rooms/` hold every rack, the pool and the computer key. Players have to trust whoever runs the host. Nothing lets players verify afterwards that the host did not stack the deck (there is no commit-and-reveal shuffle).
+- **Rooms saved by an earlier version** load and play on. On load, the old 32-bit seed is dropped and the computer players get a fresh key. The pool that was already dealt keeps its order, so a round that was in progress finishes with the old shuffle; the next round is dealt the new way.
 
 ## Development
 
@@ -205,6 +221,7 @@ The full report (also Hard against Normal, and the same deal comparison with Har
 ```
 src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and the server
   rules.ts       the rule set (tile sets per player count, deal size, opening points)
+  rng.ts         shuffling and randomness: unbiased Fisher-Yates, SHA-256 + ChaCha20 for seeds (the random source is injected)
   sets.ts        group and run checks, jokers, points
   game.ts        game state, createGame(), reducer(state, action), checkTurn()
   layout.ts      table grid positions, drops, spacing-only compaction
@@ -240,7 +257,7 @@ For reproducible solo games, the page takes URL parameters such as `?seed=abc&pl
 
 ### Saved rooms
 
-The host saves each room to `data/rooms/<CODE>.json` in the project folder (git ignores `data/`). `TILEWISE_DATA_DIR=/some/path` moves it, and `TILEWISE_DATA_DIR=off` keeps rooms in memory only. Each write goes to a temporary file that then replaces the old one, so a crash never leaves half a file. Ctrl+C writes pending changes before the server stops. The saved state includes every rack and the pool, so treat the folder as private.
+The host saves each room to `data/rooms/<CODE>.json` in the project folder (git ignores `data/`). `TILEWISE_DATA_DIR=/some/path` moves it, and `TILEWISE_DATA_DIR=off` keeps rooms in memory only. Each write goes to a temporary file that then replaces the old one, so a crash never leaves half a file. Ctrl+C writes pending changes before the server stops. The saved state includes every rack, the pool and the computer players' secret key, so treat the folder as private.
 
 ### Known limits
 

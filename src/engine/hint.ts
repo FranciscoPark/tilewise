@@ -39,7 +39,7 @@ const setKey = (set: readonly TileId[]) => [...set].sort().join(',');
 /**
  * The game as `seat` can see it at the start of their turn: their own rack,
  * the committed table and everyone's tile counts. The pool and the other racks
- * are replaced by placeholders of the same size, the seed and RNG are dropped.
+ * are replaced by placeholders of the same size, the computer players' key is dropped.
  */
 export function hintState(state: GameState, seat: number): GameState {
   // Placeholder IDs: only the count of hidden tiles is ever read.
@@ -47,8 +47,7 @@ export function hintState(state: GameState, seat: number): GameState {
   const players = state.players.map((p) => (p.seat === seat ? { ...p, rack: [...p.rack] } : { ...p, rack: hidden(p.rack.length) }));
   return {
     ...state,
-    seed: 0,
-    rng: 0,
+    botKey: '',
     players,
     pool: hidden(state.pool.length),
     working: { table: state.table.map((s) => [...s]), rack: [...players[seat].rack], pos: state.tablePos.map((p) => ({ ...p })) },

@@ -1,7 +1,7 @@
 import { bestPacking, materialise, planBotTurn } from './bot.ts';
 import { type Action, type BotLevel, type GameState, type WorkingInput, checkTurn } from './game.ts';
 import { planHardTurn } from './hardBot.ts';
-import { nextRandom, seedFrom } from './rng.ts';
+import { randomBelow, randomFloat, seededSource } from './rng.ts';
 import { analyzeSet } from './sets.ts';
 import { type TileId, tileInfo } from './tiles.ts';
 
@@ -13,8 +13,9 @@ import { type TileId, tileInfo } from './tiles.ts';
  *   hard      rearranges the table (hardBot.ts)
  *
  * The two weak levels are built from human-like "levers" (WeakProfile). Their
- * randomness is derived from the game seed, the turn and the seat, so a seeded
- * game replays exactly (tests, simulation) without adding state to GameState.
+ * randomness is derived from the game's secret botKey, the turn and the seat,
+ * so a seeded game replays exactly (tests, simulation) without adding RNG
+ * state to GameState, and nobody without the key can predict it.
  * Every plan still goes through checkTurn(), so a weak bot never leaves an
  * invalid table; and when the pool is empty it stops holding back, so a weak
  * bot cannot stall a game that could still be won.
@@ -80,14 +81,20 @@ export const WEAK_PROFILES: Record<'beginner' | 'easy', WeakProfile> = {
   easy: { miss: 0.05, openSkip: 0.2, openExtra: 4, maxSets: 2, maxAddOns: 1, addOnRackMax: 3, jokerDump: true, endgameNormal: 1, endgameAddOns: 9 },
 };
 
-/** Deterministic per-turn random stream for the current player (seed + turn + seat + purpose). */
-export function botRandom(state: Pick<GameState, 'seed' | 'turn' | 'current'>, purpose: string): () => number {
-  let s = seedFrom(`${state.seed}|${state.turn}|${state.current}|${purpose}`);
-  return () => {
-    const [v, n] = nextRandom(s);
-    s = n;
-    return v;
-  };
+/** A per-turn random stream: floats in [0, 1) when called, unbiased integers in [0, n) from `below`. */
+export interface BotRandom {
+  (): number;
+  below(n: number): number;
+}
+
+/**
+ * Deterministic per-turn random stream for the current player: ChaCha20 keyed
+ * by SHA-256 of (botKey, turn, seat, purpose). The key is secret on the
+ * server, so a player cannot work out when a computer player will hold back.
+ */
+export function botRandom(state: Pick<GameState, 'botKey' | 'turn' | 'current'>, purpose: string): BotRandom {
+  const src = seededSource(`${state.botKey}|${state.turn}|${state.current}`, `bot:${purpose}`);
+  return Object.assign(() => randomFloat(src), { below: (n: number) => randomBelow(src, n) });
 }
 
 const isJoker = (t: TileId) => tileInfo(t).joker;
@@ -115,7 +122,7 @@ export function planWeakTurn(state: GameState, profile: WeakProfile, opts: PlanO
   if (!player.hasMelded) {
     const packing = bestPacking(rack, rules, (_tiles, points) => points);
     const total = packing.reduce((s, c) => s + c.points, 0);
-    const need = rules.initialMeldPoints + Math.floor(rand() * (profile.openExtra + 1));
+    const need = rules.initialMeldPoints + rand.below(profile.openExtra + 1);
     if (total < need) return null;
     if (rand() < profile.openSkip) return null;
     // Open with the biggest sets until the threshold is met, then up to maxSets in all.
@@ -152,9 +159,9 @@ export function planWeakTurn(state: GameState, profile: WeakProfile, opts: PlanO
 }
 
 /** Add one rack tile (a real tile, or with `joker` a joker) to the end of a table set where it stays valid. */
-function addOne(table: TileId[][], rack: TileId[], rules: GameState['rules'], joker: boolean, rand: () => number): boolean {
+function addOne(table: TileId[][], rack: TileId[], rules: GameState['rules'], joker: boolean, rand: BotRandom): boolean {
   const tiles = rack.filter((t) => isJoker(t) === joker);
-  const start = Math.floor(rand() * Math.max(1, table.length));
+  const start = rand.below(Math.max(1, table.length));
   for (const t of tiles) {
     for (let k = 0; k < table.length; k++) {
       const i = (start + k) % table.length;

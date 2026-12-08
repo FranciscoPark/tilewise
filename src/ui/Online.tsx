@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type Action, type BotLevel, type TileId, type UndoHistory, type Working, BOT_LEVELS, DEFAULT_BOT_LEVEL, STANDARD_RULES, SUBSTITUTE_LEVEL, checkTurn, handSizeFor, placeWorking, planTurn, reducer, thinkTimeMs, tileSetSize, tileSetSpec } from '../engine/index.ts';
+import { type Action, type BotLevel, type TileId, type UndoHistory, type Working, BOT_LEVELS, DEFAULT_BOT_LEVEL, STANDARD_RULES, SUBSTITUTE_LEVEL, checkTurn, handSizeFor, placeWorking, planTurn, randomHex, reducer, thinkTimeMs, tileSetSize, tileSetSpec } from '../engine/index.ts';
 import { LEVEL_HINT_KEY, LEVEL_KEY, TimerFields, rulesFor } from './Setup.tsx';
 import { type ClientMsg, type PongMsg, type PublicGame, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
 import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.ts';
@@ -13,6 +13,7 @@ import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
 import { play } from './sound.ts';
+import { browserRandom } from './random.ts';
 
 /** `watch`: join as a spectator (no seat). */
 export type OnlineIntent = { kind: 'create'; name: string } | { kind: 'join'; code: string; name: string; pin?: string; watch?: boolean };
@@ -67,6 +68,9 @@ interface Connection {
  * Reconnect timing (ms). Browser checks shrink it through window.__TILEWISE_NET__;
  * players always get these values.
  */
+/** Key for this browser's Auto (autoplay) choices; the server's computer-player key never reaches a client. */
+const AUTO_KEY = randomHex(browserRandom);
+
 const NET = { pingEvery: 10000, pongWithin: 5000, connectWithin: 8000, maxBackoff: 5000, giveUpAfter: 45000 };
 function netTiming(): typeof NET {
   const o = (globalThis as { __TILEWISE_NET__?: Partial<typeof NET> }).__TILEWISE_NET__;
@@ -791,7 +795,8 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   // It always plays at the substitute level (Easy) and pauses like the server's computer players do.
   useEffect(() => {
     if (!myTurn || !autopilot || pending || botHasMySeat || offline) return;
-    const state = localState(view);
+    // The client never has the server's key; Auto's own choices use a key made in this browser.
+    const state = { ...localState(view), botKey: AUTO_KEY };
     const plan = planTurn(state, SUBSTITUTE_LEVEL, { poolCount: view.poolCount });
     const actions: Action[] = plan ? [{ type: 'setWorking', working: plan }, { type: 'endTurn' }] : [{ type: 'draw' }];
     // No timer: no limit. With a turn timer or a chess clock, an empty bank still caps the pause (0 would mean no limit).

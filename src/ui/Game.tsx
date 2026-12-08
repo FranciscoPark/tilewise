@@ -6,6 +6,7 @@ import { HintButton, HintCard, hintGuide } from './Hint.tsx';
 import { useI18n } from './i18n.ts';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
+import { browserRandom } from './random.ts';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
 import { SPEED_THINK, type Settings, rulesFor } from './Setup.tsx';
@@ -31,7 +32,8 @@ const uiReducer = (s: GameState, a: UiAction): GameState => {
 
 function newGame(settings: Settings, scores?: number[], round = 0): GameState {
   return createGame({
-    seed: settings.seed ? `${settings.seed}-${round}` : undefined,
+    // ?seed= deals reproducibly; otherwise the deal comes from crypto.getRandomValues.
+    ...(settings.seed ? { seed: `${settings.seed}-${round}` } : { random: browserRandom }),
     rules: rulesFor(settings),
     turnTimeLimit: settings.timeLimit,
     clock: settings.clock,

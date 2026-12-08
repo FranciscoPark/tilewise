@@ -4,8 +4,9 @@
  * The server is authoritative: it keeps the full GameState and only ever sends
  * each client a PublicGame built by publicView(state, seat). That projection is
  * the privacy boundary: it contains the viewer's own rack, but only tile
- * *counts* for everyone else, and never the pool, the seed or the RNG state
- * (the seed + RNG would let a client re-derive the shuffle).
+ * *counts* for everyone else, and never the pool or the computer players'
+ * secret key (botKey). The deal itself leaves nothing behind to re-derive:
+ * unseeded games are shuffled straight from a CSPRNG (see engine/rng.ts).
  *
  * DOM-free: imported by the Node server and by the browser client.
  */
@@ -114,10 +115,9 @@ export function localState(view: PublicGame, working?: Working, undo?: UndoHisto
     score: p.score,
   }));
   return {
-    version: 1,
+    version: 2,
     rules: view.rules,
-    seed: 0,
-    rng: 0,
+    botKey: '',
     players,
     pool: [],
     table: view.table.map((s) => [...s]),

@@ -1,8 +1,9 @@
-import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import {
   type Action,
   type BotLevel,
   type GameState,
+  type GameStateV1,
   type RoundRecord,
   type ThinkClock,
   type Working,
@@ -17,6 +18,7 @@ import {
   createGame,
   deal16Rules,
   isBotLevel,
+  migrateGameState,
   migrateLegacyLevel,
   planHint,
   reducer,
@@ -41,6 +43,7 @@ import {
   submittedLayoutIssue,
 } from '../src/net/protocol.ts';
 import { BOT_NAMES } from '../src/ui/seats.ts';
+import { secretKey, serverRandom } from './random.ts';
 import { RoomStore } from './store.ts';
 
 /** One client connection, abstracted from the socket so rooms can be tested without a network. */
@@ -63,7 +66,10 @@ export interface RoomOptions {
   thinkClock?: ThinkClock;
   /** A disconnected player's turn is skipped (draw) after this many seconds, even with the timer off. */
   awayTimeoutSec: number;
-  /** Seed for deals; random when omitted. */
+  /**
+   * Deal every round from this seed (deterministic browser checks). When
+   * omitted, every deal and every computer-player key comes from node:crypto.
+   */
   seed?: string;
   log?: (line: string) => void;
 }
@@ -113,13 +119,15 @@ interface Watcher {
 
 /**
  * Snapshot format. v1 (before four computer levels) used 'easy' for the
- * original bot, which is 'normal' now; restore() maps it once and saves v2.
+ * original bot, which is 'normal' now. v2 games were dealt from a 32-bit seed
+ * kept in the state (GameState version 1). restore() migrates once and the
+ * room is saved as v3.
  */
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
-/** What goes to disk for one room (see RoomStore). */
+/** What goes to disk for one room (see RoomStore). Never sent to a client: it holds the pool and the computer players' key. */
 export interface RoomSnapshot {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   code: string;
   createdAt: number;
   lastActive: number;
@@ -127,7 +135,8 @@ export interface RoomSnapshot {
   seats: Omit<Seat, 'conn' | 'awaySince' | 'reacts'>[];
   host: number;
   config: RoomConfig;
-  state: GameState | null;
+  /** GameState version 1 in v1/v2 snapshots. */
+  state: GameState | GameStateV1 | null;
   round: number;
   history: RoundRecord[];
   turnKey: string;
@@ -646,7 +655,8 @@ export class Room {
     this.hints = freshHints(this.seats.length);
     for (const s of this.seats) s.ready = false;
     this.state = createGame({
-      seed: this.opts.seed ? `${this.opts.seed}-${this.round}` : randomBytes(8).toString('hex'),
+      // Unseeded: the deck order, first seat and computer-player key come straight from node:crypto.
+      ...(this.opts.seed ? { seed: `${this.opts.seed}-${this.round}` } : { random: serverRandom }),
       rules: this.config.deal16 ? deal16Rules(rules) : rules,
       turnTimeLimit: this.config.timer,
       clock: this.config.clock,
@@ -786,7 +796,7 @@ export class Room {
     room.host = room.seats[snap.host] ?? null;
     const migrated = migrateSnapshot(snap);
     room.config = { ...DEFAULT_CONFIG, ...migrated.config };
-    room.state = migrated.state;
+    room.state = migrated.state as GameState | null;
     room.round = snap.round;
     room.history = snap.history ?? [];
     room.turnKey = snap.turnKey;
@@ -892,25 +902,33 @@ export class Room {
 }
 
 /**
- * Bring an older snapshot up to SNAPSHOT_VERSION. v1 -> v2: computer levels
- * saved as 'easy' meant the original bot, which is 'normal' now, so a game
- * saved before the four levels keeps its strength. Runs once: the room is
- * saved again as v2.
+ * Bring an older snapshot up to SNAPSHOT_VERSION, one step at a time; runs
+ * once, as the room is saved again in the current format.
+ *  v1 -> v2: computer levels saved as 'easy' meant the original bot, which is
+ *            'normal' now, so a game saved before the four levels keeps its strength.
+ *  v2 -> v3: the game state drops its 32-bit deal seed and RNG state (the pool
+ *            is already shuffled and plays out as dealt) and the computer
+ *            players get a fresh secret key from `freshKey` (node:crypto).
  */
-export function migrateSnapshot(snap: RoomSnapshot): RoomSnapshot {
-  if (snap.v === SNAPSHOT_VERSION) return snap;
-  const config = { ...snap.config, botLevels: (snap.config?.botLevels ?? DEFAULT_CONFIG.botLevels).map((l) => migrateLegacyLevel(l)) };
-  const state = snap.state
-    ? {
-        ...snap.state,
-        players: snap.state.players.map((p, i) => {
-          const human = snap.seats[i]?.kind === 'human';
-          // Human seats: the computer only ever stands in for them at the substitute level.
-          return { ...p, level: human ? SUBSTITUTE_LEVEL : migrateLegacyLevel(p.level) };
-        }),
-      }
-    : null;
-  return { ...snap, v: SNAPSHOT_VERSION, config, state };
+export function migrateSnapshot(snap: RoomSnapshot, freshKey: () => string = secretKey): RoomSnapshot {
+  let out = snap;
+  if (out.v === 1) {
+    const config = { ...out.config, botLevels: (out.config?.botLevels ?? DEFAULT_CONFIG.botLevels).map((l) => migrateLegacyLevel(l)) };
+    const seats = out.seats;
+    const state = out.state
+      ? {
+          ...out.state,
+          players: out.state.players.map((p, i) => {
+            const human = seats[i]?.kind === 'human';
+            // Human seats: the computer only ever stands in for them at the substitute level.
+            return { ...p, level: human ? SUBSTITUTE_LEVEL : migrateLegacyLevel(p.level) };
+          }),
+        }
+      : null;
+    out = { ...out, v: 2, config, state };
+  }
+  if (out.v === 2) out = { ...out, v: 3, state: out.state ? migrateGameState(out.state, freshKey) : null };
+  return out;
 }
 
 /* ==================================================================== manager */
@@ -997,7 +1015,7 @@ export class RoomManager {
     let restored = 0;
     for (const raw of this.store!.loadAll()) {
       const snap = raw as RoomSnapshot;
-      if (!snap || (snap.v !== 1 && snap.v !== SNAPSHOT_VERSION) || typeof snap.code !== 'string') continue;
+      if (!snap || ![1, 2, SNAPSHOT_VERSION].includes(snap.v) || typeof snap.code !== 'string') continue;
       if (now - snap.lastActive > this.idleTtlMs) {
         this.store!.remove(snap.code);
         continue;
@@ -1019,8 +1037,8 @@ export class RoomManager {
     this.creates.hit(ip);
     let code = '';
     do {
-      const bytes = randomBytes(5);
-      code = Array.from(bytes, (b) => ROOM_CODE_ALPHABET[b % ROOM_CODE_ALPHABET.length]).join('');
+      // node:crypto's randomInt is unbiased (a plain byte % alphabet length is not).
+      code = Array.from({ length: 5 }, () => ROOM_CODE_ALPHABET[randomInt(ROOM_CODE_ALPHABET.length)]).join('');
     } while (this.rooms.has(code));
     const room = new Room(code, this.opts);
     this.track(room);

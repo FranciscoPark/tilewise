@@ -1,13 +1,14 @@
 import { type RuleSet, STANDARD_RULES, handSizeFor } from './rules.ts';
-import { randomInt, seedFrom, shuffle } from './rng.ts';
+import { type RandomSource, randomBelow, randomHex, seededSource, shuffle } from './rng.ts';
 import { type Cell, type TableLayout, appendToSet, arrangeTable, compactLayout, findTile, inGrid, isGapCell, layoutIssue, moveSet, placeBlock, placeNewBlock, placeNewSet, placeTile, removeTile } from './layout.ts';
 import { type SetIssueCode, analyzeSet } from './sets.ts';
 import { type TileId, createTileSet, rackTotal, sortRack, tileInfo } from './tiles.ts';
 
 /*
  * Pure, serialisable game state plus a reducer. Nothing here touches the DOM,
- * timers or randomness outside the seeded RNG, so the same state/action log
- * could be replayed on a server for hot-seat or online play later.
+ * timers or platform randomness: createGame takes either an explicit seed
+ * (deterministic) or a RandomSource the caller injects (see rng.ts). After the
+ * deal the only randomness is the computer players', keyed by `botKey`.
  */
 
 /**
@@ -97,11 +98,22 @@ export interface GameResult {
   standings: Standing[];
 }
 
+/** Current GameState format; migrateGameState() brings older saved states up to it. */
+export const GAME_STATE_VERSION = 2;
+
 export interface GameState {
-  version: 1;
+  /**
+   * 2: shuffled from a CSPRNG (or SHA-256/ChaCha20 for an explicit seed), with
+   * a separate secret `botKey`. 1: dealt from a 32-bit seed kept in the state.
+   */
+  version: 2;
   rules: RuleSet;
-  seed: number;
-  rng: number;
+  /**
+   * Secret key for the computer players' choices and think times (botRandom).
+   * Server-side only: never part of any view sent to a client. It says
+   * nothing about the pool order, which is fixed at the deal.
+   */
+  botKey: string;
   players: PlayerState[];
   pool: TileId[];
   /** Table as committed at the start of the current turn. */
@@ -213,7 +225,13 @@ export type Action =
 
 export interface NewGameOptions {
   players: PlayerSetup[];
+  /**
+   * Deal deterministically from this seed (tests, simulation, ?seed=,
+   * TILEWISE_SEED). Without a seed, `random` is required.
+   */
   seed?: number | string;
+  /** Cryptographically strong source for an unseeded game (node:crypto / crypto.getRandomValues). */
+  random?: RandomSource;
   rules?: RuleSet;
   turnTimeLimit?: number;
   /** Seat that takes the first turn; random (seeded) when omitted. */
@@ -222,6 +240,22 @@ export interface NewGameOptions {
   scores?: number[];
   /** Chess clock: a time bank per player plus an increment per turn (replaces the per-turn limit). */
   clock?: { bankSec: number; incrementSec: number } | null;
+}
+
+/** A state saved before GAME_STATE_VERSION 2: dealt from a 32-bit seed, which it kept along with the RNG state. */
+export type GameStateV1 = Omit<GameState, 'version' | 'botKey'> & { version: 1; seed: number; rng: number };
+
+/**
+ * Bring a saved state up to GAME_STATE_VERSION. Version 1 kept its 32-bit deal
+ * seed and RNG state; both are dropped (the pool is already shuffled and stays
+ * as it is, so the game finishes exactly as dealt) and the computer players
+ * get a fresh secret key from `freshKey` instead of one derived from the seed.
+ */
+export function migrateGameState(raw: GameState | GameStateV1, freshKey: () => string): GameState {
+  if (raw.version === GAME_STATE_VERSION) return raw;
+  if (raw.version !== 1) throw new Error(`Unknown game state version ${(raw as { version: unknown }).version}`);
+  const { seed: _seed, rng: _rng, ...rest } = raw;
+  return { ...rest, version: GAME_STATE_VERSION, botKey: freshKey() };
 }
 
 /** Entries kept in the game log (a long 6-player round is a few hundred turns). */
@@ -233,8 +267,12 @@ export function createGame(opts: NewGameOptions): GameState {
   if (n < rules.minPlayers || n > rules.maxPlayers) {
     throw new Error(`Player count must be ${rules.minPlayers}-${rules.maxPlayers}`);
   }
-  const seed = seedFrom(opts.seed ?? Date.now());
-  const [deck, rng1] = shuffle(createTileSet(rules, n), seed);
+  const seeded = opts.seed !== undefined && opts.seed !== '';
+  if (!seeded && !opts.random) throw new Error('createGame needs a seed or a random source');
+  // One stream deals the tiles and picks the first seat; the computer players get their own key.
+  const src = seeded ? seededSource(opts.seed!, 'deal') : opts.random!;
+  const botKey = randomHex(seeded ? seededSource(opts.seed!, 'bot') : opts.random!);
+  const deck = shuffle(createTileSet(rules, n), src);
   const racks: TileId[][] = opts.players.map(() => []);
   let cursor = 0;
   const hand = handSizeFor(rules, n);
@@ -242,9 +280,7 @@ export function createGame(opts: NewGameOptions): GameState {
     for (let p = 0; p < n; p++) racks[p].push(deck[cursor++]);
   }
   const pool = deck.slice(cursor);
-  let rng = rng1;
-  let first = opts.firstSeat;
-  if (first === undefined) [first, rng] = randomInt(rng, n);
+  const first = opts.firstSeat ?? randomBelow(src, n);
   const players: PlayerState[] = opts.players.map((p, seat) => ({
     name: p.name,
     isBot: p.isBot,
@@ -257,10 +293,9 @@ export function createGame(opts: NewGameOptions): GameState {
     score: opts.scores?.[seat] ?? 0,
   }));
   return {
-    version: 1,
+    version: GAME_STATE_VERSION,
     rules,
-    seed,
-    rng,
+    botKey,
     players,
     pool,
     table: [],
