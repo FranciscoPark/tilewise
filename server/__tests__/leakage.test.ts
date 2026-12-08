@@ -70,8 +70,12 @@ async function playOut(r: Room, humans: Map<number, Conn>) {
     if (c && !r.view(s.current).seats[s.current].botControl) {
       if (s.turn % 3 === 0) r.handle(c, { t: 'hint', turn: s.turn });
       const rack = s.players[s.current].rack;
-      // Stage one tile on the table (streamed live to everyone), then take it back by drawing.
-      if (s.turn % 2 === 0 && rack.length > 0) r.handle(c, { t: 'working', turn: s.turn, working: { table: [[rack[0]]], rack: rack.slice(1), pos: [{ r: 0, c: 0 }] } });
+      // Stage one tile on the table (streamed live to everyone) two rows under the lowest set, then take it back by drawing.
+      if (s.turn % 2 === 0 && rack.length > 0) {
+        const row = Math.max(-2, ...s.tablePos.map((p) => p.r)) + 2;
+        const working = { table: [...s.table.map((x) => [...x]), [rack[0]]], rack: rack.slice(1), pos: [...s.tablePos.map((p) => ({ ...p })), { r: row, c: 0 }] };
+        r.handle(c, { t: 'working', turn: s.turn, working });
+      }
       r.handle(c, { t: 'draw', turn: s.turn });
     } else await tick();
   }
