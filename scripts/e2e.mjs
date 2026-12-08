@@ -995,7 +995,8 @@ async function stageTurn(page, { rack, table = [], melded = false, seed = 'clari
       const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
       const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: i === 0 ? melded : true }));
       const l = E.arrangeTable(table, { table: [], pos: [] });
-      T.replace({ ...s, players, pool: all.slice(14), current: 0, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+      // A new turn number: a computer move already scheduled for the old turn is dropped instead of playing ours.
+      T.replace({ ...s, players, pool: all.slice(14), current: 0, turn: s.turn + 1, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
     },
     { rack, table, melded },
   );
