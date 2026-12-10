@@ -27,6 +27,7 @@ import { LanguageSwitch } from './Home.tsx';
 import { Popover } from './Menu.tsx';
 import { useFocusTrap } from './focusTrap.ts';
 import { Tile } from './Tile.tsx';
+import { labelMaxWidth, placeSetLabel } from './labelPlace.ts';
 import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
 import { useRackLayout } from './useRackLayout.ts';
 import { type RackLayout, type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
@@ -972,6 +973,34 @@ export function Board(props: BoardProps) {
     el.scrollTo({ left: Math.max(0, p.c * cw - 4), top: Math.max(0, p.r * ch - ch / 6) });
   });
 
+  // Set labels (joker reading, why a set is invalid): keep each inside the table and off its own tiles.
+  // Runs after every render, before paint; positions come from the layout (not the DOM), so a glide in progress
+  // does not throw them off. Only the label's own size is measured.
+  useLayoutEffect(() => {
+    const grid = boardRef.current?.querySelector<HTMLElement>('[data-testid="table-grid"]');
+    if (!grid) return;
+    const labels = [...grid.querySelectorAll<HTMLElement>('.set-label')];
+    if (!labels.length) return;
+    const area = { w: grid.clientWidth, h: grid.clientHeight };
+    const maxW = `${labelMaxWidth(area.w)}px`;
+    for (const el of labels) if (el.style.maxWidth !== maxW) el.style.maxWidth = maxW;
+    // Measure every label first, then move them (one layout pass).
+    const sizes = labels.map((el) => ({ w: el.offsetWidth, h: el.offsetHeight }));
+    // The tiles' tray inside a set's cell (styles.css .set::before): below the grip band, down to the cell's bottom.
+    const trayTop = ch - tileSize * 1.52;
+    labels.forEach((el, k) => {
+      const i = Number(el.closest<HTMLElement>('[data-set]')?.dataset.set);
+      const p = tableLayout.pos[i];
+      const set = tableLayout.table[i];
+      if (!p || !set) return;
+      const tiles = { x: p.c * cw, y: p.r * ch + trayTop, w: set.length * cw, h: ch - trayTop };
+      const spot = placeSetLabel(tiles, sizes[k], area);
+      el.style.left = `${spot.x - p.c * cw}px`;
+      el.style.top = `${spot.y - p.r * ch}px`;
+      el.dataset.side = spot.side;
+    });
+  });
+
   const timerFor = (seat: number) => (playing && view.current === seat && remaining !== null ? remaining : null);
   const othersLive = playing && view.current !== mySeat;
   const liveChanged = othersLive && layoutKey({ table: view.liveTable, pos: view.livePos }) !== committedKey;
@@ -1281,12 +1310,12 @@ export function Board(props: BoardProps) {
                 })}
                 {invalid && analysis?.code && (
                   // The set's name already says why (screen readers).
-                  <div className="set-reason" data-testid="set-reason" data-code={analysis.code} aria-hidden="true">
+                  <div className="set-label set-reason" data-testid="set-reason" data-code={analysis.code} aria-hidden="true">
                     {t(`set.${analysis.code}` as MessageKey, analysis.params)}
                   </div>
                 )}
                 {reading && (
-                  <div className="set-note" data-testid="joker-note">
+                  <div className="set-label set-note" data-testid="joker-note">
                     {t(reading.ambiguous ? 'set.joker-ambiguous' : 'set.joker', { value: reading.jokers.map(jokerValue).join(', ') })}
                   </div>
                 )}

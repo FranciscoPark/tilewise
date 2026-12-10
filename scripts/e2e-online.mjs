@@ -1426,9 +1426,7 @@ for (const p of [ana, ben, cy]) {
   for (let i = 0; i < 200 && !SEED; i++) {
     const g = E.createGame({ seed: `cmp-${i}-1`, turnTimeLimit: 0, players: [{ name: 'A', isBot: false }, { name: 'B', isBot: false }] });
     const plan = E.planBotTurn(g);
-    // No joker in the opening: its value label can stick out past a phone-width board (a known layout limit),
-    // which this section does not test; it checks compaction and the banner.
-    if (plan && plan.table.length >= 2 && plan.table.every((x) => x.length <= 5) && !plan.table.flat().some((t) => t.startsWith('J.'))) (SEED = `cmp-${i}`), (deal = { mover: g.current, sets: plan.table.map((x) => E.analyzeSet(x, g.rules).ordered ?? x) });
+    if (plan && plan.table.length >= 2 && plan.table.every((x) => x.length <= 5)) (SEED = `cmp-${i}`), (deal = { mover: g.current, sets: plan.table.map((x) => E.analyzeSet(x, g.rules).ordered ?? x) });
   }
   check(!!SEED, `found a seed whose first mover can meld (${SEED}: seat ${deal?.mover} plays ${deal?.sets.map((x) => x.length).join('+')} tiles)`);
   const host2 = spawn(process.execPath, ['server/main.ts'], { env: { ...process.env, PORT: String(PORT2), TILEWISE_SEED: SEED, TILEWISE_DATA_DIR: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });

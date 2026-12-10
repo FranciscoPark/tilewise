@@ -960,18 +960,21 @@ h2 {
   pointer-events: none;
   z-index: 1;
 }
-/* Why a set is invalid: a small label under the set. */
-.set-reason,
-.set-note {
+/* Why a set is invalid, or what its joker stands for: a small label under the set. Board.tsx places it
+   (labelPlace.ts): under the set, else above or beside it, slid sideways to stay inside the table, and it wraps
+   to the table's width (max-width set there) so it never widens the board or the page. */
+.set-label {
   position: absolute;
   left: 0;
-  top: calc(100% - 2px);
+  top: 100%;
   z-index: 3;
-  max-width: max(100%, 180px);
+  width: max-content;
+  max-width: calc(100vw - 8px);
   padding: 1px 6px;
   border-radius: 6px;
   font: 600 0.6875rem/1.35 system-ui, sans-serif;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   pointer-events: none;
 }
 .set-reason {
@@ -1694,13 +1697,19 @@ h2 {
   top: 0;
   z-index: 2;
   width: fit-content;
+  /* One line inside the board: a long name (or Korean at the largest text) is cut short, not wrapped out of the pill. */
+  max-width: calc(100% - 16px);
   height: 22px;
   margin: 0 auto -22px;
   font-size: 0.75rem;
+  line-height: 18px;
   padding: 2px 10px;
   border-radius: 99px;
   background: var(--bg-a85);
   color: var(--mark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .net-banner {
   position: fixed;
@@ -2029,9 +2038,13 @@ button.log:hover {
   border-color: var(--few-edge);
   font-weight: 800;
 }
-/* The phone strip hides most badges; the low-tile one stays (short form via the card's own text). */
+/* The phone strip hides most badges; the low-tile one stays (short form via the card's own text). Three cards to a
+   row leave it little room: it shrinks (cut short) rather than run past the card's edge. */
 .game.compact .pcard .badge.few {
-  display: inline-flex;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0 5px;
   font-size: 0.6875rem;
 }
