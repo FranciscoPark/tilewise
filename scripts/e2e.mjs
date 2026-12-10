@@ -1793,7 +1793,8 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
   // The step undo is still there: Undo move puts the flicked tile back on the table.
   await page.tap('[data-testid="undo-move"]');
-  const undone = !!(await page.$(boardTileSel('coral.5.1')));
+  // The click a tap produces comes after the touch events tap() waits for: wait for the tile, not one instant snapshot.
+  const undone = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
   check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
   // Or drag it back onto the rack, in one gesture.
   const bp = await T.at(boardTileSel('coral.5.1'));
