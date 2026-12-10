@@ -251,7 +251,7 @@ All game state is plain JSON and every change goes through `reducer(state, actio
 | `npm run e2e:online` | after `npm run build`: several browser players and computer players play an online game, including a host restart, a PIN rejoin and dropped connections (`E2E_ONLY=reconnect` runs only those), and a spectator with reactions (`E2E_ONLY=spectate`) |
 | `npm run host` | builds, then serves the game and the multiplayer server |
 
-The two browser checks need Google Chrome installed; they run it headless through `playwright-core`. `E2E_PORT` picks their port and `E2E_ONLY=core,levels` runs only some sections of `npm run e2e`. Their screenshots go to `screenshots/`, which git ignores; the images in this README are in `docs/screenshots/`.
+The two browser checks need Google Chrome installed; they run it headless through `playwright-core`. `E2E_PORT` picks their port and `E2E_ONLY=core,levels` runs only some sections of `npm run e2e`. On an Apple Silicon Mac whose Node is the Intel build, `npm run e2e` starts Chrome natively (`arch -arm64`) instead of under Rosetta, where every page runs several times slower; `E2E_ROSETTA=1` keeps the emulated browser, a handy stand-in for a slow machine. Their screenshots go to `screenshots/`, which git ignores; the images in this README are in `docs/screenshots/`.
 
 For reproducible solo games, the page takes URL parameters such as `?seed=abc&players=6&level=hard&speed=fast&timer=30` (also `deal16=1`, `bank=300&inc=5` for a chess clock, and `lang=ko`).
 
@@ -269,7 +269,7 @@ The host saves each room to `data/rooms/<CODE>.json` in the project folder (git 
 
 ## Contributing
 
-Changes go through pull requests; the `main` branch is protected. Before opening a pull request, run `npm run build` and `npm test` (CI runs both on Node 22 and 24). If you change the interface, also run `npm run e2e` and, for online play, `npm run build && npm run e2e:online`. Keep new player-facing text in both `src/ui/i18n/en.ts` and `src/ui/i18n/ko.ts`; a test checks that the two match.
+Changes go through pull requests; the `main` branch is protected. Before opening a pull request, run `npm run build` and `npm test` (CI runs both on Node 22 and 24, plus a quick slice of `npm run e2e` in Chrome). If you change the interface, also run `npm run e2e` and, for online play, `npm run build && npm run e2e:online`. Keep new player-facing text in both `src/ui/i18n/en.ts` and `src/ui/i18n/ko.ts`; a test checks that the two match.
 
 Tilewise uses only generic tile-rummy mechanics. Its name, colours, tile artwork and all text are original to this project. Please keep contributions that way.
 

@@ -25,3 +25,27 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  # A quick slice of the browser checks (npm run e2e) in the runner's Google Chrome: tile feel, touch gestures,
+  # rack, keyboard, turn cue and table clarity. Their reads wait on page state or count painted frames; the only
+  # fixed waits left are input itself (holding a press past the long-press) and short gaps between gestures. The full
+  # run, with whole 5- and 6-player matches and every size/theme combination, stays a local check.
+  browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run e2e
+        env:
+          E2E_ONLY: feel,touch,rack,keys,cue,clarity
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: screenshots/
+          if-no-files-found: ignore

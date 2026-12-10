@@ -251,7 +251,7 @@ scripts/       simulate.ts, e2e.mjs(혼자 하기 브라우저 확인), e2e-onli
 | `npm run e2e:online` | `npm run build` 뒤에 실행: 브라우저 플레이어 여럿과 컴퓨터 플레이어가 온라인 게임을 함. 호스트 재시작, PIN으로 다시 들어오기, 연결 끊김도 확인(`E2E_ONLY=reconnect`는 연결 끊김만), 리액션을 보내는 구경꾼도 확인(`E2E_ONLY=spectate`) |
 | `npm run host` | 빌드한 뒤 게임과 멀티플레이 서버를 띄움 |
 
-브라우저 확인 두 가지를 돌리려면 Google Chrome이 설치되어 있어야 합니다. `playwright-core`로 Chrome을 화면 없이 띄웁니다. `E2E_PORT`로 포트를 정하고, `E2E_ONLY=core,levels`처럼 쓰면 `npm run e2e`의 일부 구역만 돌립니다. 스크린숏은 git이 무시하는 `screenshots/`에 저장됩니다. 이 README의 그림은 `docs/screenshots/`에 있습니다.
+브라우저 확인 두 가지를 돌리려면 Google Chrome이 설치되어 있어야 합니다. `playwright-core`로 Chrome을 화면 없이 띄웁니다. `E2E_PORT`로 포트를 정하고, `E2E_ONLY=core,levels`처럼 쓰면 `npm run e2e`의 일부 구역만 돌립니다. Apple Silicon Mac에서 Node가 Intel용 빌드라면 `npm run e2e`는 Chrome을 Rosetta가 아닌 네이티브(`arch -arm64`)로 띄웁니다. Rosetta에서는 모든 페이지가 몇 배 느려집니다. `E2E_ROSETTA=1`을 주면 에뮬레이션 브라우저를 그대로 써서 느린 기기처럼 확인할 수 있습니다. 스크린숏은 git이 무시하는 `screenshots/`에 저장됩니다. 이 README의 그림은 `docs/screenshots/`에 있습니다.
 
 혼자 하기를 똑같이 재현하려면 `?seed=abc&players=6&level=hard&speed=fast&timer=30` 같은 URL 매개변수를 씁니다. `deal16=1`, 체스 시계용 `bank=300&inc=5`, `lang=ko`도 있습니다.
 
@@ -269,7 +269,7 @@ scripts/       simulate.ts, e2e.mjs(혼자 하기 브라우저 확인), e2e-onli
 
 ## 기여하기
 
-변경은 풀 리퀘스트로 받습니다. `main` 브랜치는 보호되어 있습니다. 풀 리퀘스트를 열기 전에 `npm run build`와 `npm test`를 돌려 주세요. CI가 Node 22와 24에서 둘 다 확인합니다. 화면을 바꿨다면 `npm run e2e`도, 온라인 게임을 바꿨다면 `npm run build && npm run e2e:online`도 돌려 주세요. 화면에 나오는 새 문구는 `src/ui/i18n/en.ts`와 `src/ui/i18n/ko.ts` 두 곳에 모두 넣어야 합니다. 두 파일이 맞는지 테스트가 확인합니다.
+변경은 풀 리퀘스트로 받습니다. `main` 브랜치는 보호되어 있습니다. 풀 리퀘스트를 열기 전에 `npm run build`와 `npm test`를 돌려 주세요. CI가 Node 22와 24에서 둘 다 확인하고, Chrome으로 `npm run e2e`의 짧은 일부도 돌립니다. 화면을 바꿨다면 `npm run e2e`도, 온라인 게임을 바꿨다면 `npm run build && npm run e2e:online`도 돌려 주세요. 화면에 나오는 새 문구는 `src/ui/i18n/en.ts`와 `src/ui/i18n/ko.ts` 두 곳에 모두 넣어야 합니다. 두 파일이 맞는지 테스트가 확인합니다.
 
 Tilewise는 널리 쓰이는 타일 러미 방식만 씁니다. 이름, 색, 타일 그림, 모든 문구는 이 프로젝트에서 직접 만들었습니다. 기여할 때도 이 원칙을 지켜 주세요.
 

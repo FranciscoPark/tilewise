@@ -16,7 +16,7 @@ export const LONG_PRESS_MS = 450;
 export interface Sample {
   x: number;
   y: number;
-  /** Timestamp (ms). */
+  /** When the pointer was there (ms, the event's timeStamp). */
   t: number;
 }
 
