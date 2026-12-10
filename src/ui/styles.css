@@ -858,7 +858,8 @@ h2 {
   /* The set's tray, drawn behind its tiles. */
   content: '';
   position: absolute;
-  inset: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16) 1px 0 1px;
+  /* --tray-top, --grip-top, --grip-h, --flag-top: set on .table-grid by Board.tsx from setGeometry() (labelPlace.ts). */
+  inset: var(--tray-top) 1px 0 1px;
   border-radius: calc(var(--tw) * 0.2);
   background: var(--tray);
   border: 1px dashed transparent;
@@ -878,7 +879,7 @@ h2 {
   content: '!';
   position: absolute;
   right: -4px;
-  top: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.36);
+  top: var(--flag-top);
   width: 16px;
   height: 16px;
   border-radius: 50%;
@@ -895,8 +896,8 @@ h2 {
   position: absolute;
   left: 4px;
   right: 4px;
-  top: calc(var(--ch) - var(--tw) * 1.36 - var(--tw) * 0.16 - max(10px, var(--tw) * 0.26) - 2px);
-  height: max(10px, var(--tw) * 0.26);
+  top: var(--grip-top);
+  height: var(--grip-h);
   border-radius: 6px;
   background: repeating-linear-gradient(90deg, var(--handle) 0 2px, transparent 2px 5px) center / 60% 3px no-repeat, var(--handle-bg);
   cursor: grab;
@@ -960,22 +961,45 @@ h2 {
   pointer-events: none;
   z-index: 1;
 }
-/* Why a set is invalid, or what its joker stands for: a small label under the set. Board.tsx places it
-   (labelPlace.ts): under the set, else above or beside it, slid sideways to stay inside the table, and it wraps
-   to the table's width (max-width set there) so it never widens the board or the page. */
+/* Why a set is invalid, or what its joker stands for: a small one-line label by the set. Board.tsx places it
+   (labelPlace.ts) where it covers no tiles, grip, flag or other label, inside the visible table: the full text
+   (.lf) if it fits somewhere, else the short one (.ls), else it is only read out (data-form='none'). */
 .set-label {
   position: absolute;
   left: 0;
   top: 100%;
   z-index: 3;
-  width: max-content;
-  max-width: calc(100vw - 8px);
   padding: 1px 6px;
   border-radius: 6px;
   font: 600 0.6875rem/1.35 system-ui, sans-serif;
-  white-space: normal;
-  overflow-wrap: break-word;
+  white-space: nowrap;
   pointer-events: none;
+}
+.set-label > span {
+  display: block;
+}
+.set-label[data-form='full'] .ls,
+.set-label[data-form='short'] .lf,
+.set-label:not([data-form]) .ls {
+  display: none;
+}
+/* Being measured: both texts, each on its own line. */
+.set-label[data-form='measure'] {
+  visibility: hidden;
+}
+.set-label[data-form='measure'] > span {
+  width: max-content;
+}
+/* No free spot: off screen, still read out (like .sr-only). */
+.set-label[data-form='none'] {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.set-label[data-form='none'] .ls {
+  display: none;
 }
 .set-reason {
   background: var(--bad);
@@ -1697,7 +1721,8 @@ h2 {
   top: 0;
   z-index: 2;
   width: fit-content;
-  /* One line inside the board: a long name (or Korean at the largest text) is cut short, not wrapped out of the pill. */
+  /* One line inside the board: a long name is cut short, the rest of the sentence always shows (full text: title). */
+  display: flex;
   max-width: calc(100% - 16px);
   height: 22px;
   margin: 0 auto -22px;
@@ -1708,6 +1733,16 @@ h2 {
   background: var(--bg-a85);
   color: var(--mark);
   white-space: nowrap;
+  overflow: hidden;
+}
+.live-tag > span {
+  flex: none;
+  /* Keep the space between the name and the rest (a flex item drops its leading space otherwise). */
+  white-space: pre;
+}
+.live-tag > .live-name {
+  flex: 0 1 auto;
+  min-width: 2ch;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2038,15 +2073,30 @@ button.log:hover {
   border-color: var(--few-edge);
   font-weight: 800;
 }
-/* The phone strip hides most badges; the low-tile one stays (short form via the card's own text). Three cards to a
-   row leave it little room: it shrinks (cut short) rather than run past the card's edge. */
+/* The phone strip has no room for the low-tile badge (three cards to a row, maybe a clock): the tile count itself
+   becomes the warning pill, in the badge's colours, and the badge's words are only read out. */
 .game.compact .pcard .badge.few {
   display: block;
-  min-width: 0;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 5px;
-  font-size: 0.6875rem;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.game.compact .pcard-meta > * {
+  flex: none;
+}
+.game.compact .pcard[data-few] .count {
+  padding: 0 6px;
+  border-radius: 99px;
+  font-weight: 800;
+  color: var(--few-ink);
+  background: var(--few);
+}
+.game.compact .pcard[data-few='last'] .count {
+  background: var(--few-strong);
 }
 @media (prefers-reduced-motion: reduce) {
   .slot.glow .tile {

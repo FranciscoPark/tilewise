@@ -27,7 +27,7 @@ import { LanguageSwitch } from './Home.tsx';
 import { Popover } from './Menu.tsx';
 import { useFocusTrap } from './focusTrap.ts';
 import { Tile } from './Tile.tsx';
-import { labelMaxWidth, placeSetLabel } from './labelPlace.ts';
+import { type Box, type LabelAsk, placeLabels, setBox, setGeometry } from './labelPlace.ts';
 import { type DropHit, type TapMods, useTileDrag } from './useTileDrag.ts';
 import { useRackLayout } from './useRackLayout.ts';
 import { type RackLayout, type SlotPos, placeTile as placeInRack } from './rackLayout.ts';
@@ -113,6 +113,20 @@ export const engineErrorKey = (code: string | null | undefined) => (code ? `${MO
 
 export function errorText(err: UiError, t: T): string {
   return err.key && hasKey(err.key) ? t(err.key as MessageKey, err.params ?? undefined) : err.text;
+}
+
+/** "{name} is rearranging…": a long name is cut short, never the rest of the sentence (full text as the tooltip). */
+function LiveTag({ name, t }: { name: string; t: T }) {
+  const full = t('game.rearranging', { name });
+  const MARK = '\u0001';
+  const [before, after = ''] = t('game.rearranging', { name: MARK }).split(MARK);
+  return (
+    <div className="live-tag" title={full} data-testid="live-tag">
+      {before && <span>{before}</span>}
+      <span className="live-name">{name}</span>
+      {after && <span>{after}</span>}
+    </div>
+  );
 }
 
 /** Text for a joker's value: "7" in a group, "teal 7" style digit-only in a run (colour shown by the tile). */
@@ -973,37 +987,123 @@ export function Board(props: BoardProps) {
     el.scrollTo({ left: Math.max(0, p.c * cw - 4), top: Math.max(0, p.r * ch - ch / 6) });
   });
 
-  // Set labels (joker reading, why a set is invalid): keep each inside the table and off its own tiles.
-  // Runs after every render, before paint; positions come from the layout (not the DOM), so a glide in progress
-  // does not throw them off. Only the label's own size is measured.
-  useLayoutEffect(() => {
-    const grid = boardRef.current?.querySelector<HTMLElement>('[data-testid="table-grid"]');
-    if (!grid) return;
-    const labels = [...grid.querySelectorAll<HTMLElement>('.set-label')];
-    if (!labels.length) return;
-    const area = { w: grid.clientWidth, h: grid.clientHeight };
-    const maxW = `${labelMaxWidth(area.w)}px`;
-    for (const el of labels) if (el.style.maxWidth !== maxW) el.style.maxWidth = maxW;
-    // Measure every label first, then move them (one layout pass).
-    const sizes = labels.map((el) => ({ w: el.offsetWidth, h: el.offsetHeight }));
-    // The tiles' tray inside a set's cell (styles.css .set::before): below the grip band, down to the cell's bottom.
-    const trayTop = ch - tileSize * 1.52;
-    labels.forEach((el, k) => {
-      const i = Number(el.closest<HTMLElement>('[data-set]')?.dataset.set);
-      const p = tableLayout.pos[i];
-      const set = tableLayout.table[i];
-      if (!p || !set) return;
-      const tiles = { x: p.c * cw, y: p.r * ch + trayTop, w: set.length * cw, h: ch - trayTop };
-      const spot = placeSetLabel(tiles, sizes[k], area);
-      el.style.left = `${spot.x - p.c * cw}px`;
-      el.style.top = `${spot.y - p.r * ch}px`;
-      el.dataset.side = spot.side;
-    });
-  });
-
   const timerFor = (seat: number) => (playing && view.current === seat && remaining !== null ? remaining : null);
   const othersLive = playing && view.current !== mySeat;
   const liveChanged = othersLive && layoutKey({ table: view.liveTable, pos: view.livePos }) !== committedKey;
+
+  /*
+   * Set notes: why a set is invalid, or what its jokers stand for (full text, and a short form for tight spots).
+   * Shown on your turn and while watching someone rearrange.
+   */
+  const showIssues = myTurn || liveChanged;
+  const setNotes = useMemo(
+    () =>
+      table.map((set) => {
+        const analysis = showIssues ? analyzeSet(set, view.rules) : null;
+        const invalid = !!analysis && !analysis.valid;
+        const reading = showIssues && !invalid ? jokerReading(set, view.rules) : null;
+        const jv = reading && { value: reading.jokers.map(jokerValue).join(', ') };
+        const reason = invalid && analysis!.code ? t(`set.${analysis!.code}` as MessageKey, analysis!.params) : null;
+        const label = reason ? { full: reason, short: null } : jv ? { full: t(reading!.ambiguous ? 'set.joker-ambiguous' : 'set.joker', jv), short: t('set.joker', jv) } : null;
+        return { analysis, invalid, label };
+      }),
+    [table, showIssues, view.rules, t],
+  );
+
+  /*
+   * Where the notes go (labelPlace.ts): inside the visible part of the table, off every set's tiles, grip and flag,
+   * off each other and off whatever floats over the table. Runs before paint when anything it depends on changes,
+   * and again when the table scrolls or a note or the board changes size (text size setting, a late font).
+   */
+  const geom = setGeometry(tileSize, ch);
+  const geomVars = { '--tray-top': `${geom.trayTop}px`, '--grip-top': `${geom.gripTop}px`, '--grip-h': `${geom.gripH}px`, '--flag-top': `${geom.flagTop}px` };
+  const placeRef = useRef({ tableLayout, cw, ch, tileSize });
+  placeRef.current = { tableLayout, cw, ch, tileSize };
+  const placeNotes = useCallback(() => {
+    const board = boardRef.current;
+    const grid = board?.querySelector<HTMLElement>('[data-testid="table-grid"]');
+    if (!board || !grid) return;
+    // Tooltips this sets for notes not shown in full: cleared, then set again below for the notes that need one.
+    for (const el of grid.querySelectorAll<HTMLElement>('[data-set][title]')) el.removeAttribute('title');
+    const labels = [...grid.querySelectorAll<HTMLElement>('.set-label')];
+    if (!labels.length) return;
+    const { tableLayout: L, cw, ch, tileSize: tw } = placeRef.current;
+    // Measure both texts of every note first (one layout pass), then move them.
+    for (const el of labels) el.dataset.form = 'measure';
+    const cs = getComputedStyle(labels[0]);
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const asks: (LabelAsk & { el: HTMLElement; i: number })[] = labels.map((el) => {
+      const i = Number(el.closest<HTMLElement>('[data-set]')?.dataset.set);
+      const p = L.pos[i];
+      // A note without a short form (an invalid set's reason) measures its one text for both.
+      const f = el.querySelector<HTMLElement>('.lf')!;
+      const sh = el.querySelector<HTMLElement>('.ls') ?? f;
+      return {
+        el,
+        i,
+        set: p && L.table[i] ? setBox(p.r, p.c, L.table[i].length, cw, ch, tw) : { x: -1e6, y: -1e6, w: 0, h: 0 },
+        sizes: [
+          { w: f.offsetWidth + padX, h: f.offsetHeight + padY },
+          { w: sh.offsetWidth + padX, h: sh.offsetHeight + padY },
+        ],
+      };
+    });
+    const sets = L.table.map((set, i) => (L.pos[i] ? setBox(L.pos[i].r, L.pos[i].c, set.length, cw, ch, tw) : null)).filter((b): b is Box => !!b);
+    // The visible part of the table, in table coordinates.
+    const gx = grid.offsetLeft;
+    const gy = grid.offsetTop;
+    const vx = Math.max(0, board.scrollLeft - gx);
+    const vy = Math.max(0, board.scrollTop - gy);
+    const view = { x: vx, y: vy, w: Math.min(grid.clientWidth, board.scrollLeft - gx + board.clientWidth) - vx, h: Math.min(grid.clientHeight, board.scrollTop - gy + board.clientHeight) - vy };
+    // Anything drawn over the table: the "is rearranging" tag, and the pieces of the coach slot (practice button,
+    // hint card). The slot itself is a click-through box as wide as the table; its pieces turn pointer events back on.
+    const gr = grid.getBoundingClientRect();
+    const pe = (e: Element | null) => (e ? getComputedStyle(e).pointerEvents : 'auto');
+    const floating = [...document.querySelectorAll<HTMLElement>('.coach-slot *')].filter((e) => pe(e) !== 'none' && pe(e.parentElement) === 'none');
+    const blocked = [...board.querySelectorAll<HTMLElement>('.live-tag'), ...floating]
+      .map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width && r.height)
+      .map((r) => ({ x: r.left - gr.left, y: r.top - gr.top, w: r.width, h: r.height }));
+    const spots = placeLabels(asks, sets, blocked, view);
+    asks.forEach(({ el, i }, k) => {
+      const spot = spots[k];
+      const setEl = el.closest<HTMLElement>('[data-set]');
+      const p = L.pos[i];
+      if (!spot || !p) {
+        el.dataset.form = 'none';
+        delete el.dataset.side;
+      } else {
+        el.dataset.form = spot.form && el.querySelector('.ls') ? 'short' : 'full';
+        el.dataset.side = spot.side;
+        el.style.left = `${spot.x - p.c * cw}px`;
+        el.style.top = `${spot.y - p.r * ch}px`;
+      }
+      // Not shown in full: the whole note as the set's tooltip.
+      if (setEl && el.dataset.form !== 'full') setEl.title = el.querySelector('.lf')!.textContent ?? '';
+    });
+  }, []);
+  const noteKey = [layoutKey(tableLayout), cw, ch, tileSize, gridCols, gridRows, boardSize.w, boardSize.h, liveChanged, practice, ...setNotes.map((n, i) => (n.label ? `${i}:${n.label.full}` : ''))].join('|');
+  useLayoutEffect(placeNotes, [noteKey, placeNotes]);
+  useEffect(() => {
+    const board = boardRef.current;
+    if (!board || !setNotes.some((n) => n.label)) return;
+    let frame = 0;
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(placeNotes);
+    };
+    board.addEventListener('scroll', later, { passive: true });
+    const ro = new ResizeObserver(later);
+    ro.observe(board);
+    for (const el of board.querySelectorAll('.set-label > span, .live-tag')) ro.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      board.removeEventListener('scroll', later);
+      ro.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteKey, placeNotes]);
 
   // Opponents in play order after the viewer, top to bottom; the viewer's own card closes the column.
   const opponents = watching ? Array.from({ length: n }, (_, i) => i) : Array.from({ length: n - 1 }, (_, i) => (mySeat + i + 1) % n);
@@ -1224,7 +1324,7 @@ export function Board(props: BoardProps) {
         data-autoscroll
         aria-label={practice ? `${t('game.table')}, ${t('practice.tag')}` : t('game.table')}
       >
-        {liveChanged && <div className="live-tag">{t('game.rearranging', { name: view.players[view.current].name })}</div>}
+        {liveChanged && <LiveTag name={view.players[view.current].name} t={t} />}
         <div
           className={`table-grid ${editable ? 'editing' : ''} ${ghost ? 'dragging' : ''} ${glide && !ghost ? 'glide' : ''}`}
           data-drop="table"
@@ -1234,7 +1334,7 @@ export function Board(props: BoardProps) {
           data-ch={ch}
           data-cols={gridCols}
           data-rows={gridRows}
-          style={{ width: gridCols * cw, height: gridRows * ch, '--cw': `${cw}px`, '--ch': `${ch}px` } as React.CSSProperties}
+          style={{ width: gridCols * cw, height: gridRows * ch, '--cw': `${cw}px`, '--ch': `${ch}px`, ...geomVars } as React.CSSProperties}
           role="listbox"
           aria-multiselectable="true"
           aria-label={table.length ? t('a11y.tableTiles') : t('a11y.tableEmpty')}
@@ -1269,10 +1369,7 @@ export function Board(props: BoardProps) {
           )}
           {hover?.cell && <DropHint hover={hover.cell} side={hover.target.zone === 'cell' ? hover.target.side : undefined} setDrag={setDrag} block={blockGhost ? { len: blockGhost.tiles.length, grab: blockGhost.grab } : null} layout={tableLayout} cw={cw} ch={ch} />}
           {table.map((set, i) => {
-            const showIssues = myTurn || liveChanged;
-            const analysis = showIssues ? analyzeSet(set, view.rules) : null;
-            const invalid = !!analysis && !analysis.valid;
-            const reading = showIssues && !invalid ? jokerReading(set, view.rules) : null;
+            const { analysis, invalid, label } = setNotes[i];
             const p = tableLayout.pos[i];
             if (!p) return null;
             const lifted = setDrag?.set === i;
@@ -1308,15 +1405,20 @@ export function Board(props: BoardProps) {
                     </div>
                   );
                 })}
-                {invalid && analysis?.code && (
-                  // The set's name already says why (screen readers).
-                  <div className="set-label set-reason" data-testid="set-reason" data-code={analysis.code} aria-hidden="true">
-                    {t(`set.${analysis.code}` as MessageKey, analysis.params)}
-                  </div>
-                )}
-                {reading && (
-                  <div className="set-label set-note" data-testid="joker-note">
-                    {t(reading.ambiguous ? 'set.joker-ambiguous' : 'set.joker', { value: reading.jokers.map(jokerValue).join(', ') })}
+                {label && (
+                  // An invalid set's name already says why (screen readers); the joker reading is read out.
+                  <div
+                    className={`set-label ${invalid ? 'set-reason' : 'set-note'}`}
+                    data-testid={invalid ? 'set-reason' : 'joker-note'}
+                    data-code={invalid ? analysis!.code : undefined}
+                    aria-hidden={invalid ? 'true' : undefined}
+                  >
+                    <span className="lf">{label.full}</span>
+                    {label.short && (
+                      <span className="ls" aria-hidden>
+                        {label.short}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

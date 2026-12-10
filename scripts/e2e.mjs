@@ -3683,126 +3683,249 @@ if (want('axtree')) {
 
 if (want('labels')) {
   /*
-   * Set labels on a 390px phone: a joker set (its reading is the longest label) and an invalid set (its reason) at the
-   * right edge, the left edge and the bottom of the table, in English and Korean, every theme, the smallest and the
-   * largest tile and text sizes. Each label stays inside the board, off its own tiles, wraps instead of being cut,
-   * and neither the board nor the page scrolls sideways.
+   * Set notes on a 390px phone: a joker set (its reading is the longest note) and an invalid set (its reason) at the
+   * right edge, the left edge, the bottom (both in one row), packed between other sets, on a zoomed and scrolled
+   * table, and while watching someone else (no spare row; a 16-letter name in the "is rearranging" tag). English and
+   * Korean, the smallest and the largest tile and text sizes; the tag and the notes again in every theme (themes
+   * change fonts, not the layout). Every shown note stays inside the visible board, covers no tile, grip, "!" flag or
+   * other note, and neither the board nor the page scrolls sideways. Then the low-tile warning on a six-player
+   * phone strip with a chess clock: the count stays readable.
    */
   const VW = 390;
   const VH = 844;
   const JOKER_SET = ['teal.5.1', 'teal.6.1', 'J.1']; // the joker could be 4 or 7: "Joker = 7 (the higher-scoring reading counts)"
   const BAD_SET = ['coral.3.1', 'amber.5.1', 'plum.9.1'];
+  const FILL = [['amber.10.1', 'amber.11.1', 'amber.12.1'], ['teal.1.1', 'teal.2.1', 'teal.3.1'], ['plum.4.1', 'plum.5.1', 'plum.6.1'], ['coral.10.1', 'coral.11.1', 'coral.12.1']];
+  const LONG_NAME = 'WWWWWWWWWWWWWWWW'; // the longest name a player can pick (16)
+  const THEMES = ['classic', 'daylight', 'midnight', 'sorbet'];
   const SIZES = [
     { tiles: 'normal', text: 'normal' },
     { tiles: 'large', text: 'larger' },
   ];
-  const LONG_NAME = 'WWWWWWWWWWWWWWWW'; // the longest name a player can pick (16)
+  const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   /**
-   * Lays the two sets out at explicit cells. On your turn (labels show on your turn), or watch=true: another player
-   * (a person, so nothing plays by itself) is placing them live. A watcher's table keeps no spare row or column, so a
-   * set flush in the bottom-right corner leaves its label no room below it.
+   * Lays sets out at explicit cells. On your turn, or watch=true: another player (a person, so nothing plays by itself)
+   * is placing them live; a watcher's table keeps no spare row or column.
    */
   const lay = (page, sets, watch = false) =>
-    page.evaluate(({ sets, watch, LONG_NAME }) => {
-      const T = window.__tilewise;
-      const s = T.getState();
-      const table = sets.map((x) => [...x.tiles]);
-      const pos = sets.map((x) => ({ r: x.r, c: x.c }));
-      // Every tile once: the sets on the table, the rest dealt again from what is left.
-      const used = new Set(table.flat());
-      const all = [...s.pool, ...s.players.flatMap((p) => p.rack), ...s.table.flat()].filter((t) => !used.has(t));
-      const rack = all.slice(0, 6);
-      const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(6, 20), hasMelded: true, ...(watch && i === 1 ? { name: LONG_NAME, isBot: false } : {}) }));
-      const live = { table: table.map((x) => [...x]), rack: watch ? players[1].rack : [...rack], pos: pos.map((p) => ({ ...p })) };
-      T.replace({ ...s, players, pool: all.slice(20), current: watch ? 1 : 0, turn: s.turn + 1, table: watch ? [] : table, tablePos: watch ? [] : pos, working: live, undo: undefined, error: null });
-    }, { sets, watch, LONG_NAME });
+    page.evaluate(
+      ({ sets, watch, LONG_NAME }) => {
+        const T = window.__tilewise;
+        const s = T.getState();
+        const table = sets.map((x) => [...x.tiles]);
+        const pos = sets.map((x) => ({ r: x.r, c: x.c }));
+        // Every tile once: the sets on the table, the rest dealt again from what is left.
+        const used = new Set(table.flat());
+        const all = [...s.pool, ...s.players.flatMap((p) => p.rack), ...s.table.flat()].filter((t) => !used.has(t));
+        const rack = all.slice(0, 6);
+        const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(6, 20), hasMelded: true, ...(watch && i === 1 ? { name: LONG_NAME, isBot: false } : {}) }));
+        const live = { table: table.map((x) => [...x]), rack: watch ? players[1].rack : [...rack], pos: pos.map((p) => ({ ...p })) };
+        T.replace({ ...s, players, pool: all.slice(20), current: watch ? 1 : 0, turn: s.turn + 1, table: watch ? [] : table, tablePos: watch ? [] : pos, working: live, undo: undefined, error: null });
+      },
+      { sets, watch, LONG_NAME },
+    );
+  /** Waits until the n notes are on the table and placed; false (not a stale measurement) when they never are. */
+  const settled = async (page, n) => {
+    const ok = await page
+      .waitForFunction((n) => {
+        const ls = [...document.querySelectorAll('[data-testid="board"] .set-label')];
+        return ls.length === n && ls.every((l) => l.dataset.form && l.dataset.form !== 'measure');
+      }, n, { timeout: 15000 })
+      .then(() => true, () => false);
+    if (ok) await frames(page);
+    return ok;
+  };
   const measure = (page) =>
     page.evaluate(() => {
+      const hit = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
       const board = document.querySelector('[data-testid="board"]');
       const bb = board.getBoundingClientRect();
-      const labels = [...board.querySelectorAll('.set-label')].map((el) => {
-        const r = el.getBoundingClientRect();
-        const tiles = [...el.closest('[data-testid="set"]').querySelectorAll('[data-tile]')].map((t) => t.getBoundingClientRect());
+      const tiles = [...board.querySelectorAll('[data-tile]')].map((t) => t.getBoundingClientRect());
+      const grips = [...board.querySelectorAll('.set-handle')].map((t) => t.getBoundingClientRect());
+      const flags = [...board.querySelectorAll('.set.invalid')].map((s) => {
+        const r = s.getBoundingClientRect();
+        const cs = getComputedStyle(s, '::after');
+        const w = parseFloat(cs.width);
+        const top = r.top + parseFloat(cs.top);
+        return { left: r.right - parseFloat(cs.right) - w, right: r.right - parseFloat(cs.right), top, bottom: top + parseFloat(cs.height) };
+      });
+      const all = [...board.querySelectorAll('.set-label')];
+      const shown = all.filter((el) => el.dataset.form === 'full' || el.dataset.form === 'short');
+      const rects = shown.map((el) => el.getBoundingClientRect());
+      const labels = all.map((el) => {
+        const k = shown.indexOf(el);
+        const r = k >= 0 ? rects[k] : null;
         return {
-          text: el.textContent,
+          text: el.querySelector('.lf').textContent,
+          form: el.dataset.form,
           side: el.dataset.side,
-          inside: r.left >= bb.left - 0.5 && r.right <= bb.right + 0.5 && r.top >= bb.top - 0.5 && r.bottom <= bb.bottom + 0.5,
-          onTiles: tiles.some((t) => r.left < t.right - 0.5 && r.right > t.left + 0.5 && r.top < t.bottom - 0.5 && r.bottom > t.top + 0.5),
-          cut: el.scrollWidth > el.clientWidth + 1,
-          w: Math.round(r.width),
-          lines: Math.round(r.height / parseFloat(getComputedStyle(el).lineHeight)),
+          inside: !r || (r.left >= bb.left - 0.5 && r.right <= bb.right + 0.5 && r.top >= bb.top - 0.5 && r.bottom <= bb.bottom + 0.5),
+          onTiles: !!r && tiles.some((t) => hit(r, t)),
+          onGrip: !!r && grips.some((t) => hit(r, t)),
+          onFlag: !!r && flags.some((t) => hit(r, t)),
+          onLabel: !!r && rects.some((o, j) => j !== k && hit(r, o)),
+          // Under or over its set, not also under or over a neighbour in that row (it would read as the neighbour's).
+          neighbour: !!r && ['below', 'above'].includes(el.dataset.side) && (() => {
+            const own = el.closest('[data-set]');
+            const row = own.dataset.pos.split('-')[0];
+            return [...board.querySelectorAll('[data-testid="set"]')].some((o) => o !== own && o.dataset.pos.split('-')[0] === row && (() => {
+              const b = o.getBoundingClientRect();
+              return r.left < b.right - 0.5 && r.right > b.left + 0.5;
+            })());
+          })(),
+          // Next to its own set (within 8px), not slid away from it.
+          far: !!r && (() => {
+            const s = el.closest('[data-set]').getBoundingClientRect();
+            return Math.max(0, s.left - r.right, r.left - s.right) > 8 || Math.max(0, s.top - r.bottom, r.top - s.bottom) > 8;
+          })(),
+          cut: !!r && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
+          title: el.closest('[data-set]').title,
         };
       });
       const de = document.documentElement;
       const tag = board.querySelector('.live-tag');
-      const tr = tag?.getBoundingClientRect();
-      const live = tag && { text: tag.textContent, ok: tr.left >= bb.left - 0.5 && tr.right <= bb.right + 0.5 && tag.scrollHeight <= tag.clientHeight + 1, w: Math.round(tr.width), sh: tag.scrollHeight, ch: tag.clientHeight };
+      let live = null;
+      if (tag) {
+        const tr = tag.getBoundingClientRect();
+        const verb = [...tag.children].filter((c) => !c.classList.contains('live-name'));
+        live = {
+          title: tag.title,
+          inside: tr.left >= bb.left - 0.5 && tr.right <= bb.right + 0.5,
+          oneLine: tag.scrollHeight <= tag.clientHeight + 1,
+          verbShown: verb.length > 0 && verb.every((v) => v.getBoundingClientRect().right <= tr.right + 0.5 && v.scrollWidth <= v.clientWidth + 1),
+          name: tag.querySelector('.live-name').textContent,
+          // The space between the name and the rest of the sentence is still drawn.
+          spaced: verb.every((v) => !/^\s/.test(v.textContent) || /^\s/.test(v.innerText)) && verb.every((v) => !/\s$/.test(v.textContent) || /\s$/.test(v.innerText)),
+        };
+      }
       return { pageSw: de.scrollWidth, pageCw: de.clientWidth, sw: board.scrollWidth, cw: board.clientWidth, sh: board.scrollHeight, ch: board.clientHeight, labels, live };
     });
+  /** Problems with one measurement ('' when sound); shownAll: every note must be shown (sparse layouts). */
+  const problems = (m, { shownAll, longFull = shownAll, scroll = true, lang }) => {
+    const out = [];
+    if (m.pageSw > m.pageCw) out.push(`page scrolls ${m.pageSw}/${m.pageCw}`);
+    if (scroll && (m.sw > m.cw || m.sh > m.ch)) out.push(`board scrolls ${m.sw}/${m.cw} x ${m.sh}/${m.ch}`);
+    for (const l of m.labels) {
+      const bad = ['inside', 'onTiles', 'onGrip', 'onFlag', 'onLabel', 'cut', 'far', 'neighbour'].filter((k) => (k === 'inside' ? !l.inside : l[k]));
+      if (bad.length) out.push(`"${l.text}" ${l.form}/${l.side}: ${bad.join(',')}`);
+      if (shownAll && l.form === 'none') out.push(`"${l.text}" not shown`);
+      if (l.form !== 'full' && l.title !== l.text) out.push(`"${l.text}" ${l.form} without the full text as tooltip`);
+    }
+    if (longFull && !m.labels.some((l) => (lang === 'ko' ? l.text.includes('점수가 높은 쪽') : l.text.includes('higher-scoring')) && l.form === 'full')) out.push('the long joker note is not shown in full');
+    return out.join('; ');
+  };
+  const sum = (m) => m.labels.map((l) => `${l.form}${l.side ? `/${l.side}` : ''}`).join(',');
+
   for (const lang of ['en', 'ko'])
-    for (const theme of ['classic', 'daylight', 'midnight', 'sorbet'])
-      for (const size of SIZES) {
-        const L = `labels ${lang} ${theme} tiles:${size.tiles} text:${size.text} ${VW}x${VH}`;
-        const ctx = await browser.newContext({ viewport: { width: VW, height: VH }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
-        await ctx.addInitScript(
-          ({ lang, theme, size }) => {
-            localStorage.setItem('tilewise.lang', lang);
-            localStorage.setItem('tilewise.theme', theme);
-            localStorage.setItem('tilewise.tileSize', size.tiles);
-            localStorage.setItem('tilewise.textSize', size.text);
-            localStorage.setItem('tilewise.motion', 'reduce');
-          },
-          { lang, theme, size },
-        );
-        const page = await ctx.newPage();
-        const errors = [];
-        page.on('pageerror', (e) => errors.push(e.message));
-        await openSolo(page, `${BASE}/?seed=labels&speed=relaxed`);
-        await page.click('[data-testid="count-2"]');
-        await page.click('[data-testid="start"]');
-        await page.waitForSelector('[data-testid="game"]');
-        await lay(page, [{ tiles: JOKER_SET, r: 0, c: 0 }]);
-        await page.waitForSelector('[data-testid="joker-note"]', { timeout: 30000 });
-        const fails = [];
-        const seen = [];
-        for (const where of ['right', 'left', 'bottom', 'watching']) {
-          // The cells that fill the board without a scrollbar: Auto keeps one spare column and row free on your turn.
-          const g = await page.evaluate(() => {
-            const b = document.querySelector('[data-testid="board"]');
-            const grid = document.querySelector('[data-testid="table-grid"]');
-            return { cols: Math.floor(b.clientWidth / Number(grid.dataset.cw)), rows: Math.floor(b.clientHeight / Number(grid.dataset.ch)) };
-          });
-          const right = Math.max(0, g.cols - 1 - 3);
-          const bottom = Math.max(0, g.rows - 2);
-          const sets =
-            where === 'right'
-              ? [{ tiles: JOKER_SET, r: 0, c: right }, { tiles: BAD_SET, r: 2, c: right }]
-              : where === 'left'
-                ? [{ tiles: JOKER_SET, r: 0, c: 0 }, { tiles: BAD_SET, r: 2, c: 0 }]
-                : where === 'bottom'
-                  ? [{ tiles: JOKER_SET, r: bottom, c: right }, { tiles: BAD_SET, r: right >= 4 ? bottom : Math.max(0, bottom - 2), c: 0 }]
-                  : [{ tiles: JOKER_SET, r: g.rows - 1, c: g.cols - 3 }, { tiles: BAD_SET, r: g.cols >= 7 ? g.rows - 1 : 0, c: 0 }];
-          const watch = where === 'watching';
-          await lay(page, sets, watch);
-          if (watch) await page.waitForSelector('.live-tag', { timeout: 15000 }).catch(() => {});
-          await page.waitForFunction((n) => document.querySelectorAll('[data-testid="board"] .set-label').length === n, 2, { timeout: 15000 }).catch(() => {});
-          await page.waitForTimeout(150);
-          const m = await measure(page);
-          const long = m.labels.some((l) => (lang === 'ko' ? l.text.includes('점수가 높은 쪽') : l.text.includes('higher-scoring')));
-          const liveOk = !watch || (!!m.live && m.live.ok && m.live.text.includes(LONG_NAME));
-          const ok = m.labels.length === 2 && long && liveOk && m.pageSw <= m.pageCw && m.sw <= m.cw && m.sh <= m.ch && m.labels.every((l) => l.inside && !l.onTiles && !l.cut);
-          seen.push(`${where}: ${m.labels.map((l) => `${l.side} ${l.w}px/${l.lines}L`).join(', ')}${watch ? `, live tag ${m.live?.ok ? 'one line' : 'BAD'}` : ''}`);
-          if (!ok) fails.push(`${where}: page ${m.pageSw}/${m.pageCw}, board ${m.sw}/${m.cw} x ${m.sh}/${m.ch}, ${JSON.stringify(m.labels)}${watch ? `, live tag ${JSON.stringify(m.live)}` : ''}`);
-          if (theme === 'classic' && size.tiles === 'normal') await page.screenshot({ path: `${OUT}labels-${lang}-${where}-${VW}x${VH}.png` });
-          if (theme === 'sorbet' && size.tiles === 'large') await page.screenshot({ path: `${OUT}labels-${lang}-${where}-large-${VW}x${VH}.png` });
-        }
-        check(fails.length === 0, `${L}: joker and invalid-set labels at the right edge, left edge and bottom (yours, and flush in the corner while watching, with a ${LONG_NAME.length}-letter name in the "is rearranging" tag) stay inside the board, off their tiles, no sideways scroll (${fails.length ? fails.join(' | ') : seen.join('; ')})`);
-        check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+    for (const size of SIZES) {
+      const L = `labels ${lang} tiles:${size.tiles} text:${size.text} ${VW}x${VH}`;
+      const ctx = await browser.newContext({ viewport: { width: VW, height: VH }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+      await ctx.addInitScript(
+        ({ lang, size }) => {
+          localStorage.setItem('tilewise.lang', lang);
+          localStorage.setItem('tilewise.tileSize', size.tiles);
+          localStorage.setItem('tilewise.textSize', size.text);
+          localStorage.setItem('tilewise.motion', 'reduce');
+        },
+        { lang, size },
+      );
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await openSolo(page, `${BASE}/?seed=labels&speed=relaxed`);
+      await page.click('[data-testid="count-2"]');
+      await page.click('[data-testid="start"]');
+      await page.waitForSelector('[data-testid="game"]');
+      await lay(page, [{ tiles: JOKER_SET, r: 0, c: 0 }]);
+      if (!(await settled(page, 1))) {
+        check(false, `${L}: the joker note never appeared`);
         await ctx.close();
+        continue;
       }
-  // Low-tile badges on the phone strip: six players, three cards to a row, everyone else down to one or two tiles.
+      // The cells that fill the board without a scrollbar: Auto keeps one spare column and row free on your turn.
+      const g = await page.evaluate(() => {
+        const b = document.querySelector('[data-testid="board"]');
+        const grid = document.querySelector('[data-testid="table-grid"]');
+        return { cols: Math.floor(b.clientWidth / Number(grid.dataset.cw)), rows: Math.floor(b.clientHeight / Number(grid.dataset.ch)) };
+      });
+      const R = Math.max(0, g.cols - 1 - 3);
+      const B = Math.max(0, g.rows - 2);
+      const scenes = [
+        ['right', [{ tiles: JOKER_SET, r: 0, c: R }, { tiles: BAD_SET, r: 2, c: R }], { shownAll: true }],
+        ['left', [{ tiles: JOKER_SET, r: 0, c: 0 }, { tiles: BAD_SET, r: 2, c: 0 }], { shownAll: true }],
+        // Both in the bottom row when they fit side by side: the joker note must not land on the reason, nor reach under
+        // the other set (it may fall back to its short form).
+        ['bottom', [{ tiles: JOKER_SET, r: B, c: R }, { tiles: BAD_SET, r: R >= 4 ? B : Math.max(0, B - 2), c: 0 }], { shownAll: true, longFull: false }],
+        // Packed: sets right above, below and beside the joker set; notes may shrink or hide, never cover a tile.
+        ['packed', [{ tiles: FILL[0], r: 0, c: 0 }, { tiles: JOKER_SET, r: 1, c: 0 }, { tiles: FILL[1], r: 2, c: 0 }, { tiles: BAD_SET, r: 1, c: R }, { tiles: FILL[2], r: 0, c: R }, { tiles: FILL[3], r: 2, c: R }], { shownAll: false }],
+      ];
+      const fails = [];
+      const seen = [];
+      for (const [where, sets, opts] of scenes) {
+        await lay(page, sets);
+        if (!(await settled(page, 2))) {
+          fails.push(`${where}: the notes never appeared`);
+          continue;
+        }
+        const m = await measure(page);
+        const p = problems(m, { ...opts, lang });
+        seen.push(`${where} ${sum(m)}`);
+        if (p) fails.push(`${where}: ${p}`);
+        if (size.tiles === 'normal' || where !== 'packed') await page.screenshot({ path: `${OUT}labels-${lang}-${where}${size.tiles === 'large' ? '-large' : ''}-${VW}x${VH}.png` });
+      }
+      // Zoomed in past the board, scrolled to each side: notes stay in the visible part, and follow the scroll.
+      {
+        await lay(page, [{ tiles: JOKER_SET, r: 0, c: R + 1 }, { tiles: BAD_SET, r: 2, c: 0 }]);
+        const ok = await settled(page, 2);
+        for (let k = 0; k < 3; k++) await page.click('[data-testid="zoom-in"]');
+        await frames(page);
+        const wide = await page.evaluate(() => {
+          const b = document.querySelector('[data-testid="board"]');
+          return b.scrollWidth > b.clientWidth;
+        });
+        for (const side of ['right', 'left']) {
+          await page.evaluate((side) => {
+            const b = document.querySelector('[data-testid="board"]');
+            b.scrollLeft = side === 'right' ? b.scrollWidth : 0;
+          }, side);
+          await frames(page);
+          await frames(page);
+          const m = await measure(page);
+          const p = problems(m, { shownAll: false, scroll: false, lang });
+          seen.push(`zoomed ${side} ${sum(m)}`);
+          if (!ok || !wide || p) fails.push(`zoomed ${side}: ${!ok ? 'notes never appeared; ' : ''}${!wide ? 'the table did not get wider than the board; ' : ''}${p}`);
+          if (size.tiles === 'normal') await page.screenshot({ path: `${OUT}labels-${lang}-zoomed-${side}-${VW}x${VH}.png` });
+        }
+        for (let k = 0; k < 3; k++) await page.click('[data-testid="zoom-out"]');
+      }
+      // Watching someone else, flush in the corner (no spare row), in every theme.
+      {
+        await lay(page, [{ tiles: JOKER_SET, r: g.rows - 1, c: g.cols - 3 }, { tiles: BAD_SET, r: g.cols >= 7 ? g.rows - 1 : 0, c: 0 }], true);
+        const ok = (await page.waitForSelector('.live-tag', { timeout: 15000 }).then(() => true, () => false)) && (await settled(page, 2));
+        if (!ok) fails.push('watching: the "is rearranging" tag or the notes never appeared');
+        else
+          for (const theme of THEMES) {
+            await page.evaluate((th) => (document.documentElement.dataset.theme = th), theme);
+            await frames(page);
+            await frames(page);
+            const m = await measure(page);
+            const lv = m.live;
+            const tagBad = !lv ? 'no tag' : [!lv.inside && 'tag outside', !lv.oneLine && 'tag on two lines', !lv.verbShown && 'verb cut off', !lv.spaced && 'no space after the name', !lv.title.includes(LONG_NAME) && 'no full-text title'].filter(Boolean).join(',');
+            const p = [problems(m, { shownAll: true, longFull: false, lang }), tagBad].filter(Boolean).join('; ');
+            seen.push(`watching ${theme} ${sum(m)}`);
+            if (p) fails.push(`watching ${theme}: ${p}`);
+            if (theme === 'classic' || theme === 'daylight') await page.screenshot({ path: `${OUT}labels-${lang}-watching-${theme}${size.tiles === 'large' ? '-large' : ''}-${VW}x${VH}.png` });
+          }
+        await page.evaluate(() => (document.documentElement.dataset.theme = 'classic'));
+      }
+      check(fails.length === 0, `${L}: set notes (right edge, left edge, bottom row, packed, zoomed + scrolled, watching in every theme) stay in the visible board, next to their set, off every tile, grip, "!" flag and other note; the "is rearranging" tag keeps its verb (${fails.length ? fails.join(' | ') : seen.join('; ')})`);
+      check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+      await ctx.close();
+    }
+
+  // Low-tile warning on the phone strip: six players, three cards to a row, a chess clock on every card.
   for (const [lang, text] of [['en', 'normal'], ['ko', 'larger']]) {
-    const L = `labels badges ${lang} text:${text} 6 players ${VW}x${VH}`;
+    const L = `labels low-tile ${lang} text:${text} 6 players + clock ${VW}x${VH}`;
     const ctx = await browser.newContext({ viewport: { width: VW, height: VH }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
     await ctx.addInitScript(({ lang, text }) => (localStorage.setItem('tilewise.lang', lang), localStorage.setItem('tilewise.textSize', text), localStorage.setItem('tilewise.tileSize', 'large')), { lang, text });
     const page = await ctx.newPage();
@@ -3817,19 +3940,43 @@ if (want('labels')) {
       let k = 0;
       const take = (m) => all.slice(k, (k += m));
       const players = s.players.map((p, i) => ({ ...p, rack: take(i === 0 ? 10 : i % 2 ? 1 : 2), hasMelded: true }));
-      T.replace({ ...s, players, pool: all.slice(k), current: 0, turn: s.turn + 1, table: [], tablePos: [], working: { table: [], rack: [...players[0].rack], pos: [] }, undo: undefined, error: null });
+      T.replace({ ...s, players, pool: all.slice(k), current: 0, turn: s.turn + 1, turnTimeLimit: 0, clock: { bankMs: players.map(() => 599000), incrementMs: 0 }, table: [], tablePos: [], working: { table: [], rack: [...players[0].rack], pos: [] }, undo: undefined, error: null });
     });
-    await page.waitForFunction(() => document.querySelectorAll('.pcard .badge.few').length === 5, null, { timeout: 15000 }).catch(() => {});
-    const b = await page.evaluate(() => {
-      const badges = [...document.querySelectorAll('.pcard .badge.few')].map((e) => {
-        const r = e.getBoundingClientRect();
-        const c = e.closest('.pcard').getBoundingClientRect();
-        return r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.width > 8;
-      });
-      return { badges, page: document.documentElement.scrollWidth <= document.documentElement.clientWidth };
-    });
-    await page.screenshot({ path: `${OUT}labels-badges-${lang}-${VW}x${VH}.png` });
-    check(b.badges.length === 5 && b.badges.every(Boolean) && b.page, `${L}: every "last tile" / "2 left" badge stays inside its player card, no sideways scroll (${b.badges.filter(Boolean).length}/${b.badges.length} inside)`);
+    const appeared = await page.waitForFunction(() => document.querySelectorAll('.pcard .badge.few').length === 5 && document.querySelectorAll('[data-testid^="bank-"]').length === 6, null, { timeout: 15000 }).then(() => true, () => false);
+    const fails = [];
+    let seenCards = '';
+    if (!appeared) fails.push('the low-tile warnings or the clocks never appeared');
+    else
+      for (const theme of THEMES) {
+        await page.evaluate((th) => (document.documentElement.dataset.theme = th), theme);
+        await frames(page);
+        const cards = await page.evaluate(() =>
+          [...document.querySelectorAll('.pcard[data-few]')].map((card) => {
+            const c = card.getBoundingClientRect();
+            const inCard = (e) => {
+              const r = e.getBoundingClientRect();
+              return r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && e.scrollWidth <= e.clientWidth + 1;
+            };
+            const count = card.querySelector('.count');
+            const bank = card.querySelector('[data-testid^="bank-"]');
+            return {
+              count: count.innerText.trim(),
+              pill: getComputedStyle(count).backgroundColor !== 'rgba(0, 0, 0, 0)',
+              countOk: inCard(count),
+              bank: bank.innerText.trim(),
+              bankOk: inCard(bank),
+              said: card.querySelector('.badge.few').textContent,
+              tiles: card.dataset.few === 'last' ? '1' : '2',
+            };
+          }),
+        );
+        const sw = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+        const bad = cards.filter((x) => x.count !== x.tiles || !x.pill || !x.countOk || !/^\d+:\d\d$/.test(x.bank) || !x.bankOk || !x.said);
+        if (cards.length !== 5 || bad.length || !sw) fails.push(`${theme}: ${JSON.stringify(bad)}${sw ? '' : ' page scrolls'}`);
+        else if (theme === 'classic') seenCards = cards.map((x) => `${x.count}|${x.bank}|${x.said}`).join(' ');
+        if (theme === 'classic' || theme === 'daylight') await page.screenshot({ path: `${OUT}labels-badges-${lang}-${theme}-${VW}x${VH}.png` });
+      }
+    check(fails.length === 0, `${L}: in every theme each card's tile count shows as the warning pill in full ("1"/"2"), its clock reads in full, the warning is still read out (${fails.length ? fails.join(' | ') : seenCards})`);
     await ctx.close();
   }
 }
