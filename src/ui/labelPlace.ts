@@ -3,7 +3,7 @@
  * reading, or why the set is invalid) goes on the table.
  *
  * Geometry: Board.tsx writes setGeometry() onto the table grid as CSS variables (--tray-top, --grip-top, --grip-h,
- * --flag-top) that styles.css uses for the tray, the drag grip and the invalid "!" flag, so the placement below
+ * --flag-top, --flag-size, --flag-out) that styles.css uses for the tray, the drag grip and the invalid "!" flag, so the placement below
  * and the drawing cannot drift apart.
  *
  * Placement: every label must stay inside the visible part of the table, and must not cover any set's tiles, grip
@@ -40,7 +40,7 @@ export function setGeometry(tw: number, ch: number) {
   const trayTop = ch - tw * (TILE_H + 0.16);
   const gripH = Math.max(10, tw * 0.26);
   const gripTop = trayTop - gripH - 2;
-  // The invalid flag: a 16px dot on the tray's top-right corner.
+  // The invalid flag: a 16px dot on the tray's top-right corner, sticking out 4px past the set's right edge.
   const flagTop = ch - tw * (TILE_H + 0.36);
   return { trayTop, gripTop, gripH, flagTop, flagSize: 16, flagOut: 4 };
 }
@@ -49,7 +49,7 @@ export function setGeometry(tw: number, ch: number) {
 export function setBox(r: number, c: number, len: number, cw: number, ch: number, tw: number): Box {
   const g = setGeometry(tw, ch);
   const top = Math.min(g.gripTop, g.flagTop);
-  return { x: c * cw, y: r * ch + top, w: len * cw + g.flagOut, h: ch - top };
+  return { x: c * cw, y: r * ch + top, w: len * cw + g.flagOut, h: Math.max(ch, g.flagTop + g.flagSize) - top };
 }
 
 /** Space kept between a label and the visible table's edge. */

@@ -38,7 +38,13 @@ describe('setGeometry', () => {
     const rule = (sel: string) => css.match(new RegExp(`\\n${sel.replace(/[.*]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? '';
     expect(rule('.set::before')).toMatch(/inset: var\(--tray-top\)/);
     expect(rule('.set-handle')).toMatch(/top: var\(--grip-top\);[\s\S]*height: var\(--grip-h\)/);
-    expect(rule('.set.invalid::after')).toMatch(/top: var\(--flag-top\)/);
+    const flag = rule('.set.invalid::after');
+    expect(flag).toMatch(/right: calc\(-1 \* var\(--flag-out\)\);/);
+    expect(flag).toMatch(/top: var\(--flag-top\);/);
+    expect(flag).toMatch(/width: var\(--flag-size\);\s*height: var\(--flag-size\);/);
+    // No vertical position or height of the set's parts is written into the rules as a number (the flag's right and
+    // width are checked above; the grip's 4px side insets stay inside the set box).
+    for (const sel of ['.set::before', '.set-handle', '.set.invalid::after']) expect(rule(sel)).not.toMatch(/\n\s*(top|height):[^;]*\d+px/);
     // The tile height the tray is built around is the tiles' own.
     expect(css).toContain(`--h: calc(var(--tw) * ${TILE_H});`);
   });
@@ -51,7 +57,8 @@ describe('setGeometry', () => {
       expect(g.gripTop + g.gripH).toBeLessThanOrEqual(g.trayTop);
       const b = setBox(0, 0, 3, cellSize(tw).cw, ch, tw);
       expect(b.y).toBeLessThanOrEqual(Math.min(g.gripTop, g.flagTop));
-      expect(b.y + b.h).toBe(ch);
+      expect(b.y + b.h).toBeGreaterThanOrEqual(Math.max(ch, g.flagTop + g.flagSize));
+      expect(b.x + b.w).toBe(3 * cellSize(tw).cw + g.flagOut);
     }
   });
 });

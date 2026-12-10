@@ -1016,7 +1016,16 @@ export function Board(props: BoardProps) {
    * and again when the table scrolls or a note or the board changes size (text size setting, a late font).
    */
   const geom = setGeometry(tileSize, ch);
-  const geomVars = { '--tray-top': `${geom.trayTop}px`, '--grip-top': `${geom.gripTop}px`, '--grip-h': `${geom.gripH}px`, '--flag-top': `${geom.flagTop}px` };
+  const geomVars = {
+    '--tray-top': `${geom.trayTop}px`,
+    '--grip-top': `${geom.gripTop}px`,
+    '--grip-h': `${geom.gripH}px`,
+    '--flag-top': `${geom.flagTop}px`,
+    '--flag-size': `${geom.flagSize}px`,
+    '--flag-out': `${geom.flagOut}px`,
+  };
+  const hasCoach = !!(props.coach || canPractice || practice);
+  const coachRef = useRef<HTMLDivElement>(null);
   const placeRef = useRef({ tableLayout, cw, ch, tileSize });
   placeRef.current = { tableLayout, cw, ch, tileSize };
   const placeNotes = useCallback(() => {
@@ -1083,7 +1092,7 @@ export function Board(props: BoardProps) {
       if (setEl && el.dataset.form !== 'full') setEl.title = el.querySelector('.lf')!.textContent ?? '';
     });
   }, []);
-  const noteKey = [layoutKey(tableLayout), cw, ch, tileSize, gridCols, gridRows, boardSize.w, boardSize.h, liveChanged, practice, ...setNotes.map((n, i) => (n.label ? `${i}:${n.label.full}` : ''))].join('|');
+  const noteKey = [layoutKey(tableLayout), cw, ch, tileSize, gridCols, gridRows, boardSize.w, boardSize.h, liveChanged, practice, hasCoach, ...setNotes.map((n, i) => (n.label ? `${i}:${n.label.full}` : ''))].join('|');
   useLayoutEffect(placeNotes, [noteKey, placeNotes]);
   useEffect(() => {
     const board = boardRef.current;
@@ -1097,10 +1106,19 @@ export function Board(props: BoardProps) {
     const ro = new ResizeObserver(later);
     ro.observe(board);
     for (const el of board.querySelectorAll('.set-label > span, .live-tag')) ro.observe(el);
+    // The coach slot's pieces (practice bar, hint card) float over the table and notes keep off them: place again
+    // when one appears, closes or changes size, even with the table unchanged.
+    const slot = coachRef.current;
+    const mo = new MutationObserver(later);
+    if (slot) {
+      ro.observe(slot);
+      mo.observe(slot, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    }
     return () => {
       cancelAnimationFrame(frame);
       board.removeEventListener('scroll', later);
       ro.disconnect();
+      mo.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteKey, placeNotes]);
@@ -1310,8 +1328,8 @@ export function Board(props: BoardProps) {
 
       {/* Over the table, but outside its scroll area so it never changes the table's size. */}
       {props.notice && <div className="seat-notice">{props.notice}</div>}
-      {(props.coach || canPractice || practice) && (
-        <div className="coach-slot">
+      {hasCoach && (
+        <div className="coach-slot" ref={coachRef}>
           {(canPractice || practice) && practiceBar}
           {props.coach}
         </div>

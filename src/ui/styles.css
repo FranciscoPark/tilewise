@@ -858,7 +858,7 @@ h2 {
   /* The set's tray, drawn behind its tiles. */
   content: '';
   position: absolute;
-  /* --tray-top, --grip-top, --grip-h, --flag-top: set on .table-grid by Board.tsx from setGeometry() (labelPlace.ts). */
+  /* --tray-top, --grip-top, --grip-h, --flag-*: set on .table-grid by Board.tsx from setGeometry() (labelPlace.ts). */
   inset: var(--tray-top) 1px 0 1px;
   border-radius: calc(var(--tw) * 0.2);
   background: var(--tray);
@@ -878,14 +878,14 @@ h2 {
 .set.invalid::after {
   content: '!';
   position: absolute;
-  right: -4px;
+  right: calc(-1 * var(--flag-out));
   top: var(--flag-top);
-  width: 16px;
-  height: 16px;
+  width: var(--flag-size);
+  height: var(--flag-size);
   border-radius: 50%;
   background: var(--bad);
   color: var(--bad-ink);
-  font: 800 11px/16px system-ui, sans-serif;
+  font: 800 11px/var(--flag-size) system-ui, sans-serif;
   text-align: center;
   pointer-events: none;
 }

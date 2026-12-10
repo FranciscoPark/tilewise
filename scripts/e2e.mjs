@@ -3749,6 +3749,9 @@ if (want('labels')) {
         const top = r.top + parseFloat(cs.top);
         return { left: r.right - parseFloat(cs.right) - w, right: r.right - parseFloat(cs.right), top, bottom: top + parseFloat(cs.height) };
       });
+      // What floats over the table from the coach slot (practice bar pieces, hint card).
+      const pe = (e) => (e ? getComputedStyle(e).pointerEvents : 'auto');
+      const floats = [...document.querySelectorAll('.coach-slot *')].filter((e) => pe(e) !== 'none' && pe(e.parentElement) === 'none').map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.height);
       const all = [...board.querySelectorAll('.set-label')];
       const shown = all.filter((el) => el.dataset.form === 'full' || el.dataset.form === 'short');
       const rects = shown.map((el) => el.getBoundingClientRect());
@@ -3764,6 +3767,7 @@ if (want('labels')) {
           onGrip: !!r && grips.some((t) => hit(r, t)),
           onFlag: !!r && flags.some((t) => hit(r, t)),
           onLabel: !!r && rects.some((o, j) => j !== k && hit(r, o)),
+          onFloat: !!r && floats.some((f) => hit(r, f)),
           // Under or over its set, not also under or over a neighbour in that row (it would read as the neighbour's).
           neighbour: !!r && ['below', 'above'].includes(el.dataset.side) && (() => {
             const own = el.closest('[data-set]');
@@ -3806,7 +3810,7 @@ if (want('labels')) {
     if (m.pageSw > m.pageCw) out.push(`page scrolls ${m.pageSw}/${m.pageCw}`);
     if (scroll && (m.sw > m.cw || m.sh > m.ch)) out.push(`board scrolls ${m.sw}/${m.cw} x ${m.sh}/${m.ch}`);
     for (const l of m.labels) {
-      const bad = ['inside', 'onTiles', 'onGrip', 'onFlag', 'onLabel', 'cut', 'far', 'neighbour'].filter((k) => (k === 'inside' ? !l.inside : l[k]));
+      const bad = ['inside', 'onTiles', 'onGrip', 'onFlag', 'onLabel', 'cut', 'far', 'neighbour', 'onFloat'].filter((k) => (k === 'inside' ? !l.inside : l[k]));
       if (bad.length) out.push(`"${l.text}" ${l.form}/${l.side}: ${bad.join(',')}`);
       if (shownAll && l.form === 'none') out.push(`"${l.text}" not shown`);
       if (l.form !== 'full' && l.title !== l.text) out.push(`"${l.text}" ${l.form} without the full text as tooltip`);
@@ -3873,6 +3877,26 @@ if (want('labels')) {
         if (p) fails.push(`${where}: ${p}`);
         if (size.tiles === 'normal' || where !== 'packed') await page.screenshot({ path: `${OUT}labels-${lang}-${where}${size.tiles === 'large' ? '-large' : ''}-${VW}x${VH}.png` });
       }
+      // A hint card opens over the table (nothing else changes): the notes move off it, and come back once it closes.
+      {
+        await lay(page, [{ tiles: JOKER_SET, r: B, c: 0 }, { tiles: BAD_SET, r: B, c: R }]);
+        const ok = await settled(page, 2);
+        const before = ok ? sum(await measure(page)) : '';
+        await page.click('[data-testid="hint"]');
+        const card = await page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 }).then(() => true, () => false);
+        await frames(page);
+        await frames(page);
+        const open = await measure(page);
+        await page.screenshot({ path: `${OUT}labels-${lang}-hint${size.tiles === 'large' ? '-large' : ''}-${VW}x${VH}.png` });
+        await page.click('[data-testid="hint-close"]').catch(() => {});
+        const closed = await page.waitForSelector('[data-testid="hint-card"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+        await frames(page);
+        await frames(page);
+        const after = await measure(page);
+        const p = [problems(open, { shownAll: false, longFull: false, lang }), problems(after, { shownAll: true, longFull: false, lang })].filter(Boolean).join('; ');
+        seen.push(`hint ${before} -> ${sum(open)} -> ${sum(after)}`);
+        if (!ok || !card || !closed || p || sum(after) !== before) fails.push(`hint: ${!ok ? 'notes never appeared; ' : ''}${!card ? 'no hint card; ' : ''}${!closed ? 'the card did not close; ' : ''}${sum(after) !== before ? `not back where they were (${before} -> ${sum(after)}); ` : ''}${p}`);
+      }
       // Zoomed in past the board, scrolled to each side: notes stay in the visible part, and follow the scroll.
       {
         await lay(page, [{ tiles: JOKER_SET, r: 0, c: R + 1 }, { tiles: BAD_SET, r: 2, c: 0 }]);
@@ -3918,7 +3942,7 @@ if (want('labels')) {
           }
         await page.evaluate(() => (document.documentElement.dataset.theme = 'classic'));
       }
-      check(fails.length === 0, `${L}: set notes (right edge, left edge, bottom row, packed, zoomed + scrolled, watching in every theme) stay in the visible board, next to their set, off every tile, grip, "!" flag and other note; the "is rearranging" tag keeps its verb (${fails.length ? fails.join(' | ') : seen.join('; ')})`);
+      check(fails.length === 0, `${L}: set notes (right edge, left edge, bottom row, packed, hint card open + closed, zoomed + scrolled, watching in every theme) stay in the visible board, next to their set, off every tile, grip, "!" flag and other note; the "is rearranging" tag keeps its verb (${fails.length ? fails.join(' | ') : seen.join('; ')})`);
       check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
       await ctx.close();
     }
