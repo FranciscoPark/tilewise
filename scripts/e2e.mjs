@@ -1795,7 +1795,14 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await page.tap('[data-testid="undo-move"]');
   // The click a tap produces comes after the touch events tap() waits for: wait for the tile, not one instant snapshot.
   const undone = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
-  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
+  const why = undone
+    ? ''
+    : await page.$eval('[data-testid="undo-move"]', (b) => {
+        const r = b.getBoundingClientRect();
+        const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return ` [undo-move disabled=${b.disabled} box=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} top=${top?.dataset?.testid ?? top?.className} rack=${!!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]')}]`;
+      }).catch((e) => ` [${e.message.split('\n')[0]}]`);
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)${why}`);
   // Or drag it back onto the rack, in one gesture.
   const bp = await T.at(boardTileSel('coral.5.1'));
   const rp = await T.at('[data-testid="rack"]');
