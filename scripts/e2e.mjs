@@ -1811,7 +1811,15 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
         const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
         return ` [undo-move disabled=${b.disabled} box=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} top=${top?.dataset?.testid ?? top?.className} rack=${!!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]')} events=${window.__ev.join(' ')} flick=${window.__fl.slice(0, 8).join(' ')}]`;
       }).catch((e) => ` [${e.message.split('\n')[0]}]`);
-  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)${why}`);
+  let retry = '';
+  if (!undone) {
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => (window.__ev = [`now@${Math.round(performance.now())}`]));
+    await page.tap('[data-testid="undo-move"]');
+    const again = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
+    retry = ` second tap 1 s later: undone=${again} events=${await page.evaluate(() => window.__ev.join(' '))} ua=${await page.evaluate(() => navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0])}`;
+  }
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)${why}${retry}`);
   // Or drag it back onto the rack, in one gesture.
   const bp = await T.at(boardTileSel('coral.5.1'));
   const rp = await T.at('[data-testid="rack"]');
