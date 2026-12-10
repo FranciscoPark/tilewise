@@ -1687,41 +1687,38 @@ if (want('feel')) {
 async function touchInput(page) {
   const cdp = await page.context().newCDPSession(page);
   const pt = (x, y) => [{ x, y, id: 1 }];
-  /** Event time (s since the epoch) of a timed gesture in progress, else null (events take the current time). */
-  let clock = null;
-  /** When the current touch started (ms since the epoch). */
-  let startedAt = 0;
+  /*
+   * One clock per gesture, so every event of a touch carries a timestamp that never goes backwards. Untimed events take
+   * the current time (or the gesture's clock if that is ahead); a timed move (`stepMs`) advances the clock by exactly
+   * that much per event, and the touchEnd after it continues the same pace. A new touchStart restarts the clock.
+   */
+  let clock = 0;
+  /** The step of the gesture's last move when it was timed, else 0. */
+  let pace = 0;
+  const tick = (stepMs = 0) => (clock = stepMs ? clock + stepMs : Math.max(Date.now(), clock));
+  const send = (type, touchPoints, stepMs) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: tick(stepMs) / 1000 });
   const at = async (sel) => {
     const b = await page.locator(sel).boundingBox();
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
+  const start = (p) => {
+    clock = 0;
+    pace = 0;
+    return send('touchStart', pt(p.x, p.y));
+  };
   return {
-    start: (p) => {
-      startedAt = Date.now();
-      return cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y), timestamp: startedAt / 1000 });
+    start,
+    /** Move in `steps`; with `stepMs` the events are that far apart in event time, whatever CDP's delivery speed. */
+    moveTo: async (from, to, steps = 10, { stepMs = 0 } = {}) => {
+      for (let i = 1; i <= steps; i++) await send('touchMove', pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps), stepMs);
+      pace = stepMs;
     },
-    /**
-     * Move in `steps`. With `stepMs` the events carry their own timestamps, that far apart from the touch's start (and
-     * `end` continues that clock), so a gesture's speed is what the check says, not however fast CDP delivers events.
-     */
-    moveTo: async (from, to, steps = 10, { stepMs } = {}) => {
-      const t0 = startedAt;
-      for (let i = 1; i <= steps; i++) {
-        if (stepMs) clock = (t0 + i * stepMs) / 1000;
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps), ...(stepMs ? { timestamp: clock } : {}) });
-      }
-      if (stepMs) clock += stepMs / 1000;
-    },
-    end: () => {
-      const timestamp = clock;
-      clock = null;
-      return cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], ...(timestamp ? { timestamp } : {}) });
-    },
+    end: () => send('touchEnd', [], pace),
     at,
     /** Press and hold `sel` for `ms` without moving. */
     hold: async (sel, ms = 650) => {
       const p = await at(sel);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) });
+      await start(p);
       await page.waitForTimeout(ms);
       return p;
     },
@@ -1841,6 +1838,71 @@ async function touchLockedDemo(page, label) {
   await T.end();
   const after = await tableSets(page);
   check(!lifted && JSON.stringify(after) === JSON.stringify(before) && (await selectedTiles(page)).length === 0 && !(await page.$('[data-testid="set-handle-0"]')), `${label}: before the opening meld, long-press on a turn-start set does nothing (no lift, no handle, no selection)`);
+}
+
+if (want('flickdiag')) {
+  // TEMPORARY diagnostic: is the first tap after a flick lost, and why?
+  const variants = [
+    ['timed flick 90px/45ms', { flick: 'timed' }],
+    ['untimed flick (CDP pace)', { flick: 'untimed' }],
+    ['slow drag down 90px/600ms (no flick)', { flick: 'slow' }],
+    ['timed flick, tap 400 ms later', { flick: 'timed', wait: 400 }],
+    ['timed flick, html/body/board touch-action none', { flick: 'timed', ta: true }],
+    ['timed flick, tap = CDP touch on our session', { flick: 'timed', ownTap: true }],
+    ['timed flick, preventDefault on touchmove', { flick: 'timed', pdMove: true }],
+  ];
+  for (const [name, v] of variants) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const page = await ctx.newPage();
+    const T = await touchInput(page);
+    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'flickdiag' });
+    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+    if (v.ta) await page.addStyleTag({ content: 'html, body, [data-testid="board"] { touch-action: none !important; }' });
+    if (v.pdMove) await page.evaluate(() => document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false, capture: true }));
+    const lone = await freeCell(page);
+    await dragToCell(page, rackTile('coral.5.1'), lone.r, lone.c);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      window.__ev = [];
+      for (const t of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'pointercancel', 'click']) document.addEventListener(t, (e) => window.__ev.push(`${t}:${e.target?.dataset?.testid ?? e.target?.className ?? ''}${e.defaultPrevented ? '!' : ''}`), true);
+      window.addEventListener('scroll', (e) => window.__ev.push(`SCROLL:${e.target?.dataset?.testid ?? e.target?.nodeName}`), true);
+    });
+    const trace = name.startsWith('timed flick 90');
+    if (trace) await browser.startTracing(page, { path: `${OUT}flickdiag-trace.json`, categories: ['input', 'benchmark', 'disabled-by-default-input', 'latencyInfo'] });
+    const fp = await T.at(boardTileSel('coral.5.1'));
+    await T.start(fp);
+    const to = { x: fp.x + 2, y: fp.y + 90 };
+    if (v.flick === 'timed') await T.moveTo(fp, to, 3, { stepMs: 15 });
+    else if (v.flick === 'slow') await T.moveTo(fp, to, 6, { stepMs: 100 });
+    else await T.moveTo(fp, to, 3);
+    await T.end();
+    const back = !!(await page.$(rackTile('coral.5.1')));
+    if (v.wait) await page.waitForTimeout(v.wait);
+    await page.evaluate(() => window.__ev.push('|TAP'));
+    if (v.ownTap) {
+      const u = await T.at('[data-testid="undo-move"]');
+      await T.start(u);
+      await T.end();
+    } else await page.tap('[data-testid="undo-move"]');
+    await page.waitForTimeout(800);
+    const clicked = await page.evaluate(() => window.__ev.slice(window.__ev.indexOf('|TAP')).some((x) => x.startsWith('click')));
+    if (trace) await browser.stopTracing();
+    console.log(`DIAG ${name}: rack-after-flick=${back} undo-click=${clicked} events=${await page.evaluate(() => window.__ev.join(' '))}`);
+    if (trace) {
+      const { readFileSync } = await import('node:fs');
+      const d = JSON.parse(readFileSync(`${OUT}flickdiag-trace.json`, 'utf8'));
+      const ev = (d.traceEvents ?? d).filter((e) => /Fling|Gesture|Tap|Suppress|TouchAction|InputRouter|Scroll/i.test(e.name + JSON.stringify(e.args ?? {}).slice(0, 300)));
+      const names = {};
+      for (const e of ev) {
+        const k = `${e.name}${e.args?.data?.type ? `(${e.args.data.type})` : ''}${e.args?.type ? `[${e.args.type}]` : ''}`;
+        names[k] = (names[k] ?? 0) + 1;
+      }
+      console.log(`DIAG trace: ${JSON.stringify(names)}`);
+      const seq = ev.filter((e) => e.ph !== 'E').map((e) => `${e.name}${e.args?.data?.type ? `(${e.args.data.type})` : ''}${e.args?.type ? `[${e.args.type}]` : ''}${e.args?.chrome_latency_info?.type ? `{${e.args.chrome_latency_info.type}}` : ''}`);
+      console.log(`DIAG trace seq: ${seq.slice(0, 400).join(' > ')}`);
+    }
+    await ctx.close();
+  }
 }
 
 if (want('touch')) {
