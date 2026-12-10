@@ -1788,13 +1788,8 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
   await T.end();
   check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
-  // The step undo is still there: Undo move puts the flicked tile back on the table.
-  // A flick is also a fling to the browser, and on a touchscreen the next touch only stops that fling (Chrome on Linux
-  // swallows its click), as a finger landing on a page still in motion would. So first a touch on an empty table cell,
-  // which does nothing with no tile selected, then the tap on Undo move.
-  const rest = await freeCell(page);
-  const rp0 = await cellPoint(page, rest.r, rest.c);
-  await page.touchscreen.tap(rp0.x, rp0.y);
+  // The step undo is still there: Undo move, tapped straight after the flick, puts the tile back on the table.
+  // (Chrome turns an unhandled fast swipe into a fling and swallows the next tap; the app marks tile swipes handled.)
   await page.tap('[data-testid="undo-move"]');
   const undone = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
   check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);

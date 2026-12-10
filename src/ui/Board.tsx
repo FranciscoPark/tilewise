@@ -559,6 +559,21 @@ export function Board(props: BoardProps) {
   /** A tile to focus once the next render shows it (it moved between the rack and the table, or along the table). */
   const focusNext = useRef<TileId | null>(null);
   const gameRef = useRef<HTMLDivElement>(null);
+  /*
+   * A swipe that starts on a tile or a set's grip is a drag, never a scroll (both are touch-action: none). Tell the
+   * browser too: with the touch moves left unhandled, Chrome still turns a fast swipe (a flick back to the rack, a quick
+   * drag) into a fling. It scrolls nothing, but the next touch "stops" it and that tap is swallowed, so Undo move tapped
+   * straight after a flick did nothing. A static non-passive listener, so the browser knows of it before a touch starts.
+   */
+  useEffect(() => {
+    const el = gameRef.current;
+    if (!el) return;
+    const onMove = (e: TouchEvent) => {
+      if (e.cancelable && (e.target as Element | null)?.closest?.('[data-tile],[data-set-handle]')) e.preventDefault();
+    };
+    el.addEventListener('touchmove', onMove, { passive: false });
+    return () => el.removeEventListener('touchmove', onMove);
+  }, []);
   const select = (id: TileId) => {
     if (watching) return announce(t('say.readOnly'));
     if (!dragAllowed(id)) return announce(t('say.cantMove'));
