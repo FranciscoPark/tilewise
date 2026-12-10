@@ -167,8 +167,11 @@ export function useTileDrag(opts: {
     };
 
     let last = { x: sx, y: sy };
-    /** Recent pointer positions (flick detection). */
-    const samples: Sample[] = [{ x: sx, y: sy, t: performance.now() }];
+    /**
+     * Recent pointer positions (flick detection), timed by each event's own timestamp: when the finger was there, not
+     * when this handler got to run (a busy page delays and batches handlers, which would misjudge the flick's speed).
+     */
+    const samples: Sample[] = [{ x: sx, y: sy, t: e.timeStamp }];
     const touchLike = e.pointerType !== 'mouse';
     /** A long-press fired: the release is not a tap. */
     let held = false;
@@ -204,7 +207,7 @@ export function useTileDrag(opts: {
 
     const move = (ev: PointerEvent) => {
       last = { x: ev.clientX, y: ev.clientY };
-      samples.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
+      samples.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
       if (samples.length > 8) samples.shift();
       if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) < THRESHOLD) return;
       if (!active) {
@@ -221,7 +224,7 @@ export function useTileDrag(opts: {
     const up = (ev: PointerEvent) => {
       done();
       if (active) {
-        samples.push({ x: ev.clientX, y: ev.clientY, t: performance.now() });
+        samples.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
         // Flicking is a touch / pen gesture: a fast mouse drag is still an ordinary drop.
         if (!drag && id && touchLike && isFlick(samples) && optsRef.current.onFlick?.(group ?? [id])) return;
         const hit = hitFor(ev.clientX, ev.clientY);

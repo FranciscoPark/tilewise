@@ -5,7 +5,9 @@
  * Screenshots go to ./screenshots.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { chromium } from 'playwright-core';
 
 const PORT = Number(process.env.E2E_PORT) || 5179;
@@ -34,7 +36,15 @@ await new Promise((resolve, reject) => {
 const ONLY = process.env.E2E_ONLY;
 const want = (name) => !ONLY || ONLY.split(',').includes(name);
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const nativeChrome = (() => {
+  const app = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (process.env.E2E_ROSETTA || process.platform !== 'darwin' || process.arch !== 'x64' || !os.cpus()[0]?.model.startsWith('Apple') || !existsSync(app)) return null;
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tilewise-chrome-'));
+  const file = path.join(dir, 'chrome');
+  writeFileSync(file, `#!/bin/sh\nexec /usr/bin/arch -arm64 "${app}" "$@"\n`, { mode: 0o755 });
+  return file;
+})();
+const browser = await chromium.launch(nativeChrome ? { executablePath: nativeChrome, headless: true } : { channel: 'chrome', headless: true });
 // The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
 {
   const newContext = browser.newContext.bind(browser);
@@ -1628,10 +1638,17 @@ async function feelDemo(page, label, { reduced = false } = {}) {
   const after2 = (await calls()).slice(before2);
   check(after2.join() === 'lastTile' && last?.fx === 'last' && game === 'last' && (reduced ? last.anim === 'none' && sweep === 'none' : last.anim.startsWith('fx-last') && sweep === 'fx-sweep'), `${label}: playing the last tile plays one "lastTile" cue with a bigger landing and a sweep over the tray (${after2.join()}; ${JSON.stringify(last)}, sweep ${sweep})`);
   if (!reduced) await page.screenshot({ path: `${OUT}feel-last-tile-1280x720.png` });
-  const t1 = Date.now();
+  // "Straight away" is about frames, not milliseconds (a slow machine or emulated browser stretches both alike):
+  // the results must already be on screen in the first frame painted after the click, with no timer in between.
+  await page.evaluate(() => {
+    window.__resultsAtFrame = null;
+    document.querySelector('[data-testid="end-turn"]').addEventListener('click', () => requestAnimationFrame(() => (window.__resultsAtFrame = !!document.querySelector('[data-testid="results"]'))), { capture: true, once: true });
+  });
   await page.click('[data-testid="end-turn"]');
-  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 });
-  check(Date.now() - t1 < 1500 && (await waitCue('win')), `${label}: End turn then shows the results straight away, with the win cue (${Date.now() - t1} ms)`);
+  await page.waitForFunction(() => window.__resultsAtFrame !== null, null, { timeout: 5000 });
+  const firstFrame = await page.evaluate(() => window.__resultsAtFrame);
+  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 }).catch(() => {});
+  check(firstFrame && (await waitCue('win')), `${label}: End turn then shows the results straight away (in the first frame after the click: ${firstFrame}), with the win cue`);
 }
 if (want('feel')) {
   for (const reduced of [false, true]) {
@@ -1670,16 +1687,36 @@ if (want('feel')) {
 async function touchInput(page) {
   const cdp = await page.context().newCDPSession(page);
   const pt = (x, y) => [{ x, y, id: 1 }];
+  /** Event time (s since the epoch) of a timed gesture in progress, else null (events take the current time). */
+  let clock = null;
+  /** When the current touch started (ms since the epoch). */
+  let startedAt = 0;
   const at = async (sel) => {
     const b = await page.locator(sel).boundingBox();
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
   return {
-    start: (p) => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y) }),
-    moveTo: async (from, to, steps = 10) => {
-      for (let i = 1; i <= steps; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps) });
+    start: (p) => {
+      startedAt = Date.now();
+      return cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(p.x, p.y), timestamp: startedAt / 1000 });
     },
-    end: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    /**
+     * Move in `steps`. With `stepMs` the events carry their own timestamps, that far apart from the touch's start (and
+     * `end` continues that clock), so a gesture's speed is what the check says, not however fast CDP delivers events.
+     */
+    moveTo: async (from, to, steps = 10, { stepMs } = {}) => {
+      const t0 = startedAt;
+      for (let i = 1; i <= steps; i++) {
+        if (stepMs) clock = (t0 + i * stepMs) / 1000;
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps), ...(stepMs ? { timestamp: clock } : {}) });
+      }
+      if (stepMs) clock += stepMs / 1000;
+    },
+    end: () => {
+      const timestamp = clock;
+      clock = null;
+      return cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], ...(timestamp ? { timestamp } : {}) });
+    },
     at,
     /** Press and hold `sel` for `ms` without moving. */
     hold: async (sel, ms = 650) => {
@@ -1749,7 +1786,8 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await page.waitForTimeout(200);
   const fp = await T.at(boardTileSel('coral.5.1'));
   await T.start(fp);
-  await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3);
+  // 90 px down in 45 ms (2 px/ms): a clear flick, whatever the machine's speed.
+  await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3, { stepMs: 15 });
   const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
   await T.end();
   check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
@@ -3574,10 +3612,21 @@ if (want('sizes')) {
   check(parse?.text === 'larger' && parse.tiles === 'large' && parse.shapes === 'on' && parse.motion === 'reduce' && parse.app === 0 && saved.join() === 'larger,large,1,reduce', `${L}: the settings are saved in this browser and on <html> before the app renders (${JSON.stringify(parse)})`);
   // Reduce motion forced on: the turn banner fades instead of moving, like the system setting.
   await openSolo(page, `${BASE}/?seed=motion&speed=fast`);
+  // The banner lives 1.5 s and may come up with the first render, so note its animation the moment it is added
+  // rather than racing a lookup against it.
+  await page.evaluate(() => {
+    window.__bannerAnim = null;
+    new MutationObserver((records, obs) => {
+      const b = document.querySelector('[data-testid="turn-banner"]');
+      if (!b) return;
+      window.__bannerAnim = getComputedStyle(b).animationName;
+      obs.disconnect();
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await page.click('[data-testid="count-2"]');
   await page.click('[data-testid="start"]');
   await page.waitForSelector('[data-testid="game"]');
-  const banner = await page.waitForSelector('[data-testid="turn-banner"]', { timeout: 20000 }).then((b) => b.evaluate((e) => getComputedStyle(e).animationName)).catch(() => null);
+  const banner = await page.waitForFunction(() => window.__bannerAnim, null, { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
   check(banner === 'turn-banner-fade', `${L}: Reduce motion forced on uses the reduced-motion animations without the system setting (banner: ${banner})`);
   // Korean: the section and the dialog are translated.
   await page.click('[data-testid="menu"]');
