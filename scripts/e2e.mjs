@@ -1785,10 +1785,6 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   const misdropped = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
   await page.waitForTimeout(200);
   const fp = await T.at(boardTileSel('coral.5.1'));
-  await page.evaluate(() => {
-    window.__fl = [`now@${Math.round(performance.now())}`];
-    for (const t of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(t, (e) => window.__fl.push(`${t}@${Math.round(e.timeStamp)}/${Math.round(performance.now())}`), true);
-  });
   await T.start(fp);
   // 90 px down in 45 ms (2 px/ms): a clear flick, whatever the machine's speed.
   await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3, { stepMs: 15 });
@@ -1796,30 +1792,15 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await T.end();
   check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
   // The step undo is still there: Undo move puts the flicked tile back on the table.
-  await page.evaluate(() => {
-    window.__ev = [];
-    for (const t of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'pointercancel', 'click']) document.addEventListener(t, (e) => window.__ev.push(`${t}@${Math.round(e.timeStamp)}:${e.target?.dataset?.testid ?? e.target?.className ?? ''}`), true);
-    window.__ev.push(`now@${Math.round(performance.now())}`);
-  });
+  // A flick is also a fling to the browser, and on a touchscreen the next touch only stops that fling (Chrome on Linux
+  // swallows its click), as a finger landing on a page still in motion would. So first a touch on an empty table cell,
+  // which does nothing with no tile selected, then the tap on Undo move.
+  const rest = await freeCell(page);
+  const rp0 = await cellPoint(page, rest.r, rest.c);
+  await page.touchscreen.tap(rp0.x, rp0.y);
   await page.tap('[data-testid="undo-move"]');
-  // The click a tap produces comes after the touch events tap() waits for: wait for the tile, not one instant snapshot.
   const undone = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
-  const why = undone
-    ? ''
-    : await page.$eval('[data-testid="undo-move"]', (b) => {
-        const r = b.getBoundingClientRect();
-        const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-        return ` [undo-move disabled=${b.disabled} box=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} top=${top?.dataset?.testid ?? top?.className} rack=${!!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]')} events=${window.__ev.join(' ')} flick=${window.__fl.slice(0, 8).join(' ')}]`;
-      }).catch((e) => ` [${e.message.split('\n')[0]}]`);
-  let retry = '';
-  if (!undone) {
-    await page.waitForTimeout(1000);
-    await page.evaluate(() => (window.__ev = [`now@${Math.round(performance.now())}`]));
-    await page.tap('[data-testid="undo-move"]');
-    const again = await page.waitForSelector(boardTileSel('coral.5.1'), { timeout: 3000 }).then(() => true, () => false);
-    retry = ` second tap 1 s later: undone=${again} events=${await page.evaluate(() => window.__ev.join(' '))} ua=${await page.evaluate(() => navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0])}`;
-  }
-  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)${why}${retry}`);
+  check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)`);
   // Or drag it back onto the rack, in one gesture.
   const bp = await T.at(boardTileSel('coral.5.1'));
   const rp = await T.at('[data-testid="rack"]');
