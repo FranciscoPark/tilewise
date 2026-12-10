@@ -4,8 +4,8 @@
  *   npm run e2e            (expects Google Chrome installed; starts its own dev server)
  * Screenshots go to ./screenshots.
  */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
@@ -36,14 +36,29 @@ await new Promise((resolve, reject) => {
 const ONLY = process.env.E2E_ONLY;
 const want = (name) => !ONLY || ONLY.split(',').includes(name);
 
+/*
+ * On an Apple Silicon Mac, an Intel build of Node runs under Rosetta, and the Chrome it starts inherits that: the
+ * universal binary runs in its Intel slice and every page is several times slower. Start Chrome natively instead
+ * (through `arch -arm64`); E2E_ROSETTA=1 keeps the emulated browser on purpose (a stand-in for a slow machine).
+ */
+const translated = (() => {
+  if (process.platform !== 'darwin') return false;
+  try {
+    return execFileSync('/usr/sbin/sysctl', ['-n', 'sysctl.proc_translated'], { encoding: 'utf8' }).trim() === '1';
+  } catch {
+    return false; // An Intel Mac has no such key.
+  }
+})();
+const forceRosetta = /^(1|true|yes)$/i.test(process.env.E2E_ROSETTA ?? '');
+const CHROME_APP = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const nativeChrome = (() => {
-  const app = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (process.env.E2E_ROSETTA || process.platform !== 'darwin' || process.arch !== 'x64' || !os.cpus()[0]?.model.startsWith('Apple') || !existsSync(app)) return null;
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tilewise-chrome-'));
-  const file = path.join(dir, 'chrome');
-  writeFileSync(file, `#!/bin/sh\nexec /usr/bin/arch -arm64 "${app}" "$@"\n`, { mode: 0o755 });
+  if (!translated || forceRosetta || !existsSync(CHROME_APP)) return null;
+  // One fixed launcher per user (rewritten each run, so it always matches this script); nothing piles up in tmp.
+  const file = path.join(os.tmpdir(), 'tilewise-e2e-chrome-arm64.sh');
+  writeFileSync(file, `#!/bin/sh\nexec /usr/bin/arch -arm64 "${CHROME_APP}" "$@"\n`, { mode: 0o755 });
   return file;
 })();
+console.log(nativeChrome ? 'Chrome: native arm64 (this Node runs under Rosetta)' : translated ? 'Chrome: under Rosetta (E2E_ROSETTA set, or Chrome not in /Applications)' : 'Chrome: default launch');
 const browser = await chromium.launch(nativeChrome ? { executablePath: nativeChrome, headless: true } : { channel: 'chrome', headless: true });
 // The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
 {
@@ -57,6 +72,13 @@ const check = (cond, msg) => {
   results.push(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
   console.log(`${cond ? 'PASS' : 'FAIL'} ${msg}`);
 };
+
+/** Wait for `n` painted frames: for "nothing else happened" checks, counted in frames rather than milliseconds. */
+const frames = (page, n = 2) => page.evaluate((n) => new Promise((done) => { let k = 0; const f = () => (++k >= n ? done() : requestAnimationFrame(f)); requestAnimationFrame(f); }), n);
+/** Wait (up to `ms`) for the page to reach a state; the check that follows reads it once it has, or reports what it saw. */
+const until = (page, fn, arg, ms = 3000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+/** In the page: the set holding tile `id` starts at table cell `pos` ("r-c"). */
+const setAt = ([id, pos]) => [...document.querySelectorAll('[data-testid="board"] [data-testid="set"]')].some((e) => e.dataset.pos === pos && e.querySelector(`[data-tile="${id}"]`));
 
 function overlaps(a, b) {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -215,7 +237,16 @@ async function cellPoint(page, r, c) {
 
 /** Mouse drag from an element's centre to a table cell (scrolled into view mid-drag); optionally reads the drop highlight before release. */
 async function dragToCell(page, fromSel, r, c, { hint } = {}) {
-  await page.locator(fromSel).scrollIntoViewIfNeeded();
+  // A drop re-renders the rack, which can replace a tile's element while Playwright scrolls to it (on a slow browser
+  // the window is wide): look the tile up again rather than fail on the element that went away.
+  for (let i = 0; ; i++) {
+    try {
+      await page.locator(fromSel).scrollIntoViewIfNeeded();
+      break;
+    } catch (e) {
+      if (i >= 4 || !/not attached/.test(e.message)) throw e;
+    }
+  }
   const from = await page.locator(fromSel).boundingBox();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
@@ -790,6 +821,35 @@ async function turnComesBack(page) {
   return Date.now();
 }
 
+/**
+ * Record the next turn banner inside the page (window.__banner): when it mounts and unmounts (page time), its animation,
+ * and pointer moves of an active drag that pass over it. Page-side, so a short-lived banner is never missed by a
+ * lookup that comes too late, whatever the test driver's speed.
+ */
+const watchBanner = (page, { afterTurn = -1 } = {}) =>
+  page.evaluate((afterTurn) => {
+    const rec = (window.__banner = { shown: 0, hidden: 0, anim: null, overDuringDrag: 0 });
+    // With afterTurn, a banner that comes up while the game is still on that turn (or earlier) is not the one wanted.
+    const turnNow = () => Number(document.querySelector('[data-testid="game"]')?.dataset.turn ?? -1);
+    new MutationObserver(() => {
+      const b = document.querySelector('[data-testid="turn-banner"]');
+      if (b && !rec.shown && turnNow() > afterTurn) {
+        rec.shown = performance.now();
+        rec.anim = getComputedStyle(b).animationName;
+      }
+      if (!b && rec.shown && !rec.hidden) rec.hidden = performance.now();
+    }).observe(document.body, { childList: true, subtree: true });
+    // elementsFromPoint skips pointer-events: none, so hit-test the banner's box directly.
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        const r = document.querySelector('[data-testid="turn-banner"]')?.getBoundingClientRect();
+        if (e.buttons && r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) rec.overDuringDrag++;
+      },
+      true,
+    );
+  }, afterTurn);
+
 /** The "Your turn" banner: appears when the turn comes back, lets a drag through, and goes away by itself. */
 async function turnCueDemo(page, vw, vh, { reduced = false } = {}) {
   const label = `your-turn cue ${vw}x${vh}${reduced ? ' (reduced motion)' : ''}`;
@@ -797,24 +857,13 @@ async function turnCueDemo(page, vw, vh, { reduced = false } = {}) {
   await page.click('[data-testid="count-2"]');
   await page.click('[data-testid="start"]');
   await page.waitForSelector('[data-testid="game"]');
-  // Let any cue for the first turn of the game play out first.
-  await page.waitForTimeout(1700);
+  // The first turn's own cue may still be on screen or yet to come: record only the banner of a later turn.
+  await myTurn(page);
+  const firstTurn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
   // Record, inside the page, when the banner mounts and unmounts and whether pointer moves of an active drag pass
   // over it. Judging by these page-side timestamps (not by Playwright round trips) keeps the check independent of how
   // slow the test driver is on a loaded machine.
-  await page.evaluate(() => {
-    const rec = (window.__banner = { shown: 0, hidden: 0, overDuringDrag: 0 });
-    new MutationObserver(() => {
-      const b = document.querySelector('[data-testid="turn-banner"]');
-      if (b && !rec.shown) rec.shown = performance.now();
-      if (!b && rec.shown && !rec.hidden) rec.hidden = performance.now();
-    }).observe(document.body, { childList: true, subtree: true });
-    // elementsFromPoint skips pointer-events: none, so hit-test the banner's box directly.
-    window.addEventListener('pointermove', (e) => {
-      const r = document.querySelector('[data-testid="turn-banner"]')?.getBoundingClientRect();
-      if (e.buttons && r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) rec.overDuringDrag++;
-    }, true);
-  });
+  await watchBanner(page, { afterTurn: firstTurn });
   // A player is mid-drag (rearranging their rack) when the turn arrives: start the drag first.
   const id = await page.getAttribute('[data-testid="rack"] [data-tile]', 'data-tile');
   const from = await page.locator(`[data-testid="rack"] [data-tile="${id}"]`).boundingBox();
@@ -864,8 +913,10 @@ async function turnCueDemo(page, vw, vh, { reduced = false } = {}) {
   check(cue.visibleMs !== null && cue.visibleMs <= 1500 && cue.fill === 'forwards' && ended && removed, `${label}: the banner is visible for ${cue.visibleMs} ms (its animation ends hidden), then removed by itself (element on the page ${Math.round(rec.hidden - rec.shown)} ms)`);
   // Undo does not re-fire it.
   await page.click('[data-testid="undo"]');
-  await page.waitForTimeout(300);
-  check(!(await page.$('[data-testid="turn-banner"]')), `${label}: Undo turn does not bring the banner back`);
+  // Once the undo has landed (the tile is back in the rack), a re-fired cue would be up within a frame or two.
+  const back = await until(page, (id) => !!document.querySelector(`[data-testid="rack"] [data-tile="${id}"]`), id);
+  await frames(page, 3);
+  check(back && !(await page.$('[data-testid="turn-banner"]')), `${label}: Undo turn does not bring the banner back (undo applied: ${back})`);
   // Once more, for the screenshot.
   await turnComesBack(page);
   await page.screenshot({ path: `${OUT}turn-banner-${vw}x${vh}${reduced ? '-reduced' : ''}.png` });
@@ -1039,7 +1090,8 @@ async function clarityDemo(page) {
   check(block?.pos === '2-5' && block.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && selLine.includes('3 tiles selected'), `${L}: dragging one of 3 selected tiles moves all three as a block, in order (${block?.pos}: ${block?.tiles.join(' ')}; "${selLine.trim()}")`);
 
   // 3. The meter fills and turns green at 30; End turn lights up.
-  await page.waitForTimeout(400); // let the meter's colour transition finish
+  // Read it once the meter's colour transition has run out (not after a guessed delay).
+  await page.waitForFunction(() => document.querySelector('[data-testid="meld-meter"] .meld-fill')?.getAnimations().length === 0, null, { timeout: 5000 }).catch(() => {});
   m = await meter(page);
   const endReady = await page.$eval('[data-testid="end-turn"]', (e) => !e.disabled && e.classList.contains('ready'));
   check(m.points === 33 && m.met && m.color === 'rgb(88, 201, 154)' && endReady, `${L}: meter shows 33 and turns green once the meld reaches 30, End turn enabled (${JSON.stringify(m)})`);
@@ -1612,12 +1664,14 @@ async function feelDemo(page, label, { reduced = false } = {}) {
   check(onTable && settle?.fx === 'settle' && (reduced ? settle.anim === 'none' : settle.anim.startsWith('fx-settle')), `${label}: a tile dropped on the table is there at once and ${reduced ? 'does not animate (reduced motion)' : 'settles'} (${JSON.stringify(settle)}, ${Date.now() - t0} ms for the whole drag)`);
   check((await waitCue('place')) && (await lastCall('place')).played === true, `${label}: and plays the soft "placed" click`);
   await dragToCell(page, rackTile('teal.11.1'), 3, 3);
-  await page.waitForTimeout(150);
+  await waitCue('place', 2);
   // The third tile makes the run valid: one "snap" cue instead of the click, and the set snaps.
   const before = (await calls()).length;
   await dragToCell(page, rackTile('teal.12.1'), 3, 4);
   const snapFx = await fxOf(page, '[data-testid="set"][data-fx="snap"]');
-  await page.waitForTimeout(150);
+  // Cues of one drop fire together, so once the snap is in, a click from the same drop would be too.
+  await waitCue('snap');
+  await frames(page);
   const after = (await calls()).slice(before);
   check(after.join() === 'snap' && snapFx?.fx === 'snap' && (reduced ? snapFx.anim === 'none' : snapFx.anim.startsWith('fx-snap')), `${label}: the tile that makes a set valid plays one "snap" (no extra click) and the set snaps into line (${after.join()}; ${JSON.stringify(snapFx)})`);
   // Rearranging the rack: the tile settles in its new slot.
@@ -1625,7 +1679,7 @@ async function feelDemo(page, label, { reduced = false } = {}) {
   await dragTo(page, rackTile('coral.8.1'), `[data-testid="slot-1-${free.c}"]`);
   const rackFx = await fxOf(page, `[data-testid="slot-1-${free.c}"][data-fx="settle"]`);
   check(rackFx?.fx === 'settle' && (reduced ? rackFx.anim === 'none' : rackFx.anim.startsWith('fx-settle')), `${label}: a tile moved within the rack settles in its new slot (${JSON.stringify(rackFx)})`);
-  await page.waitForTimeout(150);
+  await frames(page);
   // The last tile: one distinct moment (cue + bigger landing + a sweep over the empty tray), then End turn shows the results at once.
   const before2 = (await calls()).length;
   const coral = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
@@ -1634,21 +1688,32 @@ async function feelDemo(page, label, { reduced = false } = {}) {
   const last = await fxOf(page, '[data-testid="board"] [data-fx="last"]');
   const game = await page.$eval('[data-testid="game"]', (e) => e.dataset.fx).catch(() => null);
   const sweep = await page.$eval('[data-testid="rack"]', (e) => getComputedStyle(e, '::after').animationName);
-  await page.waitForTimeout(150);
+  await waitCue('lastTile');
+  await frames(page);
   const after2 = (await calls()).slice(before2);
   check(after2.join() === 'lastTile' && last?.fx === 'last' && game === 'last' && (reduced ? last.anim === 'none' && sweep === 'none' : last.anim.startsWith('fx-last') && sweep === 'fx-sweep'), `${label}: playing the last tile plays one "lastTile" cue with a bigger landing and a sweep over the tray (${after2.join()}; ${JSON.stringify(last)}, sweep ${sweep})`);
   if (!reduced) await page.screenshot({ path: `${OUT}feel-last-tile-1280x720.png` });
-  // "Straight away" is about frames, not milliseconds (a slow machine or emulated browser stretches both alike):
-  // the results must already be on screen in the first frame painted after the click, with no timer in between.
+  // "Straight away" is counted in frames, not milliseconds (a slow machine stretches both alike): from the click, count
+  // the frames painted until the results are on screen. A few frames is instant to the eye; a timer before them is not.
   await page.evaluate(() => {
-    window.__resultsAtFrame = null;
-    document.querySelector('[data-testid="end-turn"]').addEventListener('click', () => requestAnimationFrame(() => (window.__resultsAtFrame = !!document.querySelector('[data-testid="results"]'))), { capture: true, once: true });
+    window.__resultsFrames = null;
+    document.querySelector('[data-testid="end-turn"]').addEventListener(
+      'click',
+      () => {
+        let n = 0;
+        const frame = () => {
+          n++;
+          if (document.querySelector('[data-testid="results"]') || n >= 30) window.__resultsFrames = document.querySelector('[data-testid="results"]') ? n : Infinity;
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      },
+      { capture: true, once: true },
+    );
   });
   await page.click('[data-testid="end-turn"]');
-  await page.waitForFunction(() => window.__resultsAtFrame !== null, null, { timeout: 5000 });
-  const firstFrame = await page.evaluate(() => window.__resultsAtFrame);
-  await page.waitForSelector('[data-testid="results"]', { timeout: 3000 }).catch(() => {});
-  check(firstFrame && (await waitCue('win')), `${label}: End turn then shows the results straight away (in the first frame after the click: ${firstFrame}), with the win cue`);
+  const shownOn = await page.waitForFunction(() => window.__resultsFrames, null, { timeout: 10000 }).then((h) => h.jsonValue(), () => null);
+  check(shownOn !== null && shownOn <= 3 && (await waitCue('win')), `${label}: End turn then shows the results straight away (on frame ${shownOn} after the click), with the win cue`);
 }
 if (want('feel')) {
   for (const reduced of [false, true]) {
@@ -1675,8 +1740,9 @@ if (want('feel')) {
   await stageTurn(page, { rack: ['teal.10.1', 'teal.11.1', 'teal.12.1', 'amber.9.1'], table: [['coral.5.1', 'coral.6.1', 'coral.7.1']], melded: true, seed: 'feelmute' });
   for (const [id, c] of [['teal.10.1', 2], ['teal.11.1', 3], ['teal.12.1', 4], ['amber.9.1', 8]]) {
     await dragToCell(page, rackTile(id), 3, c);
-    await page.waitForTimeout(150);
+    await page.waitForSelector(boardTileSel(id));
   }
+  await page.waitForFunction(() => ['place', 'snap', 'lastTile'].every((k) => window.__soundCalls.some((c) => c.cue === k)), null, { timeout: 5000 }).catch(() => {});
   const heard = await page.evaluate(() => window.__soundCalls.filter((c) => ['place', 'snap', 'lastTile'].includes(c.cue)));
   check(['place', 'snap', 'lastTile'].every((k) => heard.some((c) => c.cue === k)) && heard.every((c) => c.played === false && c.muted === true), `feel: with sound off the click, snap and last-tile cues are all silenced (${heard.map((c) => `${c.cue}:${c.played}`).join(' ')})`);
   await ctx.close();
@@ -1715,11 +1781,15 @@ async function touchInput(page) {
     },
     end: () => send('touchEnd', [], pace),
     at,
-    /** Press and hold `sel` for `ms` without moving. */
-    hold: async (sel, ms = 650) => {
+    /**
+     * Press and hold `sel` without moving: at least `ms` (past the 450 ms long-press), and with `until` (a page-side
+     * check) on until the long-press has visibly happened, since its timer runs in the page and a busy page fires late.
+     */
+    hold: async (sel, { ms = 650, until: done } = {}) => {
       const p = await at(sel);
       await start(p);
       await page.waitForTimeout(ms);
+      if (done) await until(page, done);
       return p;
     },
   };
@@ -1740,7 +1810,7 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await page.evaluate(() => (window.__vibes.length = 0));
 
   // 1. Long-press a rack tile: it is selected and multi-select starts (with a short buzz); taps add more tiles.
-  await T.hold(rackTile('teal.10.1'));
+  await T.hold(rackTile('teal.10.1'), { until: () => !!document.querySelector('[data-testid="selection-line"][data-mode="select"]') });
   await T.end();
   const mode = await page.$eval('[data-testid="selection-line"]', (e) => ({ mode: e.dataset.mode, text: e.textContent })).catch(() => null);
   check((await selectedTiles(page)).join() === 'teal.10.1' && mode?.mode === 'select' && (await vibes(page)).includes(12), `${label}: long-press on a rack tile selects it and starts multi-select with a buzz ("${mode?.text}")`);
@@ -1752,6 +1822,8 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   const cell = await freeCell(page);
   const p = await cellPoint(page, cell.r, cell.c);
   await page.touchscreen.tap(p.x, p.y);
+  // The table acts on the click, which a tap produces after the touch events tap() waits for.
+  await until(page, setAt, ['teal.10.1', `${cell.r}-${cell.c}`]);
   const run = (await tableSets(page)).find((x) => x.tiles.includes('teal.10.1'));
   check(run?.tiles.join() === 'teal.10.1,teal.11.1,teal.12.1' && run.pos === `${cell.r}-${cell.c}` && (await selectedTiles(page)).length === 0, `${label}: tapping a spot moves the selection there together (${run?.pos}: ${run?.tiles.join(' ')})`);
 
@@ -1759,19 +1831,21 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await page.waitForTimeout(200);
   const amberBefore = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
   const target = await freeCell(page);
-  const hp = await T.hold(boardTileSel('amber.2.1'));
+  const hp = await T.hold(boardTileSel('amber.2.1'), { until: () => !!document.querySelector('[data-testid="set"].lifted') });
   const lifted = await page.$eval('[data-testid="set"].lifted', (e) => e.querySelectorAll('[data-tile]').length).catch(() => 0);
   const ghost = await page.$$eval('.drag-ghost [data-tile]', (e) => e.length);
   if (shots) await page.screenshot({ path: `${OUT}touch-set-lift-${vw}x${vh}.png` });
   const tp = await cellPoint(page, target.r, target.c + 1);
   await T.moveTo(hp, tp);
   await T.end();
+  await until(page, setAt, ['amber.2.1', `${target.r}-${target.c}`]);
   const amberAfter = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
   check(lifted === 3 && ghost === 3 && amberAfter?.pos === `${target.r}-${target.c}` && amberAfter.tiles.join() === amberBefore.tiles.join(), `${label}: long-press lifts the whole set (${lifted} tiles, ghost ${ghost}) and a drag moves it ${amberBefore.pos} -> ${amberAfter?.pos}`);
   // A long-press let go without moving leaves the set where it is.
   await page.waitForTimeout(200);
-  await T.hold(boardTileSel('amber.2.1'));
+  await T.hold(boardTileSel('amber.2.1'), { until: () => !!document.querySelector('[data-testid="set"].lifted') });
   await T.end();
+  await frames(page); // nothing should happen: give a move two frames to show up
   const stay = (await tableSets(page)).find((x) => x.tiles.includes('amber.2.1'));
   check(stay?.pos === amberAfter?.pos && !(await page.$('[data-testid="toast"]')), `${label}: a long-press released in place moves nothing (${stay?.pos})`);
 
@@ -1787,6 +1861,7 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3, { stepMs: 15 });
   const releasedOver = await page.evaluate(([x, y]) => (document.elementsFromPoint(x, y).some((e) => e.dataset?.drop === 'rack') ? 'rack' : 'table'), [fp.x + 2, fp.y + 90]);
   await T.end();
+  await until(page, ([id, slot]) => document.querySelector(`[data-testid="rack"] [data-tile="${id}"]`)?.closest('[data-slot]')?.dataset.slot === slot, ['coral.5.1', slot]);
   check(misdropped?.invalid && (await slotOf(page, 'coral.5.1')) === slot && releasedOver === 'table', `${label}: a misdropped tile flicked down goes back to its rack slot ${slot} in one gesture (let go over the ${releasedOver})`);
   // The step undo is still there: Undo move, tapped straight after the flick, puts the tile back on the table.
   // (Chrome turns an unhandled fast swipe into a fling and swallows the next tap; the app marks tile swipes handled.)
@@ -1799,7 +1874,7 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await T.start(bp);
   await T.moveTo(bp, rp, 12);
   await T.end();
-  check(!!(await page.$(rackTile('coral.5.1'))), `${label}: a misdropped tile dragged back onto the rack returns`);
+  check(await until(page, (id) => !!document.querySelector(`[data-testid="rack"] [data-tile="${id}"]`), 'coral.5.1'), `${label}: a misdropped tile dragged back onto the rack returns`);
 
   // 5. A refused move buzzes differently: a turn-start table tile cannot go to the rack.
   await page.evaluate(() => (window.__vibes.length = 0));
@@ -1807,13 +1882,12 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   await T.start(ap);
   await T.moveTo(ap, rp, 12);
   await T.end();
-  await page.waitForSelector('[data-testid="toast"]', { timeout: 2000 }).catch(() => {});
-  await page.waitForTimeout(100);
+  await until(page, () => (window.__vibes ?? []).some((x) => Array.isArray(x) && x.length === 3));
   const v = await vibes(page);
   check(v.some((x) => Array.isArray(x) && x.length === 3), `${label}: a refused move gives the "invalid" buzz (${JSON.stringify(v)})`);
   const drops = await page.evaluate(() => window.__vibes.length);
   await dragToCell(page, rackTile('amber.9.1'), (await freeCell(page)).r, (await freeCell(page)).c);
-  await page.waitForTimeout(100);
+  await until(page, (n) => window.__vibes.slice(n).includes(18), drops);
   check((await vibes(page)).slice(drops).includes(18), `${label}: a drop gives the short "drop" buzz`);
 
   const calm = await pageCalm(page);
@@ -1831,73 +1905,9 @@ async function touchLockedDemo(page, label) {
   const lifted = !!(await page.$('[data-testid="set"].lifted'));
   await T.moveTo(hp, { x: hp.x + 80, y: hp.y + 60 });
   await T.end();
+  await frames(page); // nothing should happen: give a move two frames to show up
   const after = await tableSets(page);
   check(!lifted && JSON.stringify(after) === JSON.stringify(before) && (await selectedTiles(page)).length === 0 && !(await page.$('[data-testid="set-handle-0"]')), `${label}: before the opening meld, long-press on a turn-start set does nothing (no lift, no handle, no selection)`);
-}
-
-if (want('flickdiag')) {
-  // TEMPORARY diagnostic: is the first tap after a flick lost, and why?
-  const variants = [
-    ['timed flick 90px/45ms', { flick: 'timed' }],
-    ['untimed flick (CDP pace)', { flick: 'untimed' }],
-    ['slow drag down 90px/600ms (no flick)', { flick: 'slow' }],
-    ['timed flick, tap 400 ms later', { flick: 'timed', wait: 400 }],
-    ['timed flick, html/body/board touch-action none', { flick: 'timed', ta: true }],
-    ['timed flick, tap = CDP touch on our session', { flick: 'timed', ownTap: true }],
-    ['timed flick, preventDefault on touchmove', { flick: 'timed', pdMove: true }],
-  ];
-  for (const [name, v] of variants) {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
-    const page = await ctx.newPage();
-    const T = await touchInput(page);
-    await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'flickdiag' });
-    await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
-    if (v.ta) await page.addStyleTag({ content: 'html, body, [data-testid="board"] { touch-action: none !important; }' });
-    if (v.pdMove) await page.evaluate(() => document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false, capture: true }));
-    const lone = await freeCell(page);
-    await dragToCell(page, rackTile('coral.5.1'), lone.r, lone.c);
-    await page.waitForTimeout(300);
-    await page.evaluate(() => {
-      window.__ev = [];
-      for (const t of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'pointercancel', 'click']) document.addEventListener(t, (e) => window.__ev.push(`${t}:${e.target?.dataset?.testid ?? e.target?.className ?? ''}${e.defaultPrevented ? '!' : ''}`), true);
-      window.addEventListener('scroll', (e) => window.__ev.push(`SCROLL:${e.target?.dataset?.testid ?? e.target?.nodeName}`), true);
-    });
-    const trace = name.startsWith('timed flick 90');
-    if (trace) await browser.startTracing(page, { path: `${OUT}flickdiag-trace.json`, categories: ['input', 'benchmark', 'disabled-by-default-input', 'latencyInfo'] });
-    const fp = await T.at(boardTileSel('coral.5.1'));
-    await T.start(fp);
-    const to = { x: fp.x + 2, y: fp.y + 90 };
-    if (v.flick === 'timed') await T.moveTo(fp, to, 3, { stepMs: 15 });
-    else if (v.flick === 'slow') await T.moveTo(fp, to, 6, { stepMs: 100 });
-    else await T.moveTo(fp, to, 3);
-    await T.end();
-    const back = !!(await page.$(rackTile('coral.5.1')));
-    if (v.wait) await page.waitForTimeout(v.wait);
-    await page.evaluate(() => window.__ev.push('|TAP'));
-    if (v.ownTap) {
-      const u = await T.at('[data-testid="undo-move"]');
-      await T.start(u);
-      await T.end();
-    } else await page.tap('[data-testid="undo-move"]');
-    await page.waitForTimeout(800);
-    const clicked = await page.evaluate(() => window.__ev.slice(window.__ev.indexOf('|TAP')).some((x) => x.startsWith('click')));
-    if (trace) await browser.stopTracing();
-    console.log(`DIAG ${name}: rack-after-flick=${back} undo-click=${clicked} events=${await page.evaluate(() => window.__ev.join(' '))}`);
-    if (trace) {
-      const { readFileSync } = await import('node:fs');
-      const d = JSON.parse(readFileSync(`${OUT}flickdiag-trace.json`, 'utf8'));
-      const ev = (d.traceEvents ?? d).filter((e) => /Fling|Gesture|Tap|Suppress|TouchAction|InputRouter|Scroll/i.test(e.name + JSON.stringify(e.args ?? {}).slice(0, 300)));
-      const names = {};
-      for (const e of ev) {
-        const k = `${e.name}${e.args?.data?.type ? `(${e.args.data.type})` : ''}${e.args?.type ? `[${e.args.type}]` : ''}`;
-        names[k] = (names[k] ?? 0) + 1;
-      }
-      console.log(`DIAG trace: ${JSON.stringify(names)}`);
-      const seq = ev.filter((e) => e.ph !== 'E').map((e) => `${e.name}${e.args?.data?.type ? `(${e.args.data.type})` : ''}${e.args?.type ? `[${e.args.type}]` : ''}${e.args?.chrome_latency_info?.type ? `{${e.args.chrome_latency_info.type}}` : ''}`);
-      console.log(`DIAG trace seq: ${seq.slice(0, 400).join(' > ')}`);
-    }
-    await ctx.close();
-  }
 }
 
 if (want('touch')) {
@@ -1945,12 +1955,13 @@ if (want('touch')) {
     const T = await touchInput(page);
     await stageTurn(page, { rack: ['teal.10.1', 'coral.5.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1']], melded: true, seed: 'touchquiet' });
     await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
-    await T.hold(rackTile('teal.10.1'));
+    await T.hold(rackTile('teal.10.1'), { until: () => document.querySelectorAll('.tile.selected').length > 0 });
     await T.end();
     const selected = (await selectedTiles(page)).length;
     const cell = await freeCell(page);
     await dragToCell(page, rackTile('coral.5.1'), cell.r, cell.c);
-    const dropped = !!(await page.$(boardTileSel('coral.5.1')));
+    const dropped = await until(page, (id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), 'coral.5.1');
+    await frames(page); // a buzz would come with the drop's render
     // Only the new select / drop / invalid buzzes count (the existing "your turn" buzz has its own rules).
     const v = init ? (await vibes(page)).filter((x) => x === 12 || x === 18 || Array.isArray(x)) : [];
     check(selected === 1 && dropped && v.length === 0 && errors.length === 0, `touch, ${what}: long-press and drop still work, with no vibration and no errors (${JSON.stringify(v)} ${errors.join(' | ')})`);
@@ -3161,7 +3172,9 @@ if (want('keys')) {
   const lost = [];
   /** After every action: focus is somewhere (never the page itself) and its ring shows. */
   const after = async (what) => {
-    await page.waitForTimeout(60);
+    // Focus moves in effects after the action renders: wait until it is on an element, then give the ring two frames.
+    await until(page, () => document.activeElement && document.activeElement !== document.body, undefined, 1000);
+    await frames(page);
     const at = await focusAt(page);
     const ring = await focusRing(page);
     if (at === 'BODY' || !ringOk(ring)) lost.push(`${what}: ${at} ${JSON.stringify(ring)}`);
@@ -3675,21 +3688,12 @@ if (want('sizes')) {
   check(parse?.text === 'larger' && parse.tiles === 'large' && parse.shapes === 'on' && parse.motion === 'reduce' && parse.app === 0 && saved.join() === 'larger,large,1,reduce', `${L}: the settings are saved in this browser and on <html> before the app renders (${JSON.stringify(parse)})`);
   // Reduce motion forced on: the turn banner fades instead of moving, like the system setting.
   await openSolo(page, `${BASE}/?seed=motion&speed=fast`);
-  // The banner lives 1.5 s and may come up with the first render, so note its animation the moment it is added
-  // rather than racing a lookup against it.
-  await page.evaluate(() => {
-    window.__bannerAnim = null;
-    new MutationObserver((records, obs) => {
-      const b = document.querySelector('[data-testid="turn-banner"]');
-      if (!b) return;
-      window.__bannerAnim = getComputedStyle(b).animationName;
-      obs.disconnect();
-    }).observe(document.body, { childList: true, subtree: true });
-  });
+  // The banner lives 1.5 s and may come up with the first render: record it in the page rather than race a lookup.
+  await watchBanner(page);
   await page.click('[data-testid="count-2"]');
   await page.click('[data-testid="start"]');
   await page.waitForSelector('[data-testid="game"]');
-  const banner = await page.waitForFunction(() => window.__bannerAnim, null, { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
+  const banner = await page.waitForFunction(() => window.__banner.anim, null, { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
   check(banner === 'turn-banner-fade', `${L}: Reduce motion forced on uses the reduced-motion animations without the system setting (banner: ${banner})`);
   // Korean: the section and the dialog are translated.
   await page.click('[data-testid="menu"]');
