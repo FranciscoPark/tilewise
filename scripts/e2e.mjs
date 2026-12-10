@@ -1785,6 +1785,10 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
   const misdropped = (await tableSets(page)).find((x) => x.tiles.includes('coral.5.1'));
   await page.waitForTimeout(200);
   const fp = await T.at(boardTileSel('coral.5.1'));
+  await page.evaluate(() => {
+    window.__fl = [`now@${Math.round(performance.now())}`];
+    for (const t of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(t, (e) => window.__fl.push(`${t}@${Math.round(e.timeStamp)}/${Math.round(performance.now())}`), true);
+  });
   await T.start(fp);
   // 90 px down in 45 ms (2 px/ms): a clear flick, whatever the machine's speed.
   await T.moveTo(fp, { x: fp.x + 2, y: fp.y + 90 }, 3, { stepMs: 15 });
@@ -1805,7 +1809,7 @@ async function touchDemo(page, label, vw, vh, { shots = false } = {}) {
     : await page.$eval('[data-testid="undo-move"]', (b) => {
         const r = b.getBoundingClientRect();
         const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-        return ` [undo-move disabled=${b.disabled} box=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} top=${top?.dataset?.testid ?? top?.className} rack=${!!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]')} events=${window.__ev.join(' ')}]`;
+        return ` [undo-move disabled=${b.disabled} box=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} top=${top?.dataset?.testid ?? top?.className} rack=${!!document.querySelector('[data-testid="rack"] [data-tile="coral.5.1"]')} events=${window.__ev.join(' ')} flick=${window.__fl.slice(0, 8).join(' ')}]`;
       }).catch((e) => ` [${e.message.split('\n')[0]}]`);
   check(undone, `${label}: Undo move still takes back the last step (the tile is on the table again)${why}`);
   // Or drag it back onto the rack, in one gesture.
