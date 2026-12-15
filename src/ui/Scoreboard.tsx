@@ -26,7 +26,9 @@ export function Scoreboard({ names, history, mySeat }: { names: string[]; histor
           <tbody>
             {names.map((name, seat) => (
               <tr key={seat} className={`${seat === mySeat ? 'you' : ''} ${totals[seat] === lead ? 'lead' : ''}`} data-testid="score-row">
-                <th scope="row">{name}</th>
+                <th scope="row">
+                  <bdi>{name}</bdi>
+                </th>
                 {history.map((h) => (
                   <td key={h.round} className={h.winner === seat ? 'won' : h.deltas[seat] < 0 ? 'neg' : ''}>
                     {h.deltas[seat] > 0 ? '+' : ''}

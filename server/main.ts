@@ -11,6 +11,8 @@ const port = Number(process.env.PORT) || 5173;
 const botDelayMs = Number(process.env.TILEWISE_BOT_DELAY_MS) || undefined;
 /** Optional: seconds before an away player's turn passes (default 20). The browser check uses a short one. */
 const awayTimeoutSec = Number(process.env.TILEWISE_AWAY_SEC) || undefined;
+/** Optional: seconds before the host may hand an idle, connected player's turn to the computer (default 60). The browser check uses a short one. */
+const stallSec = Number(process.env.TILEWISE_STALL_SEC) || undefined;
 /** Optional: deal every room from this seed (deterministic games for the browser check). */
 const seed = process.env.TILEWISE_SEED || undefined;
 const distDir = fileURLToPath(new URL('../dist', import.meta.url));
@@ -35,6 +37,7 @@ try {
     distDir,
     botDelayMs,
     awayTimeoutSec,
+    stallSec,
     seed,
     dataDir,
     lanUrls: lan.map((ip) => `http://${ip}:${port}`),

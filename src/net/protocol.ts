@@ -196,6 +196,8 @@ export interface SeatView {
   ready: boolean;
   /** Level the computer plays this seat at during a game (computer seats, and human seats it stands in for: always Easy). */
   level?: BotLevel;
+  /** Connected but idle on their turn for a minute with no turn timer: the host may hand the seat to the computer. */
+  stalled?: boolean;
 }
 
 export interface RoomView {

@@ -66,6 +66,8 @@ export interface RoomOptions {
   thinkClock?: ThinkClock;
   /** A disconnected player's turn is skipped (draw) after this many seconds, even with the timer off. */
   awayTimeoutSec: number;
+  /** A connected player who does nothing on their turn for this many seconds (timer off) can be handed to the computer by the host. */
+  stallSec: number;
   /**
    * Deal every round from this seed (deterministic browser checks). When
    * omitted, every deal and every computer-player key comes from node:crypto.
@@ -74,7 +76,7 @@ export interface RoomOptions {
   log?: (line: string) => void;
 }
 
-export const DEFAULT_ROOM_OPTIONS: RoomOptions = { timeScale: 1, awayTimeoutSec: 20 };
+export const DEFAULT_ROOM_OPTIONS: RoomOptions = { timeScale: 1, awayTimeoutSec: 20, stallSec: 60 };
 
 /** After a restart the player on turn gets at least this long (ms, before timeScale) to reconnect and finish. */
 export const RESUME_GRACE_MS = 15000;
@@ -82,8 +84,10 @@ export const RESUME_GRACE_MS = 15000;
 export const REACT_GAP_MS = 3000;
 export const REACT_BURST = 3;
 export const REACT_WINDOW_MS = REACT_GAP_MS * REACT_BURST;
-/** A spectator who dropped keeps their place (and their count against WATCHERS_MAX) this long. */
+/** A spectator who dropped keeps their place this long (only connected spectators count against WATCHERS_MAX). */
 export const WATCH_GRACE_MS = 120000;
+/** Live-table updates go out at most this often per room (the latest table wins; the last one is always sent). */
+export const LIVE_GAP_MS = 100;
 /** A host who dropped (or a host restart) keeps the host role this long before a returning player takes it over. */
 export const HOST_GRACE_MS = 30000;
 
@@ -146,6 +150,10 @@ export interface RoomSnapshot {
   hints?: HintLedger;
   /** Spectators, so they can reconnect after a restart (absent in rooms saved before spectating existed). */
   watchers?: { id: number; name: string; token: string }[];
+  /** Tokens of spectators the host sent away (absent in older rooms). */
+  banned?: string[];
+  /** Tokens of players the host removed in the lobby (absent in older rooms). */
+  kicked?: string[];
 }
 
 /** Hints per seat for the current round: how many each seat used, and the hint each got on its latest hinted turn. */
@@ -158,8 +166,15 @@ const freshHints = (seats: number): HintLedger => ({ used: Array(seats).fill(0),
 
 const rules = STANDARD_RULES;
 
-function cleanName(raw: unknown, fallback: string): string {
-  const s = typeof raw === 'string' ? raw.replace(/[\u0000-\u001f]/g, '').trim().slice(0, NAME_MAX) : '';
+/**
+ * Control characters, direction marks and overrides (a name must never turn the
+ * text around it backwards), zero-width spaces and the BOM.
+ */
+const NAME_STRIP = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+/** A name as stored: cleaned, then cut by code point so an emoji is never split into a lone surrogate. */
+export function cleanName(raw: unknown, fallback: string): string {
+  const s = typeof raw === 'string' ? [...raw.replace(NAME_STRIP, '').trim()].slice(0, NAME_MAX).join('').trim() : '';
   return s || fallback;
 }
 
@@ -200,8 +215,10 @@ export class Room {
   private watchers: Watcher[] = [];
   private watcherConns = new Map<Conn, Watcher>();
   private watcherSeq = 0;
-  /** Tokens of spectators the host sent away (in memory only). */
+  /** Tokens of spectators the host sent away. */
   private banned = new Set<string>();
+  /** Tokens of players the host removed in the lobby: they cannot take a new seat while the room is in the lobby. */
+  private kicked = new Set<string>();
   private host: Seat | null = null;
   config: RoomConfig = { ...DEFAULT_CONFIG };
   state: GameState | null = null;
@@ -213,9 +230,16 @@ export class Room {
   createdAt = Date.now();
   lastActive = Date.now();
   private turnStartedAt = 0;
+  /** When the player on turn last did something (a live move, a draw, a hint, or the turn start). */
+  private movedAt = 0;
   private turnKey = '';
   private deadline: { turn: number; at: number } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Flips the mover's seat to "stalled" in the view (see stalled()). */
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A live-table update waiting for LIVE_GAP_MS since the last one, and when the last one went out. */
+  private liveTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveAt = 0;
   /** The computer's planned move for the current turn (planned before its think time, played after). */
   private botPlan: { key: string; actions: Action[] } | null = null;
   private reactSeq = 0;
@@ -298,6 +322,7 @@ export class Room {
       this.fail(conn, 'started', 'That game has already started. Enter your name and seat PIN to take your seat back.');
       return;
     }
+    if (typeof token === 'string' && this.kicked.has(token)) return this.fail(conn, 'removed', 'The host removed you from the room.');
     if (this.seats.length >= rules.maxPlayers) {
       this.fail(conn, 'full', `The room is full (${rules.maxPlayers} players).`, { max: rules.maxPlayers });
       return;
@@ -340,15 +365,24 @@ export class Room {
     const active = this.activeWatchers();
     this.watchers = active;
     let w = typeof token === 'string' ? active.find((x) => x.token === token) : undefined;
-    if (w) {
-      if (w.conn && w.conn !== conn) {
+    if (w?.conn) {
+      if (w.conn !== conn) {
         this.fail(w.conn, 'replaced', 'This seat was opened in another window or tab.');
         this.watcherConns.delete(w.conn);
       }
     } else {
-      if (active.length >= WATCHERS_MAX) return this.fail(conn, 'watch-full', `This room already has ${WATCHERS_MAX} spectators.`, { max: WATCHERS_MAX });
-      w = { id: ++this.watcherSeq, name: cleanName(rawName, `Guest ${this.watcherSeq}`), token: randomUUID(), conn: null, awaySince: null };
-      this.watchers.push(w);
+      // Only spectators who are here count; someone who just dropped keeps a place only while there is room.
+      if (active.filter((x) => x.conn).length >= WATCHERS_MAX) return this.fail(conn, 'watch-full', `This room already has ${WATCHERS_MAX} spectators.`, { max: WATCHERS_MAX });
+      if (!w) {
+        w = { id: ++this.watcherSeq, name: cleanName(rawName, `Guest ${this.watcherSeq}`), token: randomUUID(), conn: null, awaySince: null };
+        // Keep at most WATCHERS_MAX dropped places (the most recent), so connect-and-leave never piles them up.
+        const dropped = this.watchers.filter((x) => !x.conn);
+        if (dropped.length >= WATCHERS_MAX) {
+          const keep = new Set(dropped.sort((a, b) => (b.awaySince ?? 0) - (a.awaySince ?? 0)).slice(0, WATCHERS_MAX - 1));
+          this.watchers = this.watchers.filter((x) => x.conn || keep.has(x));
+        }
+        this.watchers.push(w);
+      }
     }
     w.conn = conn;
     w.awaySince = null;
@@ -513,7 +547,9 @@ export class Room {
           this.fail(target.conn, 'removed', 'The host removed you from the room.');
           this.conns.delete(target.conn);
         }
+        this.kicked.add(target.token);
         this.seats = this.seats.filter((s) => s !== target);
+        this.log(`${target.name} was removed`);
         return this.broadcast();
       }
       case 'start': {
@@ -538,7 +574,8 @@ export class Room {
         if (!isHost) return fail('Only the host can do that.', 'host');
         const target = this.seats[msg.seat];
         if (!this.state || !target || target.kind !== 'human') return fail('No such player.', 'bad');
-        if (msg.on && target.conn) return fail(`${target.name} is still connected.`, 'connected', { name: target.name });
+        // A connected player only once they have stalled their own turn (see stalled()).
+        if (msg.on && target.conn && !this.stalled(msg.seat)) return fail(`${target.name} is still connected.`, 'connected', { name: target.name });
         target.botControl = !!msg.on;
         target.reclaim = false;
         this.log(`${target.name}'s seat ${msg.on ? 'handed to' : 'taken back from'} the computer`);
@@ -577,6 +614,7 @@ export class Room {
         if (!s || s.phase !== 'playing') return fail('No game in progress.', 'no-game');
         if (s.current !== seatIndex || msg.turn !== s.turn) return fail('It is not your turn.', 'turn');
         if (seat.botControl) return fail('The computer is playing this seat.', 'bot-seat');
+        const wasStalled = this.moved();
         if (msg.t === 'draw') {
           this.state = reducer(s, { type: 'draw', elapsedMs: this.elapsed() });
           return this.afterMove();
@@ -593,8 +631,8 @@ export class Room {
         const staged = reducer(s, { type: 'setWorking', working });
         if (msg.t === 'working') {
           this.state = staged;
-          this.onChange?.();
-          return this.broadcastLive();
+          // Back from idle: a full view clears the host's Bot button (and carries the live table).
+          return wasStalled ? this.broadcast() : this.queueLive();
         }
         const done = reducer(staged, { type: 'endTurn', compact: msg.compact !== false, elapsedMs: this.elapsed() });
         if (done.error) {
@@ -610,6 +648,7 @@ export class Room {
         if (!s || s.phase !== 'playing') return fail('No game in progress.', 'no-game');
         if (s.current !== seatIndex || msg.turn !== s.turn) return fail('It is not your turn.', 'turn');
         if (seat.botControl) return fail('The computer is playing this seat.', 'bot-seat');
+        this.moved();
         // Asking again on the same turn shows the same hint and costs nothing.
         if (this.hints.last[seatIndex]?.turn === s.turn) return conn.send({ t: 'room', room: this.view(seatIndex) });
         if ((this.hints.used[seatIndex] ?? 0) >= ONLINE_HINTS) return fail('No hints left this round.', 'no-hints');
@@ -681,13 +720,14 @@ export class Room {
     this.timer = null;
     this.deadline = null;
     const s = this.state;
-    if (!s || s.phase !== 'playing') return;
+    if (!s || s.phase !== 'playing') return this.armStall();
     const turn = s.turn;
     const key = `${this.round}:${turn}`;
     const seat = this.seats[s.current];
     if (this.turnKey !== key) {
       this.turnKey = key;
       this.turnStartedAt = Date.now();
+      this.movedAt = this.turnStartedAt;
       // A returning player takes their seat back from the computer at the start of its turn.
       if (seat.botControl && seat.reclaim && seat.conn) {
         seat.botControl = false;
@@ -695,6 +735,7 @@ export class Room {
         this.log(`${seat.name} took their seat back`);
       }
     }
+    this.armStall();
     if (seat.kind === 'bot' || seat.botControl) {
       // Plan now, play after a human-like pause measured from the start of the turn.
       const { wait } = this.planBot(s, seat);
@@ -711,6 +752,44 @@ export class Room {
     const at = Math.min(...candidates);
     this.deadline = { turn, at };
     this.timer = setTimeout(() => this.timeout(turn), Math.max(0, at - Date.now()));
+  }
+
+  /**
+   * When the connected player on turn stalls the game (ms), or null: only with
+   * no turn timer and no chess clock, since either of those ends the turn anyway.
+   */
+  private stallAt(): number | null {
+    const s = this.state;
+    if (!s || s.phase !== 'playing' || s.turnTimeLimit > 0 || s.clock) return null;
+    const seat = this.seats[s.current];
+    if (seat?.kind !== 'human' || !seat.conn || seat.botControl) return null;
+    return Math.max(this.turnStartedAt, this.movedAt) + this.opts.stallSec * 1000 * this.opts.timeScale;
+  }
+
+  /** The player in `seat` is connected but has done nothing on their turn for stallSec: the host may hand the seat to the computer. */
+  private stalled(seat: number, now = Date.now()): boolean {
+    const at = this.stallAt();
+    return at !== null && this.state?.current === seat && now >= at;
+  }
+
+  /** (Re)arm the timer that shows the host a stalled turn. */
+  private armStall(): void {
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+    this.stallTimer = null;
+    const at = this.stallAt();
+    if (at === null || at <= Date.now()) return;
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      if (this.stalled(this.state?.current ?? -1)) this.broadcast();
+    }, at - Date.now());
+  }
+
+  /** The player on turn did something, so their turn is not stalled (any more). True when it was. */
+  private moved(): boolean {
+    const was = this.stalled(this.state!.current);
+    this.movedAt = Date.now();
+    this.armStall();
+    return was;
   }
 
   /**
@@ -784,6 +863,8 @@ export class Room {
       turnElapsedMs: this.state ? Math.max(0, now - this.turnStartedAt) : 0,
       hints: this.hints,
       watchers: this.activeWatchers(now).map(({ id, name, token }) => ({ id, name, token })),
+      banned: [...this.banned],
+      kicked: [...this.kicked],
     };
   }
 
@@ -808,6 +889,8 @@ export class Room {
     // Spectators come back by token like players; until then they count as away.
     room.watchers = (snap.watchers ?? []).map((w) => ({ id: w.id, name: w.name, token: w.token, conn: null, awaySince: now }));
     room.watcherSeq = Math.max(0, ...room.watchers.map((w) => w.id));
+    room.banned = new Set((snap.banned ?? []).filter((t) => typeof t === 'string'));
+    room.kicked = new Set((snap.kicked ?? []).filter((t) => typeof t === 'string'));
     const s = migrated.state;
     if (s && s.phase === 'playing') {
       const limit = (s.clock ? s.clock.bankMs[s.current] : s.turnTimeLimit * 1000) * opts.timeScale;
@@ -828,7 +911,7 @@ export class Room {
       const s = this.seats[i];
       if (s) {
         const level = this.state && (s.kind === 'bot' || s.botControl) ? this.botLevel(s, i) : undefined;
-        return { seat: i, kind: s.kind, name: s.name, connected: s.kind === 'bot' || !!s.conn, botControl: s.botControl, reclaim: s.reclaim, ready: s.ready, ...(level ? { level } : {}) };
+        return { seat: i, kind: s.kind, name: s.name, connected: s.kind === 'bot' || !!s.conn, botControl: s.botControl, reclaim: s.reclaim, ready: s.ready, ...(level ? { level } : {}), ...(this.stalled(i) ? { stalled: true } : {}) };
       }
       return {
         seat: i,
@@ -870,6 +953,9 @@ export class Room {
   }
 
   private broadcast(): void {
+    // A full view carries the live table too: a live update still waiting is not needed any more.
+    if (this.liveTimer) clearTimeout(this.liveTimer);
+    this.liveTimer = null;
     for (const [conn, seat] of this.conns) conn.send({ t: 'room', room: this.view(this.seats.indexOf(seat)) });
     for (const [conn, w] of this.watcherConns) conn.send({ t: 'room', room: this.view(-1, w) });
     this.onChange?.();
@@ -879,6 +965,27 @@ export class Room {
   private sendAll(msg: ServerMsg): void {
     for (const c of this.conns.keys()) c.send(msg);
     for (const c of this.watcherConns.keys()) c.send(msg);
+  }
+
+  /**
+   * Send the live table now, or once LIVE_GAP_MS has passed since the last one.
+   * However fast the mover sends, the room gets at most one update per gap,
+   * always the latest table, and the last one is never dropped.
+   */
+  private queueLive(): void {
+    if (this.liveTimer) return;
+    const wait = this.liveAt + LIVE_GAP_MS - Date.now();
+    if (wait <= 0) return this.flushLive();
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = null;
+      if (this.state?.phase === 'playing') this.flushLive();
+    }, wait);
+  }
+
+  private flushLive(): void {
+    this.liveAt = Date.now();
+    this.broadcastLive();
+    this.onChange?.();
   }
 
   private broadcastLive(): void {
@@ -896,8 +1003,8 @@ export class Room {
   }
 
   dispose(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    for (const t of [this.timer, this.stallTimer, this.liveTimer]) if (t) clearTimeout(t);
+    this.timer = this.stallTimer = this.liveTimer = null;
   }
 }
 

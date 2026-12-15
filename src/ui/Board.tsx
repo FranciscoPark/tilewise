@@ -43,6 +43,7 @@ import { type Sketch, applyToSketch, keepAction, keepIssue, resetSketch, sketchC
 import { LARGE_TILE_SCALE, getA11y, useA11y, useReducedMotion } from './a11y.ts';
 import { A11ySection, setName } from './Accessibility.tsx';
 import { announce } from './announce.ts';
+import { initial, isolate, nameText } from './Name.tsx';
 import { extend, navKey, nudge, rackSpots, step, tableSpots, tableTarget, toggle } from './keyNav.ts';
 
 /*
@@ -96,9 +97,22 @@ function defaultTileSize(players: number, compact: boolean, scale = 1) {
   return Math.round(tw * scale);
 }
 
-export function logText(e: LogEntry, view: Pick<PublicGame, 'players'>, t: T) {
-  const name = view.players[e.seat]?.name ?? '?';
-  return t(`log.${e.kind}` as MessageKey, { name, tiles: e.tiles, count: e.kind === 'play' ? e.tiles : undefined });
+/** A log line's key and params; the viewer's own moves read "You drew a tile", not their name in the third person. */
+function logLine(e: LogEntry, view: Pick<PublicGame, 'players' | 'mySeat'>) {
+  const mine = e.seat === view.mySeat && hasKey(`log.you.${e.kind}`);
+  return { key: (mine ? `log.you.${e.kind}` : `log.${e.kind}`) as MessageKey, params: { name: view.players[e.seat]?.name ?? '?', tiles: e.tiles, count: e.kind === 'play' ? e.tiles : undefined } };
+}
+
+/** A log line as text (read out by screen readers). */
+export function logText(e: LogEntry, view: Pick<PublicGame, 'players' | 'mySeat'>, t: T) {
+  const { key, params } = logLine(e, view);
+  return t(key, params);
+}
+
+/** A log line on screen: the player's name is isolated (see Name.tsx). */
+function LogText({ e, view, t }: { e: LogEntry; view: Pick<PublicGame, 'players' | 'mySeat'>; t: T }) {
+  const { key, params } = logLine(e, view);
+  return <>{nameText(t, key, params)}</>;
 }
 
 /** A rejected action as shown to the player: a translatable code when there is one, else the server's text. */
@@ -113,18 +127,20 @@ const MOVE_CODES = new Set(['tile-unavailable', 'meld-first-move', 'meld-first-a
 export const engineErrorKey = (code: string | null | undefined) => (code ? `${MOVE_CODES.has(code) ? 'move' : 'turn'}.${code}` : undefined);
 
 export function errorText(err: UiError, t: T): string {
-  return err.key && hasKey(err.key) ? t(err.key as MessageKey, err.params ?? undefined) : err.text;
+  // A toast is plain text: a player's name in it is isolated with marks instead of <bdi>.
+  const params = typeof err.params?.name === 'string' ? { ...err.params, name: isolate(err.params.name) } : (err.params ?? undefined);
+  return err.key && hasKey(err.key) ? t(err.key as MessageKey, params) : err.text;
 }
 
 /** "{name} is rearranging…": a long name is cut short, never the rest of the sentence (full text as the tooltip). */
 function LiveTag({ name, t }: { name: string; t: T }) {
-  const full = t('game.rearranging', { name });
+  const full = t('game.rearranging', { name: isolate(name) });
   const MARK = '\u0001';
   const [before, after = ''] = t('game.rearranging', { name: MARK }).split(MARK);
   return (
     <div className="live-tag" title={full} data-testid="live-tag">
       {before && <span>{before}</span>}
-      <span className="live-name">{name}</span>
+      <bdi className="live-name">{name}</bdi>
       {after && <span>{after}</span>}
     </div>
   );
@@ -192,7 +208,7 @@ export interface BoardProps {
   dispatch: (a: Action) => void;
   onQuit: () => void;
   /** Text under the viewer's name when it is not their turn. */
-  waitingText: (activeName: string) => string;
+  waitingText: (activeName: string) => ReactNode;
   /** Extra badge / control on an opponent card (online: offline, computer-controlled, ...). */
   seatExtra?: (seat: number) => ReactNode;
   topExtra?: ReactNode;
@@ -226,7 +242,7 @@ export interface BoardProps {
   /** Hide the Bot (autoplay) switch. */
   noAutopilot?: boolean;
   /** Replaces the status line under the table (the review says which turn it shows). */
-  statusText?: string;
+  statusText?: ReactNode;
   /** No Practice switch (tutorial steps that expect a specific move). */
   noPractice?: boolean;
   /** Changes whenever the real turn is replaced under the viewer (online: a reconnect); leaves practice. Default: round and turn. */
@@ -1350,7 +1366,7 @@ export function Board(props: BoardProps) {
         <button className="log" onClick={() => setLogOpen(true)} title={t('log.title')} data-testid="log-strip">
           {lastLogs.map((e, i) => (
             <span key={`${e.turn}-${i}`} className={i === 0 ? 'latest' : ''}>
-              {logText(e, view, t)}
+              <LogText e={e} view={view} t={t} />
             </span>
           ))}
         </button>
@@ -1771,7 +1787,9 @@ function LogPanel({ view, onClose }: { view: PublicGame; onClose: () => void }) 
             <li key={`${e.turn}-${entries.length - i}`} data-testid="log-entry" className={`k-${e.kind}`}>
               <span className="log-turn">{t('log.turn', { turn: e.turn })}</span>
               <span className="avatar-dot" style={{ '--hue': AVATAR_HUES[e.seat % AVATAR_HUES.length] } as React.CSSProperties} aria-hidden />
-              <span className="log-text">{logText(e, view, t)}</span>
+              <span className="log-text">
+                <LogText e={e} view={view} t={t} />
+              </span>
             </li>
           ))}
         </ol>
@@ -2061,13 +2079,13 @@ function PlayerCard(p: {
             </span>
           ) : (
             // The initial only repeats the name beside it.
-            <span aria-hidden>{p.name.slice(0, 1).toUpperCase()}</span>
+            <span aria-hidden>{initial(p.name)}</span>
           )}
         </span>
       </span>
       <span className="pcard-body">
         <span className="pcard-name">
-          {p.name}
+          <bdi>{p.name}</bdi>
           {p.mine && !isDefaultName(p.name) && <span className="you-tag"> {t('card.you')}</span>}
         </span>
         <span className="pcard-meta">

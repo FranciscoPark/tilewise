@@ -3,6 +3,7 @@ import type { RoundRecord } from '../engine/index.ts';
 import type { PublicGame } from '../net/protocol.ts';
 import { type MessageKey, isDefaultName, useI18n } from './i18n.ts';
 import { announce } from './announce.ts';
+import { nameText } from './Name.tsx';
 import { useFocusTrap } from './focusTrap.ts';
 import { Scoreboard } from './Scoreboard.tsx';
 import { Tile } from './Tile.tsx';
@@ -25,7 +26,7 @@ export function Results({
   view: PublicGame;
   /** Start the next round with the same seats; when absent (online, not the host) `waitingText` is shown instead. */
   onAgain?: () => void;
-  waitingText?: string;
+  waitingText?: ReactNode;
   /** Finished rounds so far (running scoreboard). */
   history?: RoundRecord[];
   /** Online: which seats are ready for the next round, and the viewer's toggle. */
@@ -50,10 +51,13 @@ export function Results({
   // A dialog: focus starts on it (its title is read), Tab stays inside, Escape goes back to the table.
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, { initial: 'self' });
-  const title = r.winner === me ? t('results.youWin') : t('results.wins', { name: winner.name });
-  const sub = `${r.reason === 'out' ? t('results.out', { name: winner.name }) : t('results.blocked')} ${t('results.meta', { players: view.players.length, turns: view.turn })}`;
+  const won = r.winner === me;
+  const meta = t('results.meta', { players: view.players.length, turns: view.turn });
+  const how = r.reason !== 'out' ? t('results.blocked') : won ? t('results.outYou') : t('results.out', { name: winner.name });
+  const title = won ? t('results.youWin') : t('results.wins', { name: winner.name });
   useEffect(() => {
-    announce(`${title}. ${sub}`);
+    // One full stop between the title and the rest, unless the title already ends a sentence ("You win the round!").
+    announce(`${title}${/[.!?。…]$/.test(title) ? '' : '.'} ${how} ${meta}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
@@ -71,15 +75,17 @@ export function Results({
       }}
     >
       <div className="results" data-testid="results">
-        <h2 id="results-title">{title}</h2>
-        <p className="sub">{sub}</p>
+        <h2 id="results-title">{won ? title : nameText(t, 'results.wins', { name: winner.name })}</h2>
+        <p className="sub">
+          {r.reason === 'out' && !won ? nameText(t, 'results.out', { name: winner.name }) : how} {meta}
+        </p>
         <ol className="standings">
           {r.standings.map((s) => (
             <li key={s.seat} className={`${s.rank === 1 ? 'first' : ''} ${s.seat === me ? 'you' : ''}`} data-testid="standing">
               <span className="place">{t(`results.place${s.rank}` as MessageKey)}</span>
               <span className="who">
                 <strong>
-                  {s.name}
+                  <bdi>{s.name}</bdi>
                   {s.seat === me && !isDefaultName(s.name) && <span className="you-tag"> {t('card.you')}</span>}
                   {ready?.[s.seat] && (
                     <span className="chip ready" data-testid={`ready-${s.seat}`}>
@@ -111,7 +117,13 @@ export function Results({
         <Scoreboard names={view.players.map((p) => p.name)} history={history} mySeat={me} />
         {readyNames.length > 0 && (
           <p className="ready-line" data-testid="ready-line">
-            {t('results.readyList')} {readyNames.map((p) => p.name).join(', ')}
+            {t('results.readyList')}{' '}
+            {readyNames.map((p, i) => (
+              <span key={p.seat}>
+                {i > 0 && ', '}
+                <bdi>{p.name}</bdi>
+              </span>
+            ))}
           </p>
         )}
         <div className="results-actions">

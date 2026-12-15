@@ -336,7 +336,7 @@ const feelSpy = () => {
 
 
 /**
- * E2E_ONLY=hints,review,themes,reconnect (or a list with main) runs only those sections; "main" is the long game below.
+ * E2E_ONLY=hints,review,themes,reconnect,stall (or a list with main) runs only those sections; "main" is the long game below.
  * The default runs everything. Sections after "main" are functions so they can also run on their own.
  */
 const ONLY = process.env.E2E_ONLY;
@@ -982,6 +982,7 @@ if (!want('main')) {
   if (want('practice')) await practiceSection();
   if (want('reconnect')) await reconnectChecks();
   if (want('spectate')) await spectateSection();
+  if (want('stall')) await stallSection();
   await finish();
 }
 
@@ -1882,6 +1883,7 @@ if (want('practice')) await practiceSection();
 if (want('reconnect')) await reconnectChecks();
 if (want('spectate')) await spectateSection();
 if (want('keys')) await keysSection();
+if (want('stall')) await stallSection();
 await finish();
 
 /**
@@ -2322,4 +2324,82 @@ async function keysSection() {
   check(otherTurn && tessHeard, `${L}: ${other.name} hears "Your turn" and the spectator hears "${await live(tp)}"`);
   check([ria, sid, tess].every((p) => p.errors.length === 0), `${L}: no page errors ${[ria, sid, tess].flatMap((p) => p.errors).join(' | ')}`);
   for (const p of [ria, sid, tess]) await p.ctx.close();
+}
+
+/**
+ * A connected player who walks away from an untimed game. A fourth host with a short idle time (2 s instead of
+ * 60 s): the host (in Korean) gets an "idle" badge and a Bot button on that seat, the computer plays it, and the
+ * player takes the seat back with the same button an away player uses. Runs alone with E2E_ONLY=stall.
+ */
+async function stallSection() {
+  const L = 'stalled turn';
+  const PORT6 = PORT + 6;
+  const B6 = `http://localhost:${PORT6}`;
+  const host6 = spawn(process.execPath, ['server/main.ts'], {
+    env: { ...process.env, PORT: String(PORT6), TILEWISE_BOT_DELAY_MS: '300', TILEWISE_STALL_SEC: '2', TILEWISE_DATA_DIR: 'off' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  host6.stderr.on('data', (d) => process.stderr.write(d));
+  process.on('exit', () => host6.kill());
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('stall host did not start')), 15000);
+    let log = '';
+    host6.stdout.on('data', (d) => ((log += d), log.includes('Ctrl+C stops') && (clearTimeout(t), resolve())));
+  });
+  const ana = await player('Ana', { width: 1280, height: 720 }, { locale: 'ko-KR' });
+  const bo = await player('Bo', { width: 390, height: 844 });
+  await ana.page.goto(B6);
+  await ana.page.click('[data-testid="mode-friends"]');
+  await ana.page.fill('[data-testid="name"]', 'Ana');
+  await ana.page.click('[data-testid="create-room"]');
+  await ana.page.waitForSelector('[data-testid="lobby"]');
+  const code = (await ana.page.textContent('[data-testid="room-code-display"]')).trim();
+  await bo.page.goto(`${B6}/?room=${code}`);
+  await bo.page.fill('[data-testid="name"]', 'Bo');
+  await bo.page.click('[data-testid="join-room"]');
+  await bo.page.waitForSelector('[data-testid="lobby"]');
+  await setLobbyBox(ana.page, '[data-testid="lobby-bots"]', false);
+  await ana.page.click('[data-testid="lobby-count-2"]');
+  await ana.page.waitForFunction(() => /^2/.test(document.querySelector('[data-testid="lobby-summary"]')?.textContent ?? ''));
+  await ana.page.click('[data-testid="lobby-start"]');
+  for (const p of [ana, bo]) await p.page.waitForSelector('[data-testid="game"]', { timeout: 10000 });
+  const anaTurn = () => ana.page.$eval('[data-testid="status"]', (e) => e.textContent.startsWith('내 차례')).catch(() => false);
+  const anaDraws = async () => {
+    await ana.page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('내 차례'), null, { timeout: 15000 });
+    const t = await turnOf(ana.page);
+    await ana.page.click('[data-testid="draw"]');
+    await ana.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, t);
+  };
+  await ana.page.waitForTimeout(500);
+  if (await anaTurn()) await anaDraws();
+  await waitMyTurn(bo.page, 15000);
+  const turn = await turnOf(ana.page);
+  // Bo does nothing. Not at once: the badge only comes after the idle time.
+  const early = await ana.page.$('[data-testid^="seat-idle-"]');
+  const idle = await ana.page.waitForSelector('[data-testid^="seat-idle-"]', { timeout: 8000 }).then(() => true, () => false);
+  const badge = idle ? await ana.page.textContent('[data-testid^="seat-idle-"] .badge') : '';
+  const btn = idle ? await ana.page.textContent('[data-testid^="seat-idle-"] [data-testid^="bot-seat-"]') : '';
+  const boBtn = await bo.page.$('[data-testid^="bot-seat-"]');
+  await ana.page.screenshot({ path: `${OUT}online-stalled-host-ko-1280x720.png` });
+  check(!early && idle && badge === '응답 없음' && btn === '봇' && !boBtn && (await turnOf(ana.page)) === turn, `${L}: after Bo idles on an untimed turn, the host sees "${badge}" and a "${btn}" button on Bo's seat; Bo does not`);
+  // The host hands the seat to the computer: it plays Bo's turn, and Bo is offered the seat back.
+  await ana.page.click('[data-testid^="seat-idle-"] [data-testid^="bot-seat-"]');
+  const played = await ana.page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn, { timeout: 10000 }).then(() => true, () => false);
+  const offered = await bo.page.waitForSelector('[data-testid="reclaim"]', { timeout: 5000 }).then(() => true, () => false);
+  const ctl = await ana.page.$('[data-testid^="botctl-"]');
+  await bo.page.screenshot({ path: `${OUT}online-stalled-guest-390x844.png` });
+  check(played && offered && !!ctl, `${L}: the computer plays Bo's stalled turn, the host sees it playing that seat, and Bo gets "Take my seat back"`);
+  await bo.page.click('[data-testid="reclaim"]');
+  await bo.page.waitForSelector('[data-testid="reclaim-pending"]', { timeout: 5000 });
+  // The computer may have played more of Bo's turns meanwhile; Ana draws until it is Bo's own turn again.
+  for (let i = 0; i < 4 && !(await isMyTurn(bo.page)); i++) {
+    if (await anaTurn()) await anaDraws();
+    else await ana.page.waitForTimeout(300);
+  }
+  const back = await waitMyTurn(bo.page, 15000).then(() => true, () => false);
+  const stillBot = await ana.page.$('[data-testid^="botctl-"]');
+  check(back && !stillBot, `${L}: Bo takes the seat back at the start of their next turn, like an away player`);
+  check(ana.errors.length === 0 && bo.errors.length === 0, `${L}: no page errors ${[...ana.errors, ...bo.errors].join(' | ')}`);
+  for (const p of [ana, bo]) await p.ctx.close();
+  await stopHost(host6);
 }

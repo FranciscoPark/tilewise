@@ -4,6 +4,7 @@ import { localState, publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
 import { HintButton, HintSteps } from './Hint.tsx';
 import { useI18n } from './i18n.ts';
+import { nameText } from './Name.tsx';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
 import { browserRandom } from './random.ts';
@@ -153,7 +154,7 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
       canRedoStep={myTurn && (state.undo?.future.length ?? 0) > 0}
       dispatch={boardDispatch}
       onQuit={onQuit}
-      waitingText={(name) => t('game.thinking', { name })}
+      waitingText={(name) => nameText(t, 'game.thinking', { name })}
       turnExtra={<HintButton disabled={!myTurn || autopilot} busy={myTurn && hint?.turn === state.turn && !hint.hint} onClick={askHint} />}
       coach={shownHint && <HintSteps key={`${state.turn}`} hint={shownHint} base={hintBase} onClose={() => setHint(null)} />}
       results={(close) => (

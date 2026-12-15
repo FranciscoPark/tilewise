@@ -5,6 +5,7 @@ import { Board, engineErrorKey } from './Board.tsx';
 import { CoachPanel } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
 import { announce } from './announce.ts';
+import { nameText } from './Name.tsx';
 import { Icon } from './Icon.tsx';
 import { BOT_NAMES } from './seats.ts';
 import { AUTO_FIT_KEY, usePref } from './usePref.ts';
@@ -147,7 +148,7 @@ export function Tutorial({ name, onExit, onPlay }: { name: string; onExit: () =>
         canRedoStep={myTurn && (state.undo?.future.length ?? 0) > 0}
         dispatch={dispatch}
         onQuit={onExit}
-        waitingText={(who) => t('game.thinking', { name: who })}
+        waitingText={(who) => nameText(t, 'game.thinking', { name: who })}
         guide={waiting || last ? null : { tiles: current.tiles ?? [], sets: [], end: current.button === 'end', draw: current.button === 'draw' }}
         coach={coach}
         noAutopilot

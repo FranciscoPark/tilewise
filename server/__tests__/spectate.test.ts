@@ -243,18 +243,40 @@ describe('spectators', () => {
     const err = await extra.nextError();
     expect(err.code).toBe('watch-full');
     expect(err.params).toEqual({ max: WATCHERS_MAX });
-    // One drops: still counted (they may come back), and back with the same token as the same spectator.
+    // One drops: only connected spectators count, so the place is free for someone else at once.
     const { token } = ws[0];
     ws[0].close();
     await a.waitFor(() => a.room!.watchers?.length === WATCHERS_MAX - 1);
     extra.send({ t: 'watch', room: code, name: 'Extra' });
-    expect((await extra.nextError()).code).toBe('watch-full');
+    await extra.waitFor(() => extra.room);
+    expect(extra.seat).toBe(-1);
+    // The dropped one finds the room full again; once another leaves, they come back by token as the same spectator.
     const back = await client(h);
+    back.send({ t: 'join', room: code, name: 'ignored', token });
+    expect((await back.nextError()).code).toBe('watch-full');
+    ws[1].close();
+    await a.waitFor(() => a.room!.watchers?.length === WATCHERS_MAX - 1);
     back.send({ t: 'join', room: code, name: 'ignored', token });
     await back.waitFor(() => back.room);
     expect(back.seat).toBe(-1);
     expect(back.token).toBe(token);
     expect(back.room!.watchers!.find((x) => x.me)!.name).toBe('W0');
+  });
+
+  it(`spectators who connect and leave at once never squat the ${WATCHERS_MAX} places`, async () => {
+    const h = await boot();
+    const [a] = await room(h, ['Ana']);
+    const code = a.room!.code;
+    for (let i = 0; i < WATCHERS_MAX * 3; i++) {
+      const g = await watcher(h, code, `ghost${i}`);
+      g.close();
+      await new Promise((r) => g.ws.once('close', r));
+    }
+    const real = await watcher(h, code, 'Real friend');
+    expect(real.seat).toBe(-1);
+    await a.waitFor(() => a.room!.watchers?.some((w) => w.name === 'Real friend'));
+    // Dropped places are kept for a while, but never more than the cap.
+    expect(h.rooms.get(code)!.snapshot().watchers!.length).toBeLessThanOrEqual(WATCHERS_MAX + 1);
   });
 
   it('the host turns watching off (spectators are sent away) and removes a spectator', async () => {

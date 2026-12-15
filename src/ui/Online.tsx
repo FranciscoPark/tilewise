@@ -7,6 +7,7 @@ import { Board, type UiError, engineErrorKey } from './Board.tsx';
 import { HintButton, HintSteps } from './Hint.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
 import { announce } from './announce.ts';
+import { initial, isolate, nameText } from './Name.tsx';
 import { Icon } from './Icon.tsx';
 import { Popover, ReactionIcon, ReactionPicker, reactionLabel } from './Menu.tsx';
 import { AUTO_FIT_KEY, MUTE_KEY, usePref } from './usePref.ts';
@@ -470,9 +471,9 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
           {room.seats.map((s) => (
             <li key={s.seat} className={`seat-row ${s.kind}`} data-testid={`seat-${s.seat}`}>
               <span className="avatar" aria-hidden>
-                {s.kind === 'open' ? '·' : s.name.slice(0, 1)}
+                {s.kind === 'open' ? '·' : initial(s.name)}
               </span>
-              <span className="seat-name">{s.kind === 'open' ? t('lobby.openSeat') : s.name}</span>
+              <span className="seat-name">{s.kind === 'open' ? t('lobby.openSeat') : <bdi>{s.name}</bdi>}</span>
               <span className="seat-tags">
                 {s.seat === room.you && <span className="chip you">{t('lobby.you')}</span>}
                 {s.seat === room.hostSeat && <span className="chip host">{t('lobby.host')}</span>}
@@ -497,7 +498,7 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
                 {s.kind === 'human' && !s.connected && <span className="chip warn">{t('lobby.away')}</span>}
               </span>
               {isHost && s.kind === 'human' && s.seat !== room.you && (
-                <button className="ghost-btn tiny" onClick={() => send({ t: 'removeSeat', seat: s.seat })} title={t('lobby.removeTitle', { name: s.name })}>
+                <button className="ghost-btn tiny" onClick={() => send({ t: 'removeSeat', seat: s.seat })} title={t('lobby.removeTitle', { name: isolate(s.name) })}>
                   {t('lobby.remove')}
                 </button>
               )}
@@ -582,7 +583,7 @@ function Lobby({ room, send, onLeave, error }: { room: RoomView; send: (m: Clien
           </button>
         ) : (
           <p className="notice" data-testid="lobby-wait">
-            {t('lobby.waitHost', { name: host?.name ?? t('lobby.theHost') })}
+            {host ? nameText(t, 'lobby.waitHost', { name: host.name }) : t('lobby.waitHost', { name: t('lobby.theHost') })}
           </p>
         )}
         {error && <p className="notice bad">{error.message}</p>}
@@ -607,10 +608,10 @@ function WatcherList({ room, send, isHost }: { room: RoomView; send: (m: ClientM
       <ul>
         {list.map((w) => (
           <li key={w.id} data-testid={`watcher-${w.id}`}>
-            <span className="watch-name">{w.name}</span>
+            <bdi className="watch-name">{w.name}</bdi>
             {w.me && <span className="chip you">{t('watch.you')}</span>}
             {isHost && (
-              <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: w.name })} data-testid={`remove-watcher-${w.id}`}>
+              <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: isolate(w.name) })} data-testid={`remove-watcher-${w.id}`}>
                 {t('watch.remove')}
               </button>
             )}
@@ -649,10 +650,10 @@ function WatchChip({ room, send, isHost, bubble }: { room: RoomView; send: (m: C
             <ul>
               {list.map((w) => (
                 <li key={w.id} data-testid={`watcher-${w.id}`}>
-                  <span className="watch-name">{w.name}</span>
+                  <bdi className="watch-name">{w.name}</bdi>
                   {w.me && <span className="chip you">{t('watch.you')}</span>}
                   {isHost && (
-                    <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: w.name })} data-testid={`remove-watcher-${w.id}`}>
+                    <button className="ghost-btn tiny" onClick={() => send({ t: 'removeWatcher', id: w.id })} title={t('watch.removeTitle', { name: isolate(w.name) })} data-testid={`remove-watcher-${w.id}`}>
                       {t('watch.remove')}
                     </button>
                   )}
@@ -665,7 +666,7 @@ function WatchChip({ room, send, isHost, bubble }: { room: RoomView; send: (m: C
       {bubble && (
         <span key={bubble.n} className="bubble watch-bubble" data-testid="watch-bubble" role="status">
           <ReactionIcon id={bubble.id} />
-          {t('react.from', { name: bubble.name, text: reactionLabel(bubble.id, t) })}
+          {nameText(t, 'react.from', { name: bubble.name, text: reactionLabel(bubble.id, t) })}
         </span>
       )}
     </div>
@@ -908,6 +909,20 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
           {s.level ? `, ${t(LEVEL_KEY[s.level])}` : ''}
         </span>
       );
+    // Connected but idle on an untimed turn for a minute: the host may hand the seat to the computer.
+    if (s.connected && s.stalled)
+      return (
+        <span className="seat-offline" data-testid={`seat-idle-${seat}`}>
+          <span className="badge warn" title={t('seat.idleTitle')}>
+            {t('seat.idle')}
+          </span>
+          {isHost && (
+            <button className="ghost-btn tiny" onClick={() => send({ t: 'botSeat', seat, on: true })} title={t('seat.idleTitle')} data-testid={`bot-seat-${seat}`}>
+              {t('seat.botBtn')}
+            </button>
+          )}
+        </span>
+      );
     if (s.connected)
       return backSeats.includes(seat) ? (
         <span className="badge in back" data-testid={`seat-back-${seat}`}>
@@ -999,7 +1014,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
       canRedoStep={!!working && (undo?.future.length ?? 0) > 0}
       dispatch={dispatch}
       onQuit={onLeave}
-      waitingText={(name) => (watching ? t('watch.playing', { name }) : t('game.othersTurn', { name }))}
+      waitingText={(name) => nameText(t, watching ? 'watch.playing' : 'game.othersTurn', { name })}
       noAutopilot={watching}
       controls={
         watching ? (
@@ -1080,7 +1095,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
           ready={room.seats.map((s) => s.ready)}
           onReady={isHost || watching ? undefined : (on) => send({ t: 'ready', on })}
           onAgain={isHost ? () => send({ t: 'nextRound' }) : undefined}
-          waitingText={t('results.waitHost', { name: hostName })}
+          waitingText={nameText(t, 'results.waitHost', { name: hostName })}
           onClose={close}
           onQuit={onLeave}
           quitLabel={t('results.leave')}

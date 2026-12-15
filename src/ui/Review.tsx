@@ -5,6 +5,7 @@ import { Board } from './Board.tsx';
 import { CoachPanel, MoveSets } from './Hint.tsx';
 import { type MessageKey, useI18n } from './i18n.ts';
 import { announce } from './announce.ts';
+import { nameText } from './Name.tsx';
 import { Icon } from './Icon.tsx';
 
 /*
@@ -142,8 +143,8 @@ export function Review({ review, onClose }: { review: GameReview; onClose: () =>
 
   const mine = step.seat === me;
   const name = review.players[step.seat]?.name ?? '?';
-  const title = mine ? t('review.titleMine', { turn: step.turn }) : t('review.titleOther', { turn: step.turn, name });
-  const did = t(`review.did.${step.kind}` as MessageKey, { name: mine ? t('review.youName') : name, count: step.tiles });
+  const title = mine ? t('review.titleMine', { turn: step.turn }) : nameText(t, 'review.titleOther', { turn: step.turn, name });
+  const did = mine ? t(`review.did.${step.kind}` as MessageKey, { name: t('review.youName'), count: step.tiles }) : nameText(t, `review.did.${step.kind}` as MessageKey, { name, count: step.tiles });
   const playedNothing = step.kind !== 'play' && step.kind !== 'meld';
   let tone: 'info' | 'miss' | 'good' = 'info';
   let verdict: string | null = null;

@@ -15,6 +15,10 @@ export interface HostOptions extends Partial<RoomOptions>, ManagerOptions {
   heartbeatMs?: number;
   /** Base URLs friends on the LAN can use (shown in the lobby when the host opened localhost). */
   lanUrls?: string[];
+  /** Close sockets that have not joined or watched a room within this long (ms). */
+  joinWithinMs?: number;
+  /** Messages one connection may send per second, sustained (a burst of twice that is allowed); over it the connection is closed. */
+  msgsPerSec?: number;
 }
 
 export interface Host {
@@ -36,6 +40,24 @@ const TYPES: Record<string, string> = {
 };
 
 const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'hint', 'review', 'leave', 'watch', 'sit', 'removeWatcher']);
+
+/** Files the build wrote compressed copies of (see vite.config.ts), served when the browser accepts them. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json']);
+const ENCODINGS = [
+  { name: 'br', ext: '.br' },
+  { name: 'gzip', ext: '.gz' },
+] as const;
+
+/** The encodings an Accept-Encoding header allows (an explicit q=0 refuses one). */
+export function acceptedEncodings(header: string | string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const part of String(header ?? '').split(',')) {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+    if (name && !(q && Number(q.slice(2)) === 0)) out.add(name);
+  }
+  return out;
+}
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -112,12 +134,24 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
       return;
     }
     const hashed = file.includes(`${sep}assets${sep}`);
-    res.writeHead(200, {
+    const headers: Record<string, string | number> = {
       'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
       'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
-    });
+    };
+    let body = file;
+    if (COMPRESSIBLE.has(extname(file))) {
+      headers.vary = 'Accept-Encoding';
+      const accepted = acceptedEncodings(req.headers['accept-encoding']);
+      const enc = ENCODINGS.find((e) => accepted.has(e.name) && existsSync(file + e.ext));
+      if (enc) {
+        headers['content-encoding'] = enc.name;
+        body = file + enc.ext;
+      }
+    }
+    headers['content-length'] = statSync(body).size;
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') return void res.end();
-    createReadStream(file).pipe(res);
+    createReadStream(body).pipe(res);
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -127,6 +161,7 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
   });
 
   const alive = new WeakMap<WebSocket, boolean>();
+  const rate = opts.msgsPerSec ?? 50;
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     let room: Room | null = null;
     alive.set(ws, true);
@@ -134,8 +169,32 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
     };
     const conn: Conn = { ip: clientIp(req), send };
+    // A socket that never joins or watches a room is closed (idle sockets cost memory and a heartbeat each).
+    const joinTimer = setTimeout(() => {
+      if (!room) ws.close(1008, 'Join a room first.');
+    }, opts.joinWithinMs ?? 30000);
+    joinTimer.unref();
+    // Message budget (token bucket): the app sends a few a second at most, so a flood closes the connection.
+    let budget = rate * 2;
+    let filledAt = Date.now();
+    let flooded = false;
+    // An oversized frame, invalid UTF-8 or a broken frame: ws reports it here and closes this socket.
+    // Without a listener Node would throw and take every room down with it.
+    ws.on('error', (e) => {
+      opts.log?.(`socket error (${conn.ip}): ${e.message}`);
+      ws.terminate();
+    });
     ws.on('pong', () => alive.set(ws, true));
     ws.on('message', (data) => {
+      if (flooded) return;
+      const now = Date.now();
+      budget = Math.min(rate * 2, budget + ((now - filledAt) * rate) / 1000) - 1;
+      filledAt = now;
+      if (budget < 0) {
+        flooded = true;
+        opts.log?.(`closing a connection that sent too many messages (${conn.ip})`);
+        return ws.close(1008, 'Too many messages.');
+      }
       const raw = data.toString();
       const ping = keepAlive(raw);
       if (ping) return send({ t: 'pong', n: ping.n });
@@ -148,7 +207,10 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
         conn.send({ t: 'error', message: 'Server error.', code: 'bad' });
       }
     });
-    ws.on('close', () => room?.disconnect(conn));
+    ws.on('close', () => {
+      clearTimeout(joinTimer);
+      room?.disconnect(conn);
+    });
   });
 
   // Heartbeat: a laptop that sleeps or a phone that drops Wi-Fi never sends "close".
