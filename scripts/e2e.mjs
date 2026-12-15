@@ -4302,7 +4302,7 @@ if (want('sizes')) {
         if (c.text === 'larger' && c.tiles === 'large' && id === 'classic') await page.screenshot({ path: `${OUT}a11y-sizes-home-larger-${vw}x${vh}.png` });
         await page.keyboard.press('Escape');
       }
-    check(homeBad.length === 0, `${L} home ${vw}x${vh}: with the Accessibility panel open, the home controls fit at all 6 size combinations in all 4 themes ${homeBad.join(' | ')}`);
+    check(homeBad.length === 0, `${L} home ${vw}x${vh}: with the Accessibility panel open, the home controls fit at all 6 size combinations in every theme ${homeBad.join(' | ')}`);
     await page.evaluate(() => window.__a11y.set({ text: 'normal', tiles: 'normal' }));
     await stageTurn(page, { rack: ['teal.1.1', 'teal.2.1', 'teal.3.1', 'teal.4.1', 'coral.5.1', 'coral.6.1', 'amber.7.1', 'amber.8.1', 'plum.9.1', 'plum.10.1', 'teal.11.1', 'coral.12.1', 'amber.13.1', 'J.1'], table: [['amber.1.1', 'amber.2.1', 'amber.3.1'], ['plum.4.1', 'coral.4.1', 'amber.4.1'], ['teal.8.1', 'teal.9.1', 'teal.10.1', 'teal.11.2']], melded: true, seed: `sizes-${vw}` });
     await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
@@ -4336,7 +4336,7 @@ if (want('sizes')) {
       if (!(fitsNoScroll(fitted) && (tw1 > tw0 || tw0 >= 62) && tw2 < Math.max(tw1, tw0 + 1))) gameBad.push(`fit/zoom ${c.text}/${c.tiles}: ${fitText(fitted)} zoom ${tw0}->${tw1}->${tw2}`);
     }
     const minBoard = Math.min(...boards.map((b) => Number(b.split(' ')[1].split('x')[1])));
-    check(gameBad.length === 0, `${L} game ${vw}x${vh}: every control on screen (or in its scrolling panel), no label on two lines, with and without the menu open, at all 6 size combinations in all 4 themes; Fit and zoom work at each ${gameBad.join(' | ')}`);
+    check(gameBad.length === 0, `${L} game ${vw}x${vh}: every control on screen (or in its scrolling panel), no label on two lines, with and without the menu open, at all 6 size combinations in every theme; Fit and zoom work at each ${gameBad.join(' | ')}`);
     check(minBoard >= (vh >= 840 ? 200 : 150), `${L} game ${vw}x${vh}: the table stays a usable size (${boards.join(', ')})`);
     // Large tiles really are larger: on the table (by default size) and on the rack.
     // On a small table (Auto shrinks a big one to fit). The rack's columns fill the dock's width, so where the dock is

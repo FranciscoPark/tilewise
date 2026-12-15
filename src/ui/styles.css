@@ -3913,7 +3913,9 @@ input {
 }
 .theme-choices {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Each column at least as wide as its option's swatch: the menu sizes to its content, and a theme with a narrow
+   * serif would otherwise leave the mini tiles sticking out of their buttons. */
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
   gap: 6px;
 }
 .theme-opt {
