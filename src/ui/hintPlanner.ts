@@ -3,31 +3,86 @@ import { type GameState, type Hint, type StepPlan, type Working, hintPlan, steps
 /*
  * Hint steps are worked out in a Web Worker when the browser has one (a big
  * rework can take a while to order on a phone); otherwise on the next tick.
- * A plan that cannot be built, whose last step would not pass End turn, or
- * that takes longer than PLAN_TIMEOUT_MS, is an error: the card then shows
- * the hint without steps, with "Try again". The worker runs only while a hint
- * card holds it (holdPlanner), so a closed game does not keep it alive.
+ *
+ * Only the newest request matters (the card always wants steps for the table
+ * as it is now), so a new request supersedes the one before: its timer is
+ * cleared, it rejects with PlanCancelled (which callers ignore), and if the
+ * worker is still busy with it the worker is restarted so the new request
+ * runs at once instead of waiting behind stale work. Each request has its own
+ * timeout (PLAN_TIMEOUT_MS): it rejects only that request and restarts the
+ * worker; any other live request is posted again to the new worker. A plan
+ * that cannot be built, or whose last step would not pass End turn, is an
+ * error: the card then shows the hint without steps, with "Try again". The
+ * worker runs only while a hint card holds it (holdPlanner).
  */
 
 /** How long a plan may take before the card gives up on it (a planner that hung). */
 export const PLAN_TIMEOUT_MS = 8000;
 
+/** A request that a newer one replaced (or that was dropped when the planner stopped): not a failure. */
+export class PlanCancelled extends Error {
+  constructor() {
+    super('superseded');
+  }
+}
+
 type Dev = { __tilewiseFailSteps?: boolean; __tilewiseHangSteps?: boolean; __tilewiseStepsDelayMs?: number; __tilewiseStepsTimeoutMs?: number };
 /** Switches for browser tests (dev builds only): fail, hang, or delay the planner; a shorter timeout. */
 const dev = (): Dev => (import.meta.env?.DEV && typeof window !== 'undefined' ? (window as Dev) : {});
 
-let worker: Worker | null | undefined;
+/** What the planner needs of a worker (a real Worker, or a fake in tests). */
+export interface PlannerWorker {
+  postMessage(msg: unknown): void;
+  terminate(): void;
+  addEventListener(type: 'message' | 'error', fn: (e: MessageEvent) => void): void;
+}
+const realWorker = (): PlannerWorker | null => (typeof Worker === 'undefined' ? null : new Worker(new URL('./hintWorker.ts', import.meta.url), { type: 'module' }));
+let makeWorker: () => PlannerWorker | null = realWorker;
+/** Tests: plan with this worker instead (null: back to the real one). */
+export function setPlannerWorker(factory: (() => PlannerWorker | null) | null) {
+  stopWorker();
+  makeWorker = factory ?? realWorker;
+  worker = undefined;
+}
+
+interface Job {
+  msg: { id: number; base: GameState; hint: Hint; working: Working };
+  resolve: (p: StepPlan) => void;
+  reject: (e: Error) => void;
+  here: () => StepPlan;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+let worker: PlannerWorker | null | undefined;
 let holders = 0;
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
-const waiting = new Map<number, { resolve: (p: StepPlan) => void; reject: (e: Error) => void; here: () => StepPlan }>();
+/** Requests posted to the worker and not answered yet. */
+const waiting = new Map<number, Job>();
+
+function settle(id: number): Job | undefined {
+  const job = waiting.get(id);
+  if (job) {
+    waiting.delete(id);
+    clearTimeout(job.timer);
+  }
+  return job;
+}
 
 function stopWorker() {
   worker?.terminate();
   worker = undefined;
-  for (const [id, w] of waiting) {
-    waiting.delete(id);
-    w.reject(new Error('planner stopped'));
+  for (const id of [...waiting.keys()]) settle(id)!.reject(new PlanCancelled());
+}
+
+/** A fresh worker; requests still waiting are posted to it again (none is dropped by a restart). */
+function restartWorker() {
+  worker?.terminate();
+  worker = undefined;
+  const w = getWorker();
+  for (const job of waiting.values()) {
+    if (w) w.postMessage(job.msg);
+    else runHere(job);
   }
 }
 
@@ -45,33 +100,29 @@ export function holdPlanner(): () => void {
   };
 }
 
-function getWorker(): Worker | null {
+function getWorker(): PlannerWorker | null {
   if (worker !== undefined) return worker;
+  let w: PlannerWorker | null = null;
   try {
-    worker = typeof Worker === 'undefined' ? null : new Worker(new URL('./hintWorker.ts', import.meta.url), { type: 'module' });
-    worker?.addEventListener('message', (e: MessageEvent<{ id: number; plan?: StepPlan; error?: string }>) => {
-      const w = waiting.get(e.data.id);
-      if (!w) return;
-      waiting.delete(e.data.id);
-      if (e.data.plan) w.resolve(e.data.plan);
-      else w.reject(new Error(e.data.error ?? 'no plan'));
-    });
-    worker?.addEventListener('error', () => {
-      // A worker that cannot start: plan on the main thread from now on.
-      for (const [id, w] of waiting) {
-        waiting.delete(id);
-        try {
-          w.resolve(w.here());
-        } catch (err) {
-          w.reject(err as Error);
-        }
-      }
-      worker = null;
-    });
+    w = makeWorker();
   } catch {
-    worker = null;
+    w = null;
   }
-  return worker;
+  worker = w;
+  w?.addEventListener('message', (e: MessageEvent<{ id: number; plan?: StepPlan; error?: string }>) => {
+    if (worker !== w) return;
+    const job = settle(e.data.id);
+    if (!job) return;
+    if (e.data.plan) job.resolve(e.data.plan);
+    else job.reject(new Error(e.data.error ?? 'no plan'));
+  });
+  w?.addEventListener('error', () => {
+    if (worker !== w) return;
+    // A worker that cannot start: plan on the main thread from now on.
+    worker = null;
+    for (const job of [...waiting.values()]) runHere(job);
+  });
+  return w;
 }
 
 function planHere(base: GameState, hint: Hint, working: Working): StepPlan {
@@ -80,42 +131,54 @@ function planHere(base: GameState, hint: Hint, working: Working): StepPlan {
   return plan;
 }
 
-function ask(base: GameState, hint: Hint, working: Working): Promise<StepPlan> {
-  if (dev().__tilewiseFailSteps) return Promise.reject(new Error('failed on purpose'));
-  if (dev().__tilewiseHangSteps) return new Promise(() => {});
-  const w = getWorker();
-  if (!w)
-    return new Promise((resolve, reject) =>
-      setTimeout(() => {
-        try {
-          resolve(planHere(base, hint, working));
-        } catch (e) {
-          reject(e as Error);
-        }
-      }, 0),
-    );
-  const id = ++seq;
-  return new Promise<StepPlan>((resolve, reject) => {
-    waiting.set(id, { resolve, reject, here: () => planHere(base, hint, working) });
-    w.postMessage({ id, base: { ...base, undo: undefined }, hint, working });
-  });
+function runHere(job: Job) {
+  setTimeout(() => {
+    if (!waiting.has(job.msg.id)) return;
+    try {
+      const p = job.here();
+      settle(job.msg.id)?.resolve(p);
+    } catch (e) {
+      settle(job.msg.id)?.reject(e as Error);
+    }
+  }, 0);
 }
 
-/** The hint's steps from `working`. Rejects when they cannot be built in time. */
+/** The hint's steps from `working`, superseding any earlier request. Rejects when they cannot be built in time (or with PlanCancelled when superseded). */
 export function planStepsLater(base: GameState, hint: Hint, working: Working): Promise<StepPlan> {
   if (hint.kind !== 'play') return Promise.resolve({ kind: hint.kind });
-  const delay = dev().__tilewiseStepsDelayMs ?? 0;
+  if (dev().__tilewiseFailSteps) return Promise.reject(new Error('failed on purpose'));
+  // Supersede: older requests are cancelled; if the worker is busy with one, restart it so this one runs first.
+  const busy = waiting.size > 0 && !!worker;
+  for (const id of [...waiting.keys()]) settle(id)!.reject(new PlanCancelled());
+  if (busy) {
+    worker!.terminate();
+    worker = undefined;
+  }
+  const id = ++seq;
   const limit = dev().__tilewiseStepsTimeoutMs ?? PLAN_TIMEOUT_MS;
-  const work = delay > 0 ? new Promise<void>((r) => setTimeout(r, delay)).then(() => ask(base, hint, working)) : ask(base, hint, working);
   return new Promise<StepPlan>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      // A planner that hung: give up on this request, and start the worker afresh next time.
-      stopWorker();
-      reject(new Error('planning took too long'));
-    }, limit);
-    work.then(
-      (p) => (clearTimeout(timer), resolve(p)),
-      (e) => (clearTimeout(timer), reject(e)),
-    );
+    const job: Job = {
+      msg: { id, base: { ...base, undo: undefined }, hint, working },
+      resolve,
+      reject,
+      here: () => planHere(base, hint, working),
+      timer: setTimeout(() => {
+        // Only this request gives up; the worker (hung on it) starts afresh for any other.
+        if (!settle(id)) return;
+        reject(new Error('planning took too long'));
+        restartWorker();
+      }, limit),
+    };
+    waiting.set(id, job);
+    if (dev().__tilewiseHangSteps) return;
+    const send = () => {
+      if (!waiting.has(id)) return;
+      const w = getWorker();
+      if (w) w.postMessage(job.msg);
+      else runHere(job);
+    };
+    const delay = dev().__tilewiseStepsDelayMs ?? 0;
+    if (delay > 0) setTimeout(send, delay);
+    else send();
   });
 }

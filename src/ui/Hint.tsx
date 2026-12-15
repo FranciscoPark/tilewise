@@ -1,6 +1,6 @@
 import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { type GameState, type Hint, type HintMove, type HintStep, type StepPlan, type StepPlanPlay, type TileId, layoutKey, sameLayout, stepIndexFor, stepParts, stepsEndOk } from '../engine/index.ts';
-import { holdPlanner, planStepsLater } from './hintPlanner.ts';
+import { PlanCancelled, holdPlanner, planStepsLater } from './hintPlanner.ts';
 import { announce } from './announce.ts';
 import { type BoardGuide, BoardContext } from './Board.tsx';
 import { finalText, stepText, techniqueName } from './hintWords.ts';
@@ -138,8 +138,9 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
         inFlight.current = null;
         if (from === liveKey.current) onPlan(p);
       },
-      () => {
-        if (id !== asked.current) return;
+      (e) => {
+        // Superseded (a newer request replaced it) or dropped: not a failure, and nothing was checked.
+        if (e instanceof PlanCancelled || id !== asked.current) return;
         inFlight.current = null;
         if (from === liveKey.current) onFail();
       },

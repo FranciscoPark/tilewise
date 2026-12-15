@@ -3243,7 +3243,9 @@ if (want('hint-steps')) {
   page.on('pageerror', (e) => errors.push(e.message));
   await stageHint(page, HS.joker);
   await page.click('[data-testid="hint"]');
-  await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
+  await stepsReady(page);
+  // The arrow is drawn once the marks have been measured (a few frames after they appear).
+  await until(page, () => !!document.querySelector('[data-testid="guide-arrow"] path'));
   let c = await card(page);
   let m = await marks(page);
   check(c.count === 3 && c.step === 0 && c.of === 'Step 1 of 3' && c.tech === 'replace-joker', `${L}: the joker hint comes as 3 steps, one shown at a time ("${c.of}", ${c.tech}): "${c.text}"`);
