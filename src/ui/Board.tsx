@@ -1227,7 +1227,7 @@ export function Board(props: BoardProps) {
   const guidedSets = useMemo(() => new Set(activeGuide?.sets ?? []), [activeGuide]);
   const picks = useMemo(() => new Set(activeGuide?.pick ?? []), [activeGuide]);
   const drops = useMemo(() => new Set(activeGuide?.drop ?? []), [activeGuide]);
-  const guideKey = activeGuide ? `${[...picks].join()}>${[...drops].join()}|${(activeGuide.dropCells ?? []).map((x) => `${x.r}.${x.c}`).join()}|${activeGuide.dropRack ? 'rack' : ''}` : '';
+  const guideKey = activeGuide && (picks.size || drops.size || activeGuide.dropCells?.length || activeGuide.dropRack) ? `${[...picks].join()}>${[...drops].join()}|${(activeGuide.dropCells ?? []).map((x) => `${x.r}.${x.c}`).join()}|${activeGuide.dropRack ? 'rack' : ''}` : '';
   // A hint or a tutorial step points at rack tiles: the rack's keyboard stop moves to the first of them.
   useEffect(() => {
     const first = rackOrder.find((id) => picks.has(id)) ?? rackOrder.find((id) => guided.has(id));
