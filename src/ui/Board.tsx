@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, createContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   type Action,
   type Cell,
@@ -139,6 +139,37 @@ export function blockOrder(tiles: TileId[], rules: PublicGame['rules']): TileId[
   return a.valid && a.ordered ? a.ordered : tiles;
 }
 
+/** What the Board points at: a hint step, a tutorial step, a missed play. */
+export interface BoardGuide {
+  /** Tiles that glow (tutorial, review). */
+  tiles: readonly TileId[];
+  /** Table sets they use (dashed outline). */
+  sets: readonly TileId[];
+  draw?: boolean;
+  end?: boolean;
+  /** A hint step: the tiles to pick up (solid ring, "pick up" tag)... */
+  pick?: readonly TileId[];
+  /** ...and where they go: the tiles of the set they join, the empty cells a new set takes, or the rack (dashed outline, "put here" tag). */
+  drop?: readonly TileId[];
+  dropCells?: readonly Cell[];
+  dropRack?: boolean;
+}
+
+/**
+ * What a panel in the coach slot (a hint's step card) can use: the table and
+ * rack the viewer sees (the practice sketch while practising), whether they
+ * may move, a way to make a move as if they had dragged it (sound, landing and
+ * a glide from where the tiles were), and a guide to point at things.
+ */
+export interface BoardApi {
+  working: Working | null;
+  canAct: boolean;
+  practice: boolean;
+  perform: (a: Action, tiles: readonly TileId[]) => void;
+  setGuide: (g: BoardGuide | null) => void;
+}
+export const BoardContext = createContext<BoardApi | null>(null);
+
 export interface BoardProps {
   view: PublicGame;
   /** The viewer's own table + rack while it is their turn. */
@@ -182,7 +213,7 @@ export interface BoardProps {
   /** sessionStorage key remembering the last "your turn" cue (online: per room and seat), so a reconnect does not repeat it. */
   cueKey?: string | null;
   /** Tiles to point at (a hint, a tutorial step, a missed play): `tiles` glow, `sets` mark the table sets they use. */
-  guide?: { tiles: readonly TileId[]; sets: readonly TileId[]; draw?: boolean; end?: boolean } | null;
+  guide?: BoardGuide | null;
   /** A panel over the table (tutorial step, hint, review). */
   coach?: ReactNode;
   /** An extra button under the turn buttons (Hint). */
@@ -298,6 +329,9 @@ export function Board(props: BoardProps) {
   const rackMoves = useRef(0);
   /** Tiles the viewer's last move carried: they settle where they land once the move is accepted. */
   const lastMoved = useRef<TileId[]>([]);
+  /** Where tiles were before a move made for the viewer (a hint step), so they can glide to where they land. */
+  const flyFrom = useRef<Map<TileId, DOMRect> | null>(null);
+  const [coachGuide, setCoachGuide] = useState<BoardGuide | null>(null);
   const move = (tile: TileId, to: DropTarget) => {
     edits.current++;
     lastMoved.current = [tile];
@@ -1187,14 +1221,26 @@ export function Board(props: BoardProps) {
   const blockGhost = ghost && !setDrag && ghost.tiles.length > 1 ? ghost : null;
   /** Each set's accessible name ("Run of 3, valid"), worked out when the table changes, not on every drag frame. */
   const setLabels = useMemo(() => table.map((set) => setName(set, view.rules, t)), [table, view.rules, t]);
-  const guided = useMemo(() => new Set(props.guide?.tiles ?? []), [props.guide]);
-  const guidedSets = useMemo(() => new Set(props.guide?.sets ?? []), [props.guide]);
+  /** A panel in the coach slot (a hint step) points at things itself; otherwise the page's guide (tutorial, review). */
+  const activeGuide = coachGuide ?? props.guide ?? null;
+  const guided = useMemo(() => new Set(activeGuide?.tiles ?? []), [activeGuide]);
+  const guidedSets = useMemo(() => new Set(activeGuide?.sets ?? []), [activeGuide]);
+  const picks = useMemo(() => new Set(activeGuide?.pick ?? []), [activeGuide]);
+  const drops = useMemo(() => new Set(activeGuide?.drop ?? []), [activeGuide]);
+  const guideKey = activeGuide ? `${[...picks].join()}>${[...drops].join()}|${(activeGuide.dropCells ?? []).map((x) => `${x.r}.${x.c}`).join()}|${activeGuide.dropRack ? 'rack' : ''}` : '';
   // A hint or a tutorial step points at rack tiles: the rack's keyboard stop moves to the first of them.
   useEffect(() => {
-    const first = rackOrder.find((id) => guided.has(id));
+    const first = rackOrder.find((id) => picks.has(id)) ?? rackOrder.find((id) => guided.has(id));
     if (first) setKbRack(first);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guided]);
+  }, [guided, picks]);
+  // A hint step's tiles and target are scrolled into view on the table (the coach slot is kept off them: see useGuideLayer).
+  useEffect(() => {
+    if (!guideKey) return;
+    const els = [...(boardRef.current?.querySelectorAll<HTMLElement>('[data-guide="pick"], [data-guide="drop"]') ?? [])];
+    for (const el of els.reverse()) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guideKey]);
 
   /** The Practice switch, and while practising its bar (Reset, Keep this); at the table's bottom edge, above any coach panel. */
   const practiceBar = (
@@ -1238,7 +1284,46 @@ export function Board(props: BoardProps) {
     </div>
   );
 
+  /* ---------------- moves made for the viewer (a hint step) ---------------- */
+  const tileEl = (id: TileId) => gameRef.current?.querySelector<HTMLElement>(`.board [data-tile="${id}"], .rack [data-tile="${id}"]`) ?? null;
+  const performRef = useRef<BoardApi['perform']>(() => {});
+  performRef.current = (a, tiles) => {
+    if (!canAct || !myTurn) return;
+    if (!reducedMotion) {
+      const from = new Map<TileId, DOMRect>();
+      for (const id of tiles) {
+        const el = tileEl(id);
+        if (el) from.set(id, el.getBoundingClientRect());
+      }
+      flyFrom.current = from;
+    }
+    edits.current++;
+    lastMoved.current = [...tiles];
+    dispatch(a);
+    clearSelection();
+  };
+  // The tiles glide from where they were to where they landed, like a hand moving them.
+  useLayoutEffect(() => {
+    const from = flyFrom.current;
+    if (!from) return;
+    flyFrom.current = null;
+    for (const [id, r0] of from) {
+      const el = tileEl(id);
+      if (!el || typeof el.animate !== 'function') continue;
+      const r1 = el.getBoundingClientRect();
+      const dx = r0.left - r1.left;
+      const dy = r0.top - r1.top;
+      if (Math.abs(dx) + Math.abs(dy) < 1) continue;
+      el.animate([{ transform: `translate(${dx}px, ${dy}px)`, zIndex: 30 }, { transform: 'translate(0, 0)', zIndex: 30 }], { duration: 560, easing: 'cubic-bezier(.2,.75,.25,1)' });
+    }
+  });
+  const boardApi = useMemo<BoardApi>(
+    () => ({ working: myTurn ? working : null, canAct: canAct && myTurn, practice, perform: (a, tiles) => performRef.current(a, tiles), setGuide: setCoachGuide }),
+    [working, canAct, myTurn, practice],
+  );
+
   return (
+    <BoardContext.Provider value={boardApi}>
     <div
       className={`game ${compact ? 'compact' : ''} ${myTurn ? 'my-turn' : ''} ${watching ? 'watching' : ''}`}
       style={{ '--tw': `${tileSize}px`, '--players': n, '--opps': n - 1 } as React.CSSProperties}
@@ -1343,6 +1428,7 @@ export function Board(props: BoardProps) {
 
       {/* Over the table, but outside its scroll area so it never changes the table's size. */}
       {props.notice && <div className="seat-notice">{props.notice}</div>}
+      {myTurn && guideKey && <GuideLayer gameRef={gameRef} boardRef={boardRef} coachRef={coachRef} guideKey={guideKey} />}
       {hasCoach && (
         <div className="coach-slot" ref={coachRef}>
           {(canPractice || practice) && practiceBar}
@@ -1401,6 +1487,10 @@ export function Board(props: BoardProps) {
             />
           )}
           {hover?.cell && <DropHint hover={hover.cell} side={hover.target.zone === 'cell' ? hover.target.side : undefined} setDrag={setDrag} block={blockGhost ? { len: blockGhost.tiles.length, grab: blockGhost.grab } : null} layout={tableLayout} cw={cw} ch={ch} />}
+          {myTurn &&
+            cellSpans(activeGuide?.dropCells ?? []).map((sp) => (
+              <div key={`${sp.r}-${sp.c}`} className="guide-cell" data-guide="drop" data-testid="guide-cell" data-cell={`${sp.r}-${sp.c}`} style={{ left: sp.c * cw, top: sp.r * ch, width: sp.len * cw, height: ch }} aria-hidden />
+            ))}
           {table.map((set, i) => {
             const { analysis, invalid, label } = setNotes[i];
             const p = tableLayout.pos[i];
@@ -1424,11 +1514,13 @@ export function Board(props: BoardProps) {
                 {set.map((id) => {
                   const fresh = (myTurn || othersLive) && !startTable.has(id);
                   const glowing = !!glow?.tiles.has(id);
-                  const guide = guided.has(id) ? 'guided' : guidedSets.has(id) ? 'guided-set' : '';
+                  const guide = picks.has(id) ? 'pick' : drops.has(id) ? 'drop' : guided.has(id) ? 'guided' : guidedSets.has(id) ? 'guided-set' : '';
+                  // The "put here" tag sits on the last tile of the target set.
+                  const dropTag = guide === 'drop' && !set.slice(set.indexOf(id) + 1).some((x) => drops.has(x));
                   return (
                     <div
                       key={id}
-                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide} ${fxClass(id)}`}
+                      className={`slot ${recent.has(id) && !myTurn ? 'recent' : ''} ${fresh ? 'fresh' : ''} ${glowing ? 'glow' : ''} ${guide === 'pick' || guide === 'drop' ? `guide-${guide}` : guide} ${dropTag ? 'guide-tag' : ''} ${fxClass(id)}`}
                       data-guide={guide || undefined}
                       data-fx={fxFor(id) ?? undefined}
                       data-fresh={fresh ? 'true' : undefined}
@@ -1496,7 +1588,8 @@ export function Board(props: BoardProps) {
         </div>
         <div className="rack-wrap" hidden={watching}>
           <div
-            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''} ${fx?.last ? 'fx-out' : ''}`}
+            className={`rack ${hoverKey === 'rack' ? 'hover' : ''} ${shake ? 'cue' : ''} ${fx?.last ? 'fx-out' : ''} ${activeGuide?.dropRack ? 'guide-drop-rack' : ''}`}
+            data-guide={activeGuide?.dropRack ? 'drop' : undefined}
             data-drop="rack"
             data-band="rack"
             data-testid="rack"
@@ -1519,8 +1612,8 @@ export function Board(props: BoardProps) {
                     return (
                       <div
                         key={key}
-                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && guided.has(id) ? 'guided' : ''} ${id ? fxClass(id) : ''}`}
-                        data-guide={id && guided.has(id) ? 'guided' : undefined}
+                        className={`rack-slot ${id ? '' : 'empty'} ${target ? (id ? 'insert' : 'target') : ''} ${id && picks.has(id) ? 'guide-pick' : id && guided.has(id) ? 'guided' : ''} ${id ? fxClass(id) : ''}`}
+                        data-guide={id && picks.has(id) ? 'pick' : id && guided.has(id) ? 'guided' : undefined}
                         data-fx={(id && fxFor(id)) || undefined}
                         data-slot={`${r}-${c}`}
                         data-testid={`slot-${r}-${c}`}
@@ -1546,7 +1639,7 @@ export function Board(props: BoardProps) {
           <>
             <div className="turn-btns">
               <button
-                className={`primary end-btn ${endReady ? 'ready' : ''} ${props.guide?.end ? 'guided' : ''}`}
+                className={`primary end-btn ${endReady ? 'ready' : ''} ${activeGuide?.end ? 'guided' : ''}`}
                 disabled={!endReady}
                 onClick={() => dispatch({ type: 'endTurn', compact: autoFit })}
                 data-testid="end-turn"
@@ -1567,7 +1660,7 @@ export function Board(props: BoardProps) {
                 </button>
               </div>
               {poolEmpty && playing && (
-                <button className={props.guide?.draw ? 'guided' : ''} disabled={!canAct || practice} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
+                <button className={activeGuide?.draw ? 'guided' : ''} disabled={!canAct || practice} onClick={() => dispatch({ type: 'draw' })} data-testid="pass" title={t('game.passTitle')}>
                   {t('game.pass')}
                 </button>
               )}
@@ -1583,7 +1676,7 @@ export function Board(props: BoardProps) {
                 </button>
               </div>
               <button
-                className={`draw-btn ${props.guide?.draw ? 'guided' : ''}`}
+                className={`draw-btn ${activeGuide?.draw ? 'guided' : ''}`}
                 disabled={!canAct || poolEmpty || practice}
                 onClick={() => dispatch({ type: 'draw' })}
                 data-testid="draw"
@@ -1639,6 +1732,7 @@ export function Board(props: BoardProps) {
         </button>
       )}
     </div>
+    </BoardContext.Provider>
   );
 }
 
@@ -1680,6 +1774,116 @@ function LogPanel({ view, onClose }: { view: PublicGame; onClose: () => void }) 
         </ol>
       )}
     </aside>
+  );
+}
+
+/* ---------------- hint step: arrow and coach placement ---------------- */
+
+/** Cells grouped into runs along a row: one outline per new set's footprint. */
+function cellSpans(cells: readonly Cell[]): { r: number; c: number; len: number }[] {
+  const sorted = [...cells].sort((a, b) => a.r - b.r || a.c - b.c);
+  const out: { r: number; c: number; len: number }[] = [];
+  for (const x of sorted) {
+    const last = out[out.length - 1];
+    if (last && last.r === x.r && last.c + last.len === x.c) last.len++;
+    else out.push({ r: x.r, c: x.c, len: 1 });
+  }
+  return out;
+}
+
+type GBox = { l: number; t: number; r: number; b: number };
+
+/**
+ * For a hint step: an arrow from the tiles to pick up to the place they go
+ * (when both are on screen), and the coach panel moved to the top of the table
+ * when at the bottom it would cover them. Follows scrolling, resizing and
+ * animation by measuring once a frame while a step is shown.
+ */
+function GuideLayer({ gameRef, boardRef, coachRef, guideKey }: { gameRef: React.RefObject<HTMLDivElement | null>; boardRef: React.RefObject<HTMLElement | null>; coachRef: React.RefObject<HTMLDivElement | null>; guideKey: string }) {
+  const [arrow, setArrow] = useState<{ a: GBox; b: GBox } | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    let last = '';
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const root = gameRef.current;
+      const board = boardRef.current;
+      if (!root || !board) return;
+      const br = board.getBoundingClientRect();
+      const visible = (el: Element, r: DOMRect) => {
+        if (r.width === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) return false;
+        // Table tiles scrolled out of the table's view do not count.
+        return !el.closest('.board') || (r.bottom > br.top + 2 && r.top < br.bottom - 2 && r.right > br.left + 2 && r.left < br.right - 2);
+      };
+      const union = (sel: string): GBox | null => {
+        let box: GBox | null = null;
+        for (const el of root.querySelectorAll(sel)) {
+          if (el.closest('.coach-slot')) continue;
+          const r = el.getBoundingClientRect();
+          if (!visible(el, r)) continue;
+          box = box ? { l: Math.min(box.l, r.left), t: Math.min(box.t, r.top), r: Math.max(box.r, r.right), b: Math.max(box.b, r.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
+        }
+        return box;
+      };
+      const a = union('[data-guide="pick"]');
+      const b = union('[data-guide="drop"]');
+      // Keep the panel off the step's tiles: at the bottom unless that covers them and the top does not.
+      const slot = coachRef.current;
+      if (slot) {
+        const sr = slot.getBoundingClientRect();
+        const h = sr.height + 12;
+        const onTable = [a, b].filter((x): x is GBox => !!x && x.t < br.bottom && x.b > br.top);
+        const hit = (top: number, bottom: number) => onTable.some((x) => x.b > top && x.t < bottom && x.r > sr.left && x.l < sr.right);
+        const place = hit(br.bottom - h, br.bottom) && !hit(br.top, br.top + h) ? 'top' : 'bottom';
+        if (slot.dataset.place !== place) slot.dataset.place = place;
+      }
+      const key = a && b ? [a.l, a.t, a.r, a.b, b.l, b.t, b.r, b.b].map(Math.round).join() : '';
+      if (key !== last) {
+        last = key;
+        setArrow(a && b ? { a, b } : null);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (coachRef.current) delete coachRef.current.dataset.place;
+    };
+  }, [gameRef, boardRef, coachRef, guideKey]);
+  if (!arrow) return null;
+  const { a, b } = arrow;
+  const ca = { x: (a.l + a.r) / 2, y: (a.t + a.b) / 2 };
+  const cb = { x: (b.l + b.r) / 2, y: (b.t + b.b) / 2 };
+  // From the edge of the picked tiles to the edge of the target, bowed a little so it never runs along a row of tiles.
+  const edge = (box: GBox, from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const hw = (box.r - box.l) / 2 + 6;
+    const hh = (box.b - box.t) / 2 + 6;
+    const k = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity, 1);
+    return { x: from.x + dx * k, y: from.y + dy * k };
+  };
+  const p0 = edge(a, ca, cb);
+  const p1 = edge(b, cb, ca);
+  const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  if (len < 12) return null;
+  // Bowed to the side that goes up the screen (over a row of tiles rather than through it).
+  const bow = Math.min(70, len * 0.3);
+  let nx = -(p1.y - p0.y) / len;
+  let ny = (p1.x - p0.x) / len;
+  if (ny > 0) [nx, ny] = [-nx, -ny];
+  const mx = (p0.x + p1.x) / 2 + nx * bow;
+  const my = Math.max(4, (p0.y + p1.y) / 2 + ny * bow);
+  const d = `M${p0.x.toFixed(1)},${p0.y.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+  return (
+    <svg className="guide-arrow" data-testid="guide-arrow" aria-hidden width="100%" height="100%">
+      <defs>
+        <marker id="guide-head" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" className="guide-arrow-head" />
+        </marker>
+      </defs>
+      <path d={d} className="guide-arrow-under" />
+      <path d={d} className="guide-arrow-line" markerEnd="url(#guide-head)" />
+    </svg>
   );
 }
 

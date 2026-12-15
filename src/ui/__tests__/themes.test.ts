@@ -77,6 +77,12 @@ const NON_TEXT: [string, string, string?][] = [
   // Game feel: the line under a set that just became valid.
   ['--snap', '--felt-1'],
   ['--snap', '--felt-2'],
+  // Hint steps: the dashed "put here" outline on the felt and around the rack (the "pick up" ring is --accent, above).
+  ['--guide-drop', '--felt-1'],
+  ['--guide-drop', '--felt-2'],
+  ['--guide-drop', '--rack-1'],
+  ['--guide-drop', '--rack-2'],
+  ['--guide-drop-ink', '--guide-drop'], // the "put here" tag's arrow
   // Multi-select and set pickup: the selection ring on the felt and the rack (above), and in the dragged ghost on the page.
   ['--accent', '--panel-2'],
   // Reactions: a bubble's shape on a player card and on the top bar.

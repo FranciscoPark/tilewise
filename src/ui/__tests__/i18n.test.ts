@@ -6,7 +6,8 @@ import { ko } from '../i18n/ko.ts';
 
 /* Every English string has a Korean one, with the same placeholders; every code the engine/server can send has text. */
 
-const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+// `{tiles_을}` is `{tiles}` with its Korean particle attached (hintWords.withParticles): the same placeholder.
+const placeholders = (s: string) => [...new Set([...s.matchAll(/\{([^{}\s]+)\}/g)].map((m) => m[1].replace(/_(을|이|은|과|으로)$/, '')))].sort();
 
 describe('i18n', () => {
   it('Korean has every key, and nothing extra', () => {

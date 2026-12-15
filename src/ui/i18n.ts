@@ -59,7 +59,7 @@ export function translate(lang: Lang, key: string, params?: Params): string {
   const one = params && params.count === 1 ? `${key}_one` : null;
   let text = (one && (dict[one] ?? en[one as MessageKey])) || dict[key] || (en as Record<string, string>)[key];
   if (text === undefined) return key;
-  if (params) text = text.replace(/\{(\w+)\}/g, (m, name) => (params[name] === undefined || params[name] === null ? m : String(params[name])));
+  if (params) text = text.replace(/\{([^{}\s]+)\}/g, (m, name) => (params[name] === undefined || params[name] === null ? m : String(params[name])));
   return text;
 }
 

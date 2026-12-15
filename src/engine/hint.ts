@@ -17,7 +17,7 @@ import type { TileId } from './tiles.ts';
  */
 
 /** Hints each player gets per round in an online room. Solo hints are unlimited. */
-export const ONLINE_HINTS = 3;
+export const ONLINE_HINTS = 2;
 
 /** Time budget for one hint search (ms): the Hard search, with a little more room than a computer turn. */
 export const HINT_BUDGET_MS = 250;
