@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   type DropTarget,
   type GameState,
+  STANDARD_RULES,
+  analyzeSet,
   type HintStep,
   type TileId,
   arrangeTable,
@@ -178,6 +180,7 @@ describe('hint steps: seeded games', () => {
     let twice = 0;
     const lengths: number[] = [];
     const shown: number[] = [];
+    const between: string[] = [];
     for (let seed = 1; seed <= 40; seed++) {
       let s = createGame({ seed: `steps-${seed}`, players: [2, 3, 4].slice(0, 1 + (seed % 3)).concat([1]).map((_, i) => ({ name: `P${i}`, isBot: true, level: (['normal', 'hard'] as const)[seed % 2] })) });
       for (let turn = 0; turn < 60 && s.phase === 'playing'; turn++) {
@@ -195,7 +198,15 @@ describe('hint steps: seeded games', () => {
             steps += plan.steps.length;
             lengths.push(plan.steps.length);
             // Long hints come in parts: never more than PART_STEPS steps at once, each part a run of whole steps.
-            const parts = stepParts(plan.steps, plan.target);
+            const parts = stepParts(plan.steps, plan.target, view.rules);
+            // Between parts: the table is fully valid whenever a valid point was within reach, and the tally is reported.
+            const allValid = (i: number) => plan.steps[i - 1].after.table.every((x) => analyzeSet(x, view.rules).valid);
+            for (const [a, b] of parts.slice(0, -1)) {
+              let reachable = false;
+              for (let e = a + 2; e <= Math.min(a + PART_STEPS, plan.steps.length - 1); e++) reachable ||= allValid(e);
+              if (reachable) expect(allValid(b)).toBe(true);
+              between.push(allValid(b) ? 'valid' : 'open');
+            }
             expect(parts[0][0]).toBe(0);
             expect(parts[parts.length - 1][1]).toBe(plan.steps.length);
             parts.forEach(([a, b], k) => {
@@ -232,6 +243,7 @@ describe('hint steps: seeded games', () => {
       const at = (n: number) => (n <= 3 ? String(n) : n <= 6 ? '4-6' : n <= 10 ? '7-10' : n <= 15 ? '11-15' : '16+');
       return buckets.map((b) => `${b}:${xs.filter((n) => at(n) === b).length}`).join(' ');
     };
+    process.stdout.write(`table between parts: ${between.filter((x) => x === 'valid').length} valid, ${between.filter((x) => x === 'open').length} not yet valid\n`);
     process.stdout.write(`hint steps per hint: ${dist(lengths)}\nmost steps shown at once (parts): ${dist(shown)}\n`);
     process.stdout.write(`hint steps: ${plans} hints, ${rework} with table rework, ${jokers} moving a table joker, ${steps} steps for ${totalMoved} tiles moved (extra ${twice}, longest ${longest}), ${fallbacks} used the plain fallback\n`);
   });
@@ -309,16 +321,22 @@ describe('hint steps: technique names are true for that step', () => {
     void s2;
   });
 
-  it('long hints come in parts that each finish a set, at most PART_STEPS long', () => {
+  it('long hints come in parts of at most PART_STEPS, ending where the table is valid, else where a set is finished', () => {
     const steps = Array.from({ length: 9 }, (_, i) => ({
       before: { table: [[`x.${i}.1`]], rack: [], pos: [] },
       after: { table: i === 2 || i === 6 ? [['teal.1.1', 'teal.2.1', 'teal.3.1']] : [[`x.${i + 1}.1`]], rack: [], pos: [] },
     })) as unknown as HintStep[];
     expect(stepParts(steps.slice(0, 5), [])).toEqual([[0, 5]]);
+    // Without rules: the first part ends where a target set is finished; the last six steps make one part.
     expect(stepParts(steps, [['teal.1.1', 'teal.2.1', 'teal.3.1']])).toEqual([
       [0, 3],
-      [3, 7],
-      [7, 9],
+      [3, 9],
+    ]);
+    // With rules: a point where the whole table is valid wins (the latest within reach), here after step 5.
+    const valid = steps.map((x, i) => (i === 4 ? { ...x, after: { ...x.after, table: [['coral.1.1', 'coral.2.1', 'coral.3.1']] } } : x));
+    expect(stepParts(valid, [['teal.1.1', 'teal.2.1', 'teal.3.1']], STANDARD_RULES)).toEqual([
+      [0, 5],
+      [5, 9],
     ]);
   });
 });

@@ -1,6 +1,6 @@
 import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { type GameState, type Hint, type HintMove, type HintStep, type StepPlanPlay, type TileId, type Working, layoutKey, sameLayout, stepIndexFor, stepParts } from '../engine/index.ts';
-import { planStepsLater } from './hintPlanner.ts';
+import { type GameState, type Hint, type HintMove, type HintStep, type StepPlan, type StepPlanPlay, type TileId, layoutKey, sameLayout, stepIndexFor, stepParts, stepsEndOk } from '../engine/index.ts';
+import { holdPlanner, planStepsLater } from './hintPlanner.ts';
 import { announce } from './announce.ts';
 import { type BoardGuide, BoardContext } from './Board.tsx';
 import { finalText, stepText, techniqueName } from './hintWords.ts';
@@ -91,7 +91,8 @@ export function stepGuide(step: HintStep, live: boolean): BoardGuide {
 
 type Steps =
   | { status: 'working' }
-  | { status: 'failed' }
+  /** `key`: the table it failed for (a different table is tried again). */
+  | { status: 'failed'; key: string }
   | { status: 'none'; kind: 'draw' | 'pass' }
   /** `done`: steps finished before the plan was last rebuilt from the live table (kept so the numbering carries on). */
   | { status: 'ready'; plan: StepPlanPlay; done: HintStep[] };
@@ -116,19 +117,55 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
   const [viewing, setViewing] = useState<number | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [partsOpen, setPartsOpen] = useState(1);
+  const tableKey = working ? layoutKey(working) + working.rack.join() : '';
+  /** The live table, for results that arrive later: one planned from another table is dropped. */
+  const liveKey = useRef(tableKey);
+  liveKey.current = tableKey;
   const asked = useRef(0);
-  /** Work the steps out from `from`; `done` are the steps already behind the player. */
-  const plan = (from: Working | null, done: HintStep[]) => {
+  /** The table the newest request was planned from. */
+  const inFlight = useRef<string | null>(null);
+  /**
+   * Ask for steps from the live table. Only the newest request counts, and only while the table is still the one it
+   * was planned from (a result for a table the player has since changed, say by undoing a move, is dropped).
+   */
+  const request = (onPlan: (p: StepPlan) => void, onFail: () => void) => {
     const id = ++asked.current;
-    planStepsLater(base, hint, from ?? base.working).then(
-      (p) => id === asked.current && setState(p.kind === 'play' ? { status: 'ready', plan: p, done } : { status: 'none', kind: p.kind }),
-      () => id === asked.current && setState({ status: 'failed' }),
+    const from = tableKey;
+    inFlight.current = from;
+    planStepsLater(base, hint, working ?? base.working).then(
+      (p) => {
+        if (id !== asked.current) return;
+        inFlight.current = null;
+        if (from === liveKey.current) onPlan(p);
+      },
+      () => {
+        if (id !== asked.current) return;
+        inFlight.current = null;
+        if (from === liveKey.current) onFail();
+      },
     );
   };
+  /** Work the steps out from the live table; `done` are the steps already behind the player. */
+  const plan = (done: HintStep[]) =>
+    request(
+      (p) => setState(p.kind === 'play' ? { status: 'ready', plan: p, done } : { status: 'none', kind: p.kind }),
+      () => setState({ status: 'failed', key: liveKey.current }),
+    );
+  // Planner hold: the worker is stopped when no card needs it (see hintPlanner).
+  useEffect(() => holdPlanner(), []);
+  // First plan; and again whenever a request was dropped (the table changed while it was out) or failed for another table.
   useEffect(() => {
-    plan(working, []);
+    if (state.status === 'working' && inFlight.current !== tableKey) plan([]);
+    else if (state.status === 'failed' && state.key !== tableKey && inFlight.current !== tableKey) plan([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [state, tableKey]);
+  /** Start over from the table as it is: new steps, new parts. Local only, so it costs no hint. */
+  const restart = () => {
+    setViewing(null);
+    setPartsOpen(1);
+    setState({ status: 'working' });
+    plan([]);
+  };
 
   const ready = state.status === 'ready' ? state : null;
   const steps = useMemo(() => (ready ? [...ready.done, ...ready.plan.steps] : []), [ready]);
@@ -145,19 +182,17 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
    * Only a move that did not bring the table closer gets the "different move" note.
    */
   const [checked, setChecked] = useState('');
-  const tableKey = working ? layoutKey(working) + working.rack.join() : '';
   const off = offPlan && checked === tableKey;
   useEffect(() => {
     if (!ready || !offPlan || !working || checked === tableKey) return;
     const left = total - lastLive.current;
-    const id = ++asked.current;
-    planStepsLater(base, hint, working).then(
+    const key = tableKey;
+    request(
       (p) => {
-        if (id !== asked.current) return;
         if (p.kind === 'play' && p.steps.length < left) setState({ status: 'ready', plan: p, done: steps.slice(0, Math.max(0, total - p.steps.length)) });
-        else setChecked(tableKey);
+        else setChecked(key);
       },
-      () => id === asked.current && setChecked(tableKey),
+      () => setChecked(key),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, offPlan, tableKey]);
@@ -169,11 +204,11 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
     const key = layoutKey(working) + working.rack.join();
     if (rebinding.current === key) return;
     rebinding.current = key;
-    plan(working, steps.slice(0, live));
+    plan(steps.slice(0, live));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, offPlan, exact, working]);
 
-  const parts = useMemo(() => (ready ? stepParts(steps, ready.plan.target) : [[0, 0] as [number, number]]), [ready, steps]);
+  const parts = useMemo(() => (ready ? stepParts(steps, ready.plan.target, rules) : [[0, 0] as [number, number]]), [ready, steps, rules]);
   const partOf = (i: number) => Math.max(0, parts.findIndex(([a, b]) => i >= a && i < b));
   // Doing a step (by hand or for you) moves the view to the step that is next.
   useEffect(() => setViewing(null), [live]);
@@ -181,6 +216,9 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
   // The player finished a part: it says so and waits for "Next part" before showing more.
   const partEnd = parts.findIndex(([, b]) => b === at);
   const partDone = !!ready && at < total && partEnd >= 0 && partEnd + 1 >= partsOpen && viewing === null;
+  // Between parts the table may be half rebuilt: say whether End turn would accept it there.
+  const partEndOk = partDone && stepsEndOk(base, steps.slice(0, at));
+  const partDoneText = partDone ? t(partEndOk ? 'hint.partDone' : 'hint.partDoneOpen', { p: partEnd + 1, parts: parts.length }) : '';
   const shown = Math.min(viewing ?? at, total);
   const done = !!ready && shown === total;
   const step = ready && !done && !partDone ? steps[shown] : null;
@@ -210,7 +248,7 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
     else if (off) text = t('say.hintOff', { text: t('hint.off') });
     else if (!ready || !exact) return;
     else if (done) text = t('say.hint', { text: live === total ? `${t('hint.done')} ${final}` : final });
-    else if (partDone) text = t('say.hint', { text: t('hint.partDone', { p: partEnd + 1, parts: parts.length }) });
+    else if (partDone) text = t('say.hint', { text: partDoneText });
     else if (step && words) text = t('say.hintStep', { n: shown + 1, count: total, text: [techniqueName(step, t, rules), words.text, words.result, words.leaves].filter(Boolean).join(' ') });
     if (!text || text === said.current) return;
     said.current = text;
@@ -218,10 +256,7 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, shown, off, exact, done, partDone, lang]);
 
-  const recompute = () => {
-    setViewing(null);
-    plan(working, []);
-  };
+  const recompute = restart;
   /** Do the step on screen now, with the move animation (the table is exactly at it: see the rebinding above). */
   const doStep = () => {
     if (!board || !ready || !exact || shown !== live || live >= total) return;
@@ -276,6 +311,11 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
           {t('hint.noSteps')}
         </p>
         {hint.kind === 'play' && <MoveSets move={hint.move} />}
+        <div className="hint-nav">
+          <button className="primary tiny" onClick={restart} data-testid="hint-retry">
+            {t('hint.retry')}
+          </button>
+        </div>
       </CoachPanel>
     );
 
@@ -306,8 +346,8 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
       )}
       {partDone ? (
         <div className="hint-step" data-testid="hint-step">
-          <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique="part-done">
-            {t('hint.partDone', { p: partEnd + 1, parts: parts.length })}
+          <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique="part-done" data-end-ok={partEndOk ? 'true' : 'false'}>
+            {partDoneText}
           </p>
           <button
             className="primary tiny"

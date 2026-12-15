@@ -1,5 +1,6 @@
 import { type Action, type DropTarget, type GameState, type Working, checkTurn, reducer } from './game.ts';
 import type { Hint, HintMove } from './hint.ts';
+import type { RuleSet } from './rules.ts';
 import { analyzeSet } from './sets.ts';
 import { type TileId, isJoker, setKey, tileKey } from './tiles.ts';
 
@@ -531,12 +532,14 @@ export function stepsEndOk(state: GameState, steps: readonly HintStep[]): boolea
 export const PART_STEPS = 6;
 
 /**
- * A long hint in parts a person can hold in their head: each part ends when a
- * set of the target is finished (a visible sub-goal), and no part is longer
- * than PART_STEPS. A hint of PART_STEPS steps or fewer is one part. Returns
- * [start, end) step ranges.
+ * A long hint in parts a person can hold in their head, at most PART_STEPS
+ * steps each. A part ends, by preference, where every set on the table is
+ * valid (the latest such point in reach: End turn could accept the table
+ * there, rules permitting); failing that, where a set of the target is
+ * finished (a visible sub-goal); failing that, after PART_STEPS steps. A hint
+ * of PART_STEPS steps or fewer is one part. Returns [start, end) step ranges.
  */
-export function stepParts(steps: readonly HintStep[], target: readonly TileId[][]): [number, number][] {
+export function stepParts(steps: readonly HintStep[], target: readonly TileId[][], rules?: RuleSet): [number, number][] {
   if (steps.length <= PART_STEPS) return [[0, steps.length]];
   const goal = new Map<string, number>();
   for (const s of target) goal.set(faceKey(s), (goal.get(faceKey(s)) ?? 0) + 1);
@@ -553,16 +556,22 @@ export function stepParts(steps: readonly HintStep[], target: readonly TileId[][
     }
     return n;
   };
+  const allValid = (table: readonly TileId[][]) => !!rules && table.every((s) => analyzeSet(s, rules).valid);
   const parts: [number, number][] = [];
   let start = 0;
-  steps.forEach((s, i) => {
-    const len = i + 1 - start;
-    const madeOne = finished(s.after.table) > finished(s.before.table);
-    if (i === steps.length - 1 || (madeOne && len >= 2) || len >= PART_STEPS) {
-      parts.push([start, i + 1]);
-      start = i + 1;
+  while (start < steps.length) {
+    if (steps.length - start <= PART_STEPS) {
+      parts.push([start, steps.length]);
+      break;
     }
-  });
+    // Candidate ends (exclusive) within reach: at least 2 steps, at most PART_STEPS.
+    let end = -1;
+    for (let e = Math.min(start + PART_STEPS, steps.length - 1); e >= start + 2 && end < 0; e--) if (allValid(steps[e - 1].after.table)) end = e;
+    for (let e = start + 2; e <= start + PART_STEPS && end < 0; e++) if (finished(steps[e - 1].after.table) > finished(steps[e - 1].before.table)) end = e;
+    if (end < 0) end = start + PART_STEPS;
+    parts.push([start, end]);
+    start = end;
+  }
   // A last part of one step joins the one before when that stays within the limit.
   if (parts.length > 1) {
     const [a, b] = [parts[parts.length - 2], parts[parts.length - 1]];

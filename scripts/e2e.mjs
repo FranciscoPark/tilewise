@@ -3350,6 +3350,59 @@ if (want('hint-steps')) {
     const shown = await p.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.length);
     const glow = await p.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
     check(/could not be broken into steps/.test(text) && !/Draw a tile/.test(text) && shown >= 6 && glow.length === 3, `${L}: when steps cannot be built the card says so and still shows the move (${shown} tiles in the finished sets, ${glow.length} rack tiles glowing): "${text}"`);
+    // "Try again" plans afresh (locally: no hint is used).
+    await p.evaluate(() => (window.__tilewiseFailSteps = false));
+    await p.click('[data-testid="hint-retry"]');
+    await stepsReady(p);
+    c = await card(p);
+    check(c.count === 3 && c.live === 0, `${L}: "Try again" on the failed card works the steps out (${c.of})`);
+    // Failed again, then the table changes: it tries again by itself for the new table.
+    await stageHint(p, HS.joker);
+    await p.evaluate(() => (window.__tilewiseFailSteps = true));
+    await p.click('[data-testid="hint"]');
+    await p.waitForSelector('[data-testid="hint-card"][data-status="failed"]');
+    await p.evaluate(() => (window.__tilewiseFailSteps = false));
+    const six = await p.$eval('[data-testid="board"] [data-tile="coral.6.1"]', (e) => e.closest('[data-set]').dataset.pos.split('-').map(Number));
+    await dragToCell(p, '[data-testid="rack"] [data-tile="coral.5.1"]', six[0], six[1]);
+    await stepsReady(p);
+    c = await card(p);
+    check(c.status === 'ready' && !c.off && c.live === 0 && c.count >= 1, `${L}: after a failed plan, changing the table plans again from the new table (now ${c.of})`);
+    await p.close();
+  }
+  {
+    // A planner that hangs: after the timeout the card shows the move without steps, and "Try again" recovers.
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stageHint(p, HS.joker);
+    await p.evaluate(() => ((window.__tilewiseHangSteps = true), (window.__tilewiseStepsTimeoutMs = 1500)));
+    await p.click('[data-testid="hint"]');
+    const gaveUp = await p.waitForSelector('[data-testid="hint-card"][data-status="failed"]', { timeout: 6000 }).then(() => true, () => false);
+    check(gaveUp && (await p.isVisible('[data-testid="hint-retry"]')), `${L}: a planner that hangs gives up after its timeout and offers "Try again"`);
+    await p.evaluate(() => (window.__tilewiseHangSteps = false));
+    await p.click('[data-testid="hint-retry"]');
+    await stepsReady(p);
+    c = await card(p);
+    check(c.count === 3, `${L}: "Try again" after a hang works the steps out (${c.of})`);
+    await p.close();
+  }
+  {
+    // A step done out of order and undone (Undo turn) before the re-plan comes back: the late result is dropped.
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stageHint(p, { rack: ['coral.5.1', 'coral.5.2', 'amber.12.1'], table: [['coral.2.1', 'coral.3.1', 'coral.4.1'], ['teal.5.1', 'amber.5.1', 'plum.5.1']] });
+    await p.click('[data-testid="hint"]');
+    await stepsReady(p);
+    m = await marks(p);
+    // Step 2's set: the one step 1 does not go to.
+    const firstSet = m.drop[0];
+    const otherSet = firstSet.startsWith('coral') ? 'teal.5.1' : 'coral.2.1';
+    const at = await p.$eval(`[data-testid="board"] [data-tile="${otherSet}"]`, (e) => ({ pos: e.closest('[data-set]').dataset.pos.split('-').map(Number), n: e.closest('[data-set]').querySelectorAll('[data-tile]').length }));
+    await p.evaluate(() => (window.__tilewiseStepsDelayMs = 1500));
+    await dragToCell(p, '[data-testid="rack"] [data-tile="coral.5.2"]', at.pos[0], at.pos[1] + at.n - 1);
+    await p.click('[data-testid="undo"]');
+    await p.waitForTimeout(2500);
+    await p.evaluate(() => (window.__tilewiseStepsDelayMs = 0));
+    await frames(p, 3);
+    c = await card(p);
+    check(!c.off && c.live === 0 && c.count === 2 && c.status === 'ready', `${L}: a step done out of order and undone before the re-plan returns leaves the card on step 1 of 2 (live ${c.live}, ${c.count} steps, off ${c.off})`);
     await p.close();
   }
   {
@@ -3383,9 +3436,34 @@ if (want('hint-steps')) {
     c = await card(p);
     const doneText = await p.textContent('[data-testid="hint-text"]');
     check(c.partDone && /Part 1 of \d is done/.test(doneText) && (await p.isVisible('[data-testid="hint-next-part"]')), `${L}: after part 1 the card says so and offers the next part ("${doneText}")`);
+    // Between parts the words match what End turn would do with the table as it is.
+    const endOk = await p.$eval('[data-testid="hint-text"]', (e) => e.dataset.endOk === 'true');
+    const endOn = await p.$eval('[data-testid="end-turn"]', (b) => !b.disabled);
+    check(endOk === endOn && (endOk ? /End turn would accept it now/ : /End turn stays off/).test(doneText), `${L}: the part-done words say whether End turn accepts the table there (End turn ${endOn ? 'on' : 'off'})`);
     await p.click('[data-testid="hint-next-part"]');
     const second = await p.$eval('[data-testid="hint-step-of"]', (e) => e.textContent);
     check(/^Part 2 of \d · step 1 of [1-6]$/.test(second), `${L}: "Next part" shows part 2 ("${second}")`);
+    // Start again from here after a different move: the new steps start at part 1 again, with later parts held back.
+    // Undo turn (back to step 1 of the same steps), then a tile the hint does not use onto the table: off the steps.
+    await p.click('[data-testid="undo"]');
+    await until(p, () => document.querySelector('[data-testid="hint-card"]')?.dataset.live === '0', null, 8000);
+    const grid = await p.evaluate(() => Number(document.querySelector('[data-testid="table-grid"]').dataset.rows));
+    // A rack tile the hint does not play.
+    const unused = await p.evaluate(() => {
+      const s = window.__tilewise.getState();
+      const h = window.__engine.planHint(s, 0);
+      return s.players[0].rack.find((x) => !h.move.tiles.includes(x));
+    });
+    await dragToCell(p, `[data-testid="rack"] [data-tile="${unused}"]`, grid - 2, 1);
+    await until(p, () => document.querySelector('[data-testid="hint-card"]')?.dataset.off === 'true', null, 8000);
+    await p.click('[data-testid="hint-recompute"]');
+    await stepsReady(p);
+    c = await card(p);
+    if (c.parts > 1) {
+      await p.click('[data-testid="hint-all"]');
+      const again = await p.$eval('[data-testid="hint-step-of"]', (e) => e.textContent);
+      check(c.part === 0 && /^Part 1 of/.test(again) && (await p.isVisible('[data-testid="hint-list-later"]')), `${L}: after "Show steps from here" the parts start again at part 1 with the later parts held back ("${again}")`);
+    } else check(false, `${L}: after "Show steps from here" the new plan should come in parts again (${c.count} steps)`);
     check(errs.length === 0, `${L}: no page errors (parts) ${errs.join(' | ')}`);
     await p.close();
   }
