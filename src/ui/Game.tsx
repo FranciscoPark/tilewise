@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { type Action, type GameReview, type GameState, type Hint, type RoundRecord, SUBSTITUTE_LEVEL, addRound, botActions, checkTurn, createGame, planHint, reducer, reviewFor, roundRecord, thinkTimeMs } from '../engine/index.ts';
-import { publicView } from '../net/protocol.ts';
+import { localState, publicView } from '../net/protocol.ts';
 import { Board, engineErrorKey } from './Board.tsx';
-import { HintButton, HintCard, hintGuide } from './Hint.tsx';
+import { HintButton, HintSteps } from './Hint.tsx';
 import { useI18n } from './i18n.ts';
 import { Results } from './Results.tsx';
 import { Review } from './Review.tsx';
@@ -114,6 +114,8 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
   /* ---------------- hints (unlimited in solo play) ---------------- */
   const [hint, setHint] = useState<{ turn: number; hint: Hint | null } | null>(null);
   const shownHint = myTurn && hint?.turn === state.turn ? hint.hint : null;
+  // The hint's steps are worked out from what the player can see: their rack and the table at the start of the turn.
+  const hintBase = useMemo(() => localState(view), [view.turn, view.table, view.myRack]); // eslint-disable-line react-hooks/exhaustive-deps
   const askHint = () => {
     const turn = state.turn;
     setHint({ turn, hint: null });
@@ -153,8 +155,7 @@ export function Game({ settings, onQuit }: { settings: Settings; onQuit: () => v
       onQuit={onQuit}
       waitingText={(name) => t('game.thinking', { name })}
       turnExtra={<HintButton disabled={!myTurn || autopilot} busy={myTurn && hint?.turn === state.turn && !hint.hint} onClick={askHint} />}
-      guide={hintGuide(shownHint, state.table)}
-      coach={shownHint && <HintCard hint={shownHint} onClose={() => setHint(null)} />}
+      coach={shownHint && <HintSteps key={`${state.turn}`} hint={shownHint} base={hintBase} onClose={() => setHint(null)} />}
       results={(close) => (
         <Results
           view={view}

@@ -2440,11 +2440,16 @@ if (want('hint')) {
     await stage(page, [...run, 'coral.4.1', 'amber.7.1', 'plum.2.1', 'coral.9.1', 'amber.13.1']);
     check(!(await page.$('[data-testid="hints-left"]')), `${L} ${vw}x${vh}: solo hints are unlimited (no counter on the button)`);
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]');
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
     const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
-    const glowing = (await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
-    const shown = await page.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    const glowing = (await page.$$eval('[data-testid="rack"] [data-guide="pick"] [data-tile]', (e) => e.map((x) => x.dataset.tile))).sort();
+    const shown = await page.$$eval('[data-testid="step-visual"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    const meldLine = await page.textContent('[data-testid="hint-card"]');
     check(kind === 'play' && JSON.stringify(glowing) === JSON.stringify(run) && run.every((x) => shown.includes(x)), `${L} ${vw}x${vh}: the hint points at the opening run ${glowing.join(' ')} and shows the set it makes`);
+    await page.click('[data-testid="hint-next"]');
+    const last = await page.textContent('[data-testid="hint-text"]');
+    check(/Step 1 of 1/.test(meldLine) && /33 points toward the 30 you need to open/.test(last), `${L} ${vw}x${vh}: one step, then a last line with the points toward the opening 30 ("${last}")`);
+    await page.click('[data-testid="hint-back"]');
     const onTable = await page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
     const inRack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.length);
     check(onTable === 0 && inRack === 8, `${L} ${vw}x${vh}: the hint does not play the move for you (table ${onTable}, rack ${inRack})`);
@@ -2474,7 +2479,7 @@ if (want('hint')) {
     // Nothing to play: the hint says so and points at Draw.
     await stage(page, ['teal.1.1', 'coral.5.1', 'amber.9.1', 'plum.13.1']);
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]');
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
     const none = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
     const drawCue = await page.$eval('[data-testid="draw"]', (b) => b.classList.contains('guided'));
     check(none === 'draw' && drawCue, `${L} ${vw}x${vh}: with no move the hint says draw and points at the Draw button`);
@@ -2959,7 +2964,7 @@ if (want('themes')) {
   await page.waitForSelector('[data-testid="game"]');
   await myTurn(page);
   await page.click('[data-testid="hint"]');
-  await page.waitForSelector('[data-testid="hint-text"]');
+  await page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
   screens.push(await screenBg('hint'));
   await page.screenshot({ path: `${OUT}themes-hint-midnight-1440x900.png` });
   await page.click('[data-testid="log-open"]');
@@ -3163,6 +3168,409 @@ async function pickRack(page, ids) {
 }
 const tableIds = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => [...s.querySelectorAll('[data-tile]')].map((t) => t.dataset.tile)));
 const setNames = (page) => page.$$eval('[data-testid="set"]', (els) => els.map((s) => s.getAttribute('aria-label')));
+
+// ------------------------------------------------------------------ hint steps: one small move at a time
+/** A solo game (in `lang`) staged at the human's turn with this rack and table. */
+async function stageHint(page, { rack, table, melded = true, lang = 'en' }) {
+  await page.goto(`${BASE}/?seed=hint-steps&speed=relaxed`);
+  await page.waitForSelector('[data-testid="home"]');
+  await page.click(`[data-testid="lang-${lang}"]`);
+  await page.click('[data-testid="mode-solo"]');
+  await page.click('[data-testid="count-2"]');
+  await page.click('[data-testid="start"]');
+  await page.waitForSelector('[data-testid="game"]');
+  await page.evaluate(
+    ({ rack, table, melded }) => {
+      const T = window.__tilewise;
+      const E = window.__engine;
+      const s = T.getState();
+      const used = new Set([...rack, ...table.flat()]);
+      const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !used.has(t));
+      const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: i === 0 ? melded : true }));
+      const l = E.arrangeTable(table, { table: [], pos: [] });
+      T.replace({ ...s, players, pool: all.slice(14), current: 0, turn: s.turn + 1, table: l.table, tablePos: l.pos, working: { table: l.table.map((x) => [...x]), rack: [...rack], pos: l.pos.map((p) => ({ ...p })) }, undo: undefined, error: null });
+    },
+    { rack, table, melded },
+  );
+  await page.waitForFunction(() => window.__tilewise.getState().current === 0 && !document.querySelector('[data-testid="end-turn"]')?.closest('[hidden]'));
+  await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached', timeout: 5000 }).catch(() => {});
+}
+const HS = {
+  // The coral 5 frees the joker, which then completes teal 9-10: three steps.
+  joker: { rack: ['coral.5.1', 'teal.9.1', 'teal.10.1', 'amber.2.1'], table: [['coral.4.1', 'J.1', 'coral.6.1'], ['plum.1.1', 'plum.2.1', 'plum.3.1']] },
+  // A run split in the middle for a group of 4s, a joker swapped out and moved, a run extended: five steps.
+  // Ten steps on a table of six sets (a seeded game): shown in parts.
+  long: {
+    rack: ['teal.3.1', 'teal.8.1', 'teal.9.2', 'teal.12.1', 'coral.1.2', 'amber.8.2', 'amber.11.2', 'plum.1.2', 'plum.4.2', 'plum.7.2', 'plum.11.2', 'coral.10.2', 'plum.9.1', 'plum.7.1', 'plum.12.1', 'amber.10.1', 'plum.3.2'],
+    table: [['teal.10.2', 'amber.10.2', 'plum.10.1'], ['teal.13.2', 'coral.13.2', 'amber.13.1', 'plum.13.1'], ['amber.3.1', 'amber.4.2', 'amber.5.1'], ['coral.1.1', 'coral.2.1', 'coral.3.1', 'coral.4.1'], ['teal.5.1', 'coral.5.2', 'plum.5.1'], ['teal.6.1', 'coral.6.1', 'plum.6.2']],
+  },
+  rework: { rack: ['coral.5.1', 'amber.4.1', 'plum.4.1', 'teal.9.2', 'amber.13.1'], table: [[1, 2, 3, 4, 5, 6, 7].map((n) => `teal.${n}.1`), ['coral.4.1', 'J.1', 'coral.6.1'], ['plum.10.1', 'plum.11.1', 'plum.12.1']] },
+};
+/** Wait until the card has worked its steps out for the table as it is now. */
+const stepsReady = (page) => page.waitForFunction(() => document.querySelector('[data-testid="hint-card"]')?.dataset.status === 'ready', null, { timeout: 8000 }).then(() => frames(page, 2));
+const card = (page) => page.$eval('[data-testid="hint-card"]', (e) => ({ status: e.dataset.status, parts: Number(e.dataset.parts), part: Number(e.dataset.part), partDone: e.dataset.partDone === 'true', step: Number(e.dataset.step), live: Number(e.dataset.live), count: Number(e.dataset.count), off: e.dataset.off === 'true', of: e.querySelector('[data-testid="hint-step-of"]')?.textContent ?? '', text: e.querySelector('[data-testid="hint-text"]')?.textContent ?? '', tech: e.querySelector('[data-testid="hint-tech"]')?.dataset.technique ?? null }));
+/** The step's marks: tiles to pick up and where they go (outside the card), and whether the arrow joins them. */
+const marks = (page) =>
+  page.evaluate(() => {
+    const out = (sel) => [...document.querySelectorAll(sel)].filter((e) => !e.closest('.coach-slot'));
+    const ids = (els) => els.map((e) => e.querySelector('[data-tile]')?.dataset.tile ?? e.dataset.testid ?? e.className);
+    const pick = out('[data-guide="pick"]');
+    const drop = out('[data-guide="drop"]');
+    const cardBox = document.querySelector('[data-testid="hint-card"]')?.getBoundingClientRect();
+    const covered = [...pick, ...drop].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return cardBox && r.left < cardBox.right && cardBox.left < r.right && r.top < cardBox.bottom && cardBox.top < r.bottom;
+    });
+    const style = (els) => (els[0] ? getComputedStyle(els[0].querySelector('.tile') ?? els[0]) : null);
+    const ps = style(pick);
+    const ds = style(drop.filter((e) => e.querySelector('.tile')));
+    return {
+      pick: ids(pick),
+      drop: ids(drop),
+      arrow: !!document.querySelector('[data-testid="guide-arrow"] path'),
+      covered: covered.length,
+      pickRing: ps ? `${ps.outlineStyle} ${ps.outlineColor} ${ps.outlineWidth}` : null,
+      dropRing: ds ? `${ds.outlineStyle} ${ds.outlineColor} ${ds.outlineWidth}` : null,
+      place: document.querySelector('.coach-slot')?.dataset.place ?? null,
+    };
+  });
+const tileCount = (page) => page.$$eval('[data-testid="board"] [data-tile]', (e) => e.length);
+
+if (want('hint-steps')) {
+  const L = 'hint steps';
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await stageHint(page, HS.joker);
+  await page.click('[data-testid="hint"]');
+  await stepsReady(page);
+  // The arrow is drawn once the marks have been measured (a few frames after they appear).
+  await until(page, () => !!document.querySelector('[data-testid="guide-arrow"] path'));
+  let c = await card(page);
+  let m = await marks(page);
+  check(c.count === 3 && c.step === 0 && c.of === 'Step 1 of 3' && c.tech === 'replace-joker', `${L}: the joker hint comes as 3 steps, one shown at a time ("${c.of}", ${c.tech}): "${c.text}"`);
+  check(/coral 5/.test(c.text) && /coral 4-joker-6 run/.test(c.text) && !/\d+,\s*\d+|row|column|J\.1/.test(c.text), `${L}: the step names tiles and sets as a person would (colour and number, "the coral 4-joker-6 run"), no ids or coordinates`);
+  check(m.pick.join() === 'coral.5.1' && m.drop.sort().join() === 'J.1,coral.4.1,coral.6.1' && m.arrow, `${L}: the tile to pick up and the set it goes to are marked on the rack and table, joined by an arrow (${m.pick} → ${m.drop})`);
+  check(!!m.pickRing && !!m.dropRing && m.pickRing.startsWith('solid') && m.dropRing.startsWith('dashed') && m.pickRing.split(' ').slice(1).join(' ') !== m.dropRing.split(' ').slice(1).join(' '), `${L}: pick-up and target look different by line style as well as colour (${m.pickRing} / ${m.dropRing})`);
+  check(await heard(page, 'step 1 of 3'), `${L}: the step is read out ("${await liveText(page)}")`);
+  // Next and Back only move the view.
+  await page.click('[data-testid="hint-next"]');
+  await frames(page, 2);
+  c = await card(page);
+  m = await marks(page);
+  check(c.step === 1 && c.live === 0 && c.of === 'Step 2 of 3' && c.tech === 'new-set' && m.pick.sort().join() === 'teal.10.1,teal.9.1' && (await tileCount(page)) === 6, `${L}: Next shows step 2 (${c.tech}: ${m.pick}) and its tiles, without moving anything (${await tileCount(page)} table tiles)`);
+  check(await page.isDisabled('[data-testid="hint-do"]'), `${L}: "Do this step for me" waits while looking ahead`);
+  await page.click('[data-testid="hint-back"]');
+  c = await card(page);
+  check(c.step === 0 && c.of === 'Step 1 of 3', `${L}: Back returns to step 1`);
+  // Step 1 by hand: drag the coral 5 next to the coral 6. The card moves on by itself.
+  const six = await page.$eval('[data-testid="board"] [data-tile="coral.6.1"]', (e) => e.closest('[data-set]').dataset.pos.split('-').map(Number));
+  await dragToCell(page, '[data-testid="rack"] [data-tile="coral.5.1"]', six[0], six[1] + 3);
+  await until(page, () => document.querySelector('[data-testid="hint-card"]')?.dataset.live === '1');
+  await stepsReady(page);
+  c = await card(page);
+  check(c.live === 1 && c.step === 1 && c.of === `Step 2 of ${c.count}`, `${L}: doing step 1 by hand moves the hint on to step 2 (${c.of})`);
+  check(await heard(page, 'step 2 of'), `${L}: and step 2 is read out`);
+  // Step 2 for me: the tiles glide to their place.
+  await page.click('[data-testid="hint-do"]');
+  const gliding = await page.evaluate(() => document.getAnimations().some((a) => a.effect?.target?.matches?.('[data-tile]') && a.playState === 'running'));
+  await until(page, () => document.querySelector('[data-testid="hint-card"]')?.dataset.live === '2');
+  await stepsReady(page);
+  c = await card(page);
+  m = await marks(page);
+  check(c.live === 2 && c.of === `Step 3 of ${c.count}` && c.tech === 'free-joker' && gliding, `${L}: "Do this step for me" does just that step, with the tiles gliding into place (now ${c.of}, ${c.tech}, live ${c.live}, glide ${gliding})`);
+  check(m.pick.join() === 'J.1' && m.drop.sort().join() === 'teal.10.1,teal.9.1', `${L}: step 3 points from the joker to the teal 9-10`);
+  // Something else: an extra tile on the table. The card says so and offers steps from here.
+  await page.click('[data-testid="hint-back"]');
+  const empty = await page.evaluate(() => {
+    const g = document.querySelector('[data-testid="table-grid"]');
+    return { r: Number(g.dataset.rows) - 2, c: 1 };
+  });
+  await dragToCell(page, '[data-testid="rack"] [data-tile="amber.2.1"]', empty.r, empty.c);
+  await until(page, () => document.querySelector('[data-testid="hint-card"]')?.dataset.off === 'true');
+  c = await card(page);
+  const offText = await page.textContent('[data-testid="hint-off"]').catch(() => '');
+  check(c.off && /different move/.test(offText) && (await page.isVisible('[data-testid="hint-recompute"]')), `${L}: after a different move the card says so gently and offers steps from here ("${offText.trim()}")`);
+  check(await heard(page, 'different move'), `${L}: the change is read out too`);
+  await page.click('[data-testid="hint-recompute"]');
+  await stepsReady(page);
+  await page.click('[data-testid="hint-all"]');
+  c = await card(page);
+  check(!c.off && c.count >= 2 && c.live === 0 && c.tech === 'back-to-rack' && /amber 2 back on your rack/.test(c.text), `${L}: recomputed from the table as it is: ${c.count} steps ("${c.text}", ${(await page.$$eval('[data-testid="hint-list"] li', (e) => e.map((x) => x.textContent)).catch(() => [])).join(' / ')})`);
+  await page.click('[data-testid="hint-all"]');
+  for (let i = 0; i < 6 && (await card(page)).live < (await card(page)).count; i++) {
+    await stepsReady(page);
+    const before = (await card(page)).live;
+    await page.click('[data-testid="hint-do"]');
+    await until(page, (b) => Number(document.querySelector('[data-testid="hint-card"]')?.dataset.live) > b, before);
+  }
+  await stepsReady(page);
+  c = await card(page);
+  const done = await page.textContent('[data-testid="hint-text"]');
+  const endGuided = await page.$eval('[data-testid="end-turn"]', (b) => !b.disabled && b.classList.contains('guided'));
+  check(c.live === c.count && /All steps done/.test(done) && endGuided, `${L}: after the last step the card says so, shows the finished table and points at End turn ("${done}")`);
+  const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
+  await page.click('[data-testid="end-turn"]');
+  check(await until(page, (t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn), `${L}: End turn accepts the table the steps built`);
+  check(errors.length === 0, `${L}: no page errors ${errors.join(' | ')}`);
+  await page.close();
+
+  {
+    // The other copy: the rack holds both coral 5s and the player plays the one the step did not mark.
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(e.message));
+    await stageHint(p, { rack: ['coral.5.1', 'coral.5.2', 'amber.12.1'], table: [['coral.2.1', 'coral.3.1', 'coral.4.1'], ['teal.5.1', 'amber.5.1', 'plum.5.1']] });
+    await p.click('[data-testid="hint"]');
+    await stepsReady(p);
+    m = await marks(p);
+    const first = m.pick[0];
+    const other = first === 'coral.5.1' ? 'coral.5.2' : 'coral.5.1';
+    const dropSet = await p.$eval(`[data-testid="board"] [data-tile="${m.drop[0]}"]`, (e) => e.closest('[data-set]').dataset.pos.split('-').map(Number));
+    const dropLen = m.drop.length;
+    // Dropped on the set's last tile: it goes into that set (the cell after it may be the gap to the next set).
+    await dragToCell(p, `[data-testid="rack"] [data-tile="${other}"]`, dropSet[0], dropSet[1] + dropLen - 1);
+    await until(p, () => document.querySelector('[data-testid="hint-card"]')?.dataset.live === '1');
+    await stepsReady(p);
+    m = await marks(p);
+    const inRack = await p.$$eval('[data-testid="rack"] [data-guide="pick"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(m.pick.length === 1 && m.pick[0] === first && inRack.includes(first), `${L}: after step 1 is done with the other coral 5 (${other}), step 2 marks the coral 5 still on the rack (${m.pick} in rack: ${inRack})`);
+    await p.click('[data-testid="hint-do"]');
+    await until(p, () => { const c = document.querySelector('[data-testid="hint-card"]'); return c && c.dataset.live === c.dataset.count; });
+    check(await p.$eval('[data-testid="end-turn"]', (b) => !b.disabled), `${L}: and doing step 2 for me finishes a table End turn accepts`);
+    check(errs.length === 0, `${L}: no page errors (other copy) ${errs.join(' | ')}`);
+    await p.close();
+  }
+  {
+    // Steps that cannot be worked out: the move is still shown (as its finished sets), never "draw a tile".
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stageHint(p, HS.joker);
+    await p.evaluate(() => (window.__tilewiseFailSteps = true));
+    await p.click('[data-testid="hint"]');
+    await p.waitForSelector('[data-testid="hint-card"][data-status="failed"]');
+    const text = await p.textContent('[data-testid="hint-text"]');
+    const shown = await p.$$eval('[data-testid="move-sets"] [data-tile]', (e) => e.length);
+    const glow = await p.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    check(/could not be broken into steps/.test(text) && !/Draw a tile/.test(text) && shown >= 6 && glow.length === 3, `${L}: when steps cannot be built the card says so and still shows the move (${shown} tiles in the finished sets, ${glow.length} rack tiles glowing): "${text}"`);
+    // "Try again" plans afresh (locally: no hint is used).
+    await p.evaluate(() => (window.__tilewiseFailSteps = false));
+    await p.click('[data-testid="hint-retry"]');
+    await stepsReady(p);
+    c = await card(p);
+    check(c.count === 3 && c.live === 0, `${L}: "Try again" on the failed card works the steps out (${c.of})`);
+    // Failed again, then the table changes: it tries again by itself for the new table.
+    await stageHint(p, HS.joker);
+    await p.evaluate(() => (window.__tilewiseFailSteps = true));
+    await p.click('[data-testid="hint"]');
+    await p.waitForSelector('[data-testid="hint-card"][data-status="failed"]');
+    await p.evaluate(() => (window.__tilewiseFailSteps = false));
+    const six = await p.$eval('[data-testid="board"] [data-tile="coral.6.1"]', (e) => e.closest('[data-set]').dataset.pos.split('-').map(Number));
+    await dragToCell(p, '[data-testid="rack"] [data-tile="coral.5.1"]', six[0], six[1]);
+    await stepsReady(p);
+    c = await card(p);
+    check(c.status === 'ready' && !c.off && c.live === 0 && c.count >= 1, `${L}: after a failed plan, changing the table plans again from the new table (now ${c.of})`);
+    await p.close();
+  }
+  {
+    // A planner that hangs: after the timeout the card shows the move without steps, and "Try again" recovers.
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stageHint(p, HS.joker);
+    await p.evaluate(() => ((window.__tilewiseHangSteps = true), (window.__tilewiseStepsTimeoutMs = 1500)));
+    await p.click('[data-testid="hint"]');
+    const gaveUp = await p.waitForSelector('[data-testid="hint-card"][data-status="failed"]', { timeout: 6000 }).then(() => true, () => false);
+    check(gaveUp && (await p.isVisible('[data-testid="hint-retry"]')), `${L}: a planner that hangs gives up after its timeout and offers "Try again"`);
+    await p.evaluate(() => (window.__tilewiseHangSteps = false));
+    await p.click('[data-testid="hint-retry"]');
+    await stepsReady(p);
+    c = await card(p);
+    check(c.count === 3, `${L}: "Try again" after a hang works the steps out (${c.of})`);
+    await p.close();
+  }
+  {
+    // A step done out of order and undone (Undo turn) before the re-plan comes back: the late result is dropped.
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stageHint(p, { rack: ['coral.5.1', 'coral.5.2', 'amber.12.1'], table: [['coral.2.1', 'coral.3.1', 'coral.4.1'], ['teal.5.1', 'amber.5.1', 'plum.5.1']] });
+    await p.click('[data-testid="hint"]');
+    await stepsReady(p);
+    m = await marks(p);
+    // Step 2's set: the one step 1 does not go to.
+    const firstSet = m.drop[0];
+    const otherSet = firstSet.startsWith('coral') ? 'teal.5.1' : 'coral.2.1';
+    const at = await p.$eval(`[data-testid="board"] [data-tile="${otherSet}"]`, (e) => ({ pos: e.closest('[data-set]').dataset.pos.split('-').map(Number), n: e.closest('[data-set]').querySelectorAll('[data-tile]').length }));
+    await p.evaluate(() => (window.__tilewiseStepsDelayMs = 1500));
+    await dragToCell(p, '[data-testid="rack"] [data-tile="coral.5.2"]', at.pos[0], at.pos[1] + at.n - 1);
+    await p.click('[data-testid="undo"]');
+    await p.waitForTimeout(2500);
+    await p.evaluate(() => (window.__tilewiseStepsDelayMs = 0));
+    await frames(p, 3);
+    c = await card(p);
+    check(!c.off && c.live === 0 && c.count === 2 && c.status === 'ready', `${L}: a step done out of order and undone before the re-plan returns leaves the card on step 1 of 2 (live ${c.live}, ${c.count} steps, off ${c.off})`);
+    await p.close();
+  }
+  {
+    // A long hint comes in parts: at most six steps at a time, each part finishing a set, then "Next part".
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(e.message));
+    await stageHint(p, HS.long);
+    await p.click('[data-testid="hint"]');
+    await stepsReady(p);
+    c = await card(p);
+    const firstPart = await p.$eval('[data-testid="hint-step-of"]', (e) => e.textContent);
+    check(c.parts > 1 && /^Part 1 of \d · step 1 of [1-6]$/.test(firstPart), `${L}: a ${c.count}-step hint comes in ${c.parts} parts ("${firstPart}")`);
+    const partLen = Number(firstPart.split(' of ').pop());
+    for (let i = 1; i < partLen; i++) await p.click('[data-testid="hint-next"]');
+    check(await p.isDisabled('[data-testid="hint-next"]'), `${L}: Next stops at the end of part 1 until it is done`);
+    await p.click('[data-testid="hint-all"]');
+    const listed = await p.$$eval('[data-testid="hint-list"] li', (e) => e.length);
+    check(listed === partLen + 1 && (await p.isVisible('[data-testid="hint-list-later"]')), `${L}: the list shows part 1's ${partLen} steps and says more follow`);
+    await p.click('[data-testid="hint-all"]');
+    for (let i = 0; i < partLen; i++) {
+      await p.click('[data-testid="hint-back"]').catch(() => {});
+    }
+    for (let i = 0; i < partLen; i++) {
+      await stepsReady(p);
+      const before = (await card(p)).live;
+      await p.click('[data-testid="hint-do"]');
+      await until(p, (b) => Number(document.querySelector('[data-testid="hint-card"]')?.dataset.live) > b, before);
+    }
+    await stepsReady(p);
+    c = await card(p);
+    const doneText = await p.textContent('[data-testid="hint-text"]');
+    check(c.partDone && /Part 1 of \d is done/.test(doneText) && (await p.isVisible('[data-testid="hint-next-part"]')), `${L}: after part 1 the card says so and offers the next part ("${doneText}")`);
+    // Between parts the words match what End turn would do with the table as it is.
+    const endOk = await p.$eval('[data-testid="hint-text"]', (e) => e.dataset.endOk === 'true');
+    const endOn = await p.$eval('[data-testid="end-turn"]', (b) => !b.disabled);
+    check(endOk === endOn && (endOk ? /End turn would accept it now/ : /End turn stays off/).test(doneText), `${L}: the part-done words say whether End turn accepts the table there (End turn ${endOn ? 'on' : 'off'})`);
+    await p.click('[data-testid="hint-next-part"]');
+    const second = await p.$eval('[data-testid="hint-step-of"]', (e) => e.textContent);
+    check(/^Part 2 of \d · step 1 of [1-6]$/.test(second), `${L}: "Next part" shows part 2 ("${second}")`);
+    // Start again from here after a different move: the new steps start at part 1 again, with later parts held back.
+    // Undo turn (back to step 1 of the same steps), then a tile the hint does not use onto the table: off the steps.
+    await p.click('[data-testid="undo"]');
+    await until(p, () => document.querySelector('[data-testid="hint-card"]')?.dataset.live === '0', null, 8000);
+    const grid = await p.evaluate(() => Number(document.querySelector('[data-testid="table-grid"]').dataset.rows));
+    // A rack tile the hint does not play.
+    const unused = await p.evaluate(() => {
+      const s = window.__tilewise.getState();
+      const h = window.__engine.planHint(s, 0);
+      return s.players[0].rack.find((x) => !h.move.tiles.includes(x));
+    });
+    await dragToCell(p, `[data-testid="rack"] [data-tile="${unused}"]`, grid - 2, 1);
+    await until(p, () => document.querySelector('[data-testid="hint-card"]')?.dataset.off === 'true', null, 8000);
+    await p.click('[data-testid="hint-recompute"]');
+    await stepsReady(p);
+    c = await card(p);
+    if (c.parts > 1) {
+      await p.click('[data-testid="hint-all"]');
+      const again = await p.$eval('[data-testid="hint-step-of"]', (e) => e.textContent);
+      check(c.part === 0 && /^Part 1 of/.test(again) && (await p.isVisible('[data-testid="hint-list-later"]')), `${L}: after "Show steps from here" the parts start again at part 1 with the later parts held back ("${again}")`);
+    } else check(false, `${L}: after "Show steps from here" the new plan should come in parts again (${c.count} steps)`);
+    check(errs.length === 0, `${L}: no page errors (parts) ${errs.join(' | ')}`);
+    await p.close();
+  }
+  for (const [vw, vh] of [
+    [390, 844],
+    [390, 640],
+    [360, 560],
+  ]) {
+    // Phone, crowded table: whatever the step, the card (full or as a bar) never covers the step's marks.
+    const p = await browser.newPage({ viewport: { width: vw, height: vh } });
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(e.message));
+    await stageHint(p, HS.long);
+    await p.click('[data-testid="hint"]');
+    await stepsReady(p);
+    const seen = [];
+    for (let i = 0; i < 12; i++) {
+      c = await card(p);
+      if (c.live >= c.count) break;
+      if (c.partDone) {
+        await p.click('[data-testid="hint-next-part"]');
+        await stepsReady(p);
+        continue;
+      }
+      await frames(p, 6);
+      m = await marks(p);
+      const size = await p.$eval('.coach-slot', (e) => `${e.dataset.size ?? 'full'}/${e.dataset.place ?? 'bottom'}`);
+      seen.push(`${c.live + 1}:${m.covered ? 'COVERED' : 'clear'}(${size})`);
+      const before = c.live;
+      await p.click('[data-testid="hint-do"]');
+      await until(p, (b) => Number(document.querySelector('[data-testid="hint-card"]')?.dataset.live) !== b, before);
+      await stepsReady(p);
+    }
+    check(seen.length >= 6 && seen.every((x) => x.includes('clear')), `${L} ${vw}x${vh}: on a crowded table the card never covers the current step's marks (${seen.join(' ')})`);
+    await p.screenshot({ path: `${OUT}hint-steps-crowded-${vw}x${vh}.png` });
+    check(errs.length === 0, `${L} ${vw}x${vh}: no page errors (crowded) ${errs.join(' | ')}`);
+    await p.close();
+  }
+
+  // The step list, the keyboard and the live region; screenshots of a five-step rework in English and Korean.
+  for (const lang of ['en', 'ko']) {
+    for (const [vw, vh] of [
+      [1440, 900],
+      [390, 844],
+    ]) {
+      const p = await browser.newPage({ viewport: { width: vw, height: vh } });
+      const errs = [];
+      p.on('pageerror', (e) => errs.push(e.message));
+      await stageHint(p, { ...HS.rework, lang });
+      await p.click('[data-testid="hint"]');
+      await stepsReady(p);
+      c = await card(p);
+      check(c.count >= 4 && c.tech === 'split', `${L} ${lang} ${vw}x${vh}: the rework hint starts by splitting the teal run (${c.count} steps): "${c.text}"`);
+      if (lang === 'ko') check(/청록 4/.test(c.text) && /런/.test(c.text) && /니다\./.test(c.text) && !/[a-z]{3,}/.test(c.text), `${L} ko: the step reads in Korean (합니다체), with the game's colour names: "${c.text}"`);
+      // Walk every step with Next: the card never covers what the step points at.
+      const coveredAt = [];
+      for (let i = 0; i < c.count; i++) {
+        await frames(p, 3);
+        m = await marks(p);
+        if (m.covered) coveredAt.push(`${i + 1}:${m.covered}`);
+        await p.click('[data-testid="hint-next"]');
+      }
+      check(coveredAt.length === 0, `${L} ${lang} ${vw}x${vh}: on every step the card stays off the tiles it points at${coveredAt.length ? ` (covered: ${coveredAt.join(' ')})` : ''}`);
+      await p.click('[data-testid="hint-back"]');
+      await p.click('[data-testid="hint-list-0"]').catch(() => {});
+      if (!(await p.$('[data-testid="hint-list"]'))) await p.click('[data-testid="hint-all"]');
+      await p.click('[data-testid="hint-list-0"]');
+      const items = await p.$$eval('[data-testid="hint-list"] li', (e) => e.length);
+      check(items === c.count + 1, `${L} ${lang} ${vw}x${vh}: "All steps" lists every step and the finished table (${items} items)`);
+      if (vw === 1440) {
+        await frames(p, 3);
+        await p.screenshot({ path: `${OUT}hint-steps-rework-${lang}-${vw}x${vh}.png` });
+        await p.click('[data-testid="hint-all"]');
+      }
+      await frames(p, 3);
+      if (vw === 390) await p.screenshot({ path: `${OUT}hint-steps-rework-${lang}-${vw}x${vh}.png` });
+      if (lang === 'en' && vw === 1440) {
+        // Keyboard: Tab reaches the card's buttons; Enter on Next moves on and the new step is read out.
+        await p.evaluate(() => document.activeElement?.blur());
+        const path = await tabTo(p, (a) => a === 'hint-next', { max: 80 });
+        await p.keyboard.press('Enter');
+        c = await card(p);
+        check(!!path && c.step === 1 && (await heard(p, 'step 2 of')), `${L}: from the keyboard, Tab reaches Next and Enter shows step 2, which is read out`);
+      }
+      check(errs.length === 0, `${L} ${lang} ${vw}x${vh}: no page errors ${errs.join(' | ')}`);
+      await p.close();
+    }
+  }
+
+  // Every theme: the marks are visible and told apart.
+  for (const theme of ['classic', 'daylight', 'midnight', 'sorbet']) {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await p.addInitScript((id) => localStorage.setItem('tilewise.theme', id), theme);
+    await stageHint(p, HS.joker);
+    await p.click('[data-testid="hint"]');
+    await p.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
+    await frames(p, 3);
+    m = await marks(p);
+    const applied = await p.evaluate(() => document.documentElement.dataset.theme ?? 'classic');
+    const visible = (ring) => !!ring && !/rgba\(0, 0, 0, 0\)|transparent/.test(ring) && parseFloat(ring.split(' ').pop()) >= 2;
+    check(applied === theme && visible(m.pickRing) && visible(m.dropRing) && m.pickRing !== m.dropRing && m.arrow, `${L} ${theme}: pick-up and target marks are visible and different (${m.pickRing} / ${m.dropRing}), with the arrow`);
+    await p.screenshot({ path: `${OUT}hint-steps-${theme}-1280x800.png` });
+    await p.close();
+  }
+}
 
 if (want('keys')) {
   const L = 'keys';
@@ -3421,10 +3829,10 @@ if (want('keys-guide')) {
   await page.evaluate(() => document.activeElement?.blur());
   const toHint = await tabTo(page, (a) => a === 'hint', { max: 60 });
   await page.keyboard.press('Enter');
-  await page.waitForSelector('[data-testid="hint-text"]');
-  const said = await heard(page, 'Hint:');
+  await page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
+  const said = await heard(page, 'Hint, step 1 of 1:');
   const stop = await page.$eval('[data-testid="rack"] [tabindex="0"]', (e) => e.dataset.tile);
-  const glow = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+  const glow = await page.$$eval('[data-testid="rack"] [data-guide="pick"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
   check(!!toHint && said && glow.includes(stop), `${L}: Hint from the keyboard is read out ("${await liveText(page)}") and the rack's tab stop is on a glowing tile (${stop})`);
   check((await liveText(page)).includes('teal 10'), `${L}: the hint's sets are read as tile names`);
 
@@ -3536,8 +3944,8 @@ if (want('shapes')) {
     }
     // The hint's mini tiles too.
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-text"]');
-    const mini = await page.$$eval('[data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
+    await page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
+    const mini = await page.$$eval('[data-testid="step-visual"] .tile:not(.joker), [data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
     check(mini.length > 0 && mini.every((m) => m.glyph >= 0.4 * m.tw && m.mark >= 5), `${L} ${vw}x${vh}: the hint's mini tiles carry the bigger shape and the mark (${mini.length} tiles, ${mini[0]?.tw.toFixed(0)}px)`);
     await page.screenshot({ path: `${OUT}a11y-shapes-hint-${vw}x${vh}.png` });
     await ctx.close();
@@ -3778,7 +4186,7 @@ if (want('axtree')) {
   screens.push(['game menu', await audit(page)]);
   await page.keyboard.press('Escape');
   await page.click('[data-testid="hint"]');
-  await page.waitForSelector('[data-testid="hint-text"]');
+  await page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
   screens.push(['game hint', await audit(page)]);
   await page.click('[data-testid="practice-toggle"]');
   screens.push(['game practice', await audit(page)]);
@@ -3999,13 +4407,13 @@ if (want('labels')) {
         const ok = await settled(page, 2);
         const before = ok ? sum(await measure(page)) : '';
         await page.click('[data-testid="hint"]');
-        const card = await page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 }).then(() => true, () => false);
+        const card = await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 10000 }).then(() => true, () => false);
         await frames(page);
         await frames(page);
         const open = await measure(page);
         await page.screenshot({ path: `${OUT}labels-${lang}-hint${size.tiles === 'large' ? '-large' : ''}-${VW}x${VH}.png` });
         await page.click('[data-testid="hint-close"]').catch(() => {});
-        const closed = await page.waitForSelector('[data-testid="hint-card"]', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
+        const closed = await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { state: 'detached', timeout: 5000 }).then(() => true, () => false);
         await frames(page);
         await frames(page);
         const after = await measure(page);

@@ -337,7 +337,7 @@ async function finish() {
   process.exit(failed.length ? 1 : 0);
 }
 
-// ------------------------------------------------------------------ hints: 3 per player per round, counted by the server
+// ------------------------------------------------------------------ hints: 2 per player per round, counted by the server
 async function hintsSection() {
   const L = 'online hints';
   const h = await player('Hana', { width: 1440, height: 900 });
@@ -353,17 +353,18 @@ async function hintsSection() {
   await page.click('[data-testid="lobby-start"]');
   await page.waitForSelector('[data-testid="game"]');
   const left = () => page.$eval('[data-testid="hints-left"]', (e) => Number(e.dataset.left));
-  check((await left()) === 3, `${L}: the Hint button shows 3 hints left at the start (${await left()})`);
+  check((await left()) === 2, `${L}: the Hint button shows 2 hints left at the start (${await left()})`);
   /** On Hana's turn: press Hint, wait for the hint, then draw. */
   async function useHint(n, { shot } = {}) {
     await waitMyTurn(page, 30000);
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
-    await page.waitForFunction((n) => Number(document.querySelector('[data-testid="hints-left"]')?.dataset.left) === 3 - n, n, { timeout: 10000 });
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="rack"] [data-guide="pick"], [data-testid="hint-text"][data-kind="draw"]', { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction((n) => Number(document.querySelector('[data-testid="hints-left"]')?.dataset.left) === 2 - n, n, { timeout: 10000 });
     const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
-    const glowing = await page.$$eval('[data-testid="rack"] [data-guide="guided"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
+    const glowing = await page.$$eval('[data-testid="rack"] [data-guide="pick"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
     const rack = await page.$$eval('[data-testid="rack"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
-    check(kind === 'draw' ? glowing.length === 0 : glowing.length > 0 && glowing.every((x) => rack.includes(x)), `${L}: hint ${n} shown (${kind}${glowing.length ? `: ${glowing.join(' ')}` : ''}), ${3 - n} left`);
+    check(kind === 'draw' ? glowing.length === 0 : glowing.length > 0 && glowing.every((x) => rack.includes(x)), `${L}: hint ${n} shown (${kind}${glowing.length ? `: ${glowing.join(' ')}` : ''}), ${2 - n} left`);
     if (shot) {
       await page.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' });
       await page.screenshot({ path: `${OUT}${shot}` });
@@ -371,20 +372,19 @@ async function hintsSection() {
     // Asking again on the same turn shows the same hint without using another one.
     await page.click('[data-testid="hint-close"]');
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]');
-    check((await left()) === 3 - n, `${L}: hiding and showing hint ${n} again on the same turn uses no hint (${await left()} left)`);
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
+    check((await left()) === 2 - n, `${L}: hiding and showing hint ${n} again on the same turn uses no hint (${await left()} left)`);
     const turn = await turnOf(page);
     await page.click('[data-testid="draw"]');
     await page.waitForFunction((t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn);
   }
   await useHint(1, { shot: 'online-hint-1440x900.png' });
-  await useHint(2);
   // A reload keeps the count (the server holds it).
   await page.reload();
   await page.waitForSelector('[data-testid="game"]');
   await page.waitForSelector('[data-testid="hints-left"]');
   check((await left()) === 1, `${L}: after a page reload the button still shows 1 hint left (${await left()})`);
-  await useHint(3);
+  await useHint(2);
   await waitMyTurn(page, 30000);
   const disabled = await page.$eval('[data-testid="hint"]', (b) => b.disabled);
   check((await left()) === 0 && disabled, `${L}: at 0 the Hint button is disabled (left ${await left()}, disabled ${disabled})`);
@@ -396,7 +396,7 @@ async function hintsSection() {
   check(lines === 1, `${L}: at 390x844 the Hint label does not wrap (${lines} line)`);
   await page.screenshot({ path: `${OUT}online-hints-0-390x844.png` });
   await page.setViewportSize({ width: 1440, height: 900 });
-  // After another reload, a 4th hint sent straight over the socket (bypassing the disabled button) is refused by the server.
+  // After another reload, a 3rd hint sent straight over the socket (bypassing the disabled button) is refused by the server.
   await page.reload();
   await page.waitForSelector('[data-testid="game"]');
   await waitMyTurn(page, 30000);
@@ -420,7 +420,7 @@ async function hintsSection() {
       }),
     { code: hcode },
   );
-  check(refused === 'no-hints', `${L}: the server refuses a 4th hint sent from the client directly (${refused})`);
+  check(refused === 'no-hints', `${L}: the server refuses a 3rd hint sent from the client directly (${refused})`);
   check(h.errors.length === 0, `${L}: no page errors ${h.errors.join(' | ')}`);
   await h.ctx.close();
 }
@@ -1810,7 +1810,7 @@ async function themesSection() {
   check(held === 'select' && heldVibes === 1, `${L}: a touch long-press on Uma's rack starts a multi-selection while she is online, with its tick (${held}, ${heldVibes} vibration)`);
   await uma.page.keyboard.press('Escape');
   await uma.page.tap('[data-testid="hint"]');
-  await uma.page.waitForSelector('[data-testid="hint-text"]');
+  await uma.page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
   await uma.page.tap('[data-testid="practice-toggle"]');
   await tia.page.click('[data-testid="react"]');
   await tia.page.click('[data-testid="react-nice"]');
@@ -2015,7 +2015,7 @@ async function reconnectChecks() {
     // On the laptop, a hint first: it has to come through the drop with the turn.
     if (round === 0) {
       await mover.page.click('[data-testid="hint"]');
-      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
+      await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 10000 });
       await mover.page.click('[data-testid="hint-close"]');
     }
     const leftBefore = await hintsLeft();
@@ -2051,7 +2051,7 @@ async function reconnectChecks() {
     if (round === 0) {
       // This turn's hint was already counted: showing it again is free, and it is the same one.
       await mover.page.click('[data-testid="hint"]');
-      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 5000 });
+      await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 5000 });
     }
     check(leftAfter === leftBefore && (round === 1 || leftAfter === 2) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
     if (round === 0) await mover.page.click('[data-testid="hint-close"]');

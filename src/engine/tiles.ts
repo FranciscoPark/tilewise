@@ -34,6 +34,9 @@ export function isJoker(id: TileId): boolean {
   return id.startsWith('J.');
 }
 
+/** The same key for the same tiles whatever their order (a set's identity). */
+export const setKey = (set: readonly TileId[]): string => [...set].sort().join(',');
+
 export function tileId(color: string, number: number, copy: number): TileId {
   return `${color}.${number}.${copy}`;
 }

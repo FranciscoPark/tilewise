@@ -4,7 +4,7 @@ import { LEVEL_HINT_KEY, LEVEL_KEY, TimerFields, rulesFor } from './Setup.tsx';
 import { type ClientMsg, type PongMsg, type PublicGame, type RoomView, type ServerMsg, localState } from '../net/protocol.ts';
 import { rackArrangement, roomLink, seatToken, socketUrl } from '../net/storage.ts';
 import { Board, type UiError, engineErrorKey } from './Board.tsx';
-import { HintButton, HintCard, hintGuide } from './Hint.tsx';
+import { HintButton, HintSteps } from './Hint.tsx';
 import { type MessageKey, hasKey, tr, useI18n } from './i18n.ts';
 import { announce } from './announce.ts';
 import { Icon } from './Icon.tsx';
@@ -778,6 +778,8 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
   const [hintAsked, setHintAsked] = useState<number | null>(null);
   const [hintHidden, setHintHidden] = useState<number | null>(null);
   const shownHint = serverHint && hintHidden !== view.turn ? serverHint : null;
+  // Steps are worked out on this client from what the player can see (their rack, the table at the turn start).
+  const hintBase = useMemo(() => localState(view), [view.turn, view.table, view.myRack]); // eslint-disable-line react-hooks/exhaustive-deps
   const askHint = () => {
     setHintHidden(null);
     if (serverHint) return;
@@ -1033,8 +1035,7 @@ function OnlineTable({ conn, room, onLeave, onNeedPin }: { conn: Connection; roo
           />
         )
       }
-      guide={hintGuide(shownHint, view.table)}
-      coach={shownHint && <HintCard hint={shownHint} onClose={() => setHintHidden(view.turn)} />}
+      coach={shownHint && <HintSteps key={`${room.round}:${view.turn}`} hint={shownHint} base={hintBase} onClose={() => setHintHidden(view.turn)} />}
       menu={() => (
         <>
           {!watching && (

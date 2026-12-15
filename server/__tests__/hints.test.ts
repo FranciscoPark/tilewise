@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { type GameState, type TileId, ONLINE_HINTS, arrangeTable } from '../../s
 import type { ClientMsg, RoomView, ServerMsg } from '../../src/net/protocol.ts';
 import { type Host, type HostOptions, startHost } from '../app.ts';
 
-/* Online hints (3 per player per round, counted on the server) and the post-game review. */
+/* Online hints (2 per player per round, counted on the server) and the post-game review. */
 
 class Client {
   ws!: WebSocket;
@@ -123,9 +123,10 @@ afterEach(async () => {
 });
 
 describe('online hints', () => {
-  it('each player gets 3 per round; a 4th is refused; asking again on the same turn is free', async () => {
+  it('each player gets 2 per round; a 3rd is refused; asking again on the same turn is free', async () => {
     const h = await boot();
     const [a, b] = await startTwo(h);
+    expect(ONLINE_HINTS).toBe(2);
     expect(a.room!.hints).toEqual({ left: ONLINE_HINTS, hint: null });
     for (let i = 1; i <= ONLINE_HINTS; i++) {
       await untilTurn(a, [a, b]);
@@ -175,18 +176,18 @@ describe('online hints', () => {
     }
   });
 
-  it('the count survives a reconnect and a host restart, and the 4th is still refused', async () => {
+  it('the count survives a reconnect and a host restart, and the 3rd is still refused; a room saved with more used than the limit loads with none left', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'tilewise-hints-'));
     dirs.push(dataDir);
     const h1 = await boot({ dataDir, saveDebounceMs: 5 });
     const [a, b] = await startTwo(h1);
     const code = a.room!.code;
     await untilTurn(a, [a, b]);
-    await askHint(a);
+    expect((await askHint(a)).left).toBe(1);
     await draw([a, b]);
     await untilTurn(a, [a, b]);
     const shown = await askHint(a);
-    expect(shown.left).toBe(1);
+    expect(shown.left).toBe(0);
 
     // Reconnect (a page reload): same count, and the hint for this turn is shown again.
     a.close();
@@ -195,15 +196,17 @@ describe('online hints', () => {
     await a2.waitFor(() => a2.game);
     expect(a2.room!.hints).toEqual(shown);
     await draw([a2, b]);
-    await untilTurn(a2, [a2, b]);
-    expect((await askHint(a2)).left).toBe(0);
-    await draw([a2, b]);
 
     // Host restart: the ledger is saved with the room.
     await new Promise((r) => setTimeout(r, 50));
     const port = h1.port;
     await h1.close();
     hosts = hosts.filter((x) => x !== h1);
+    // As if saved when the limit was 3: Ana had used all 3, which is more than the limit now.
+    const file = [join(dataDir, 'rooms', `${code}.json`), join(dataDir, `${code}.json`)].find((f) => existsSync(f))!;
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    saved.hints.used[a.seat] = 3;
+    writeFileSync(file, JSON.stringify(saved));
     const h2 = await boot({ dataDir, port, saveDebounceMs: 5 });
     const a3 = await client(h2);
     const b3 = await client(h2);
@@ -218,7 +221,7 @@ describe('online hints', () => {
     expect((await a3.next('error')).code).toBe('no-hints');
   });
 
-  it('a new round gives everyone 3 again', async () => {
+  it('a new round gives everyone 2 again', async () => {
     const h = await boot();
     const [a, b] = await startTwo(h);
     const c = [a, b].find(myTurn)!;

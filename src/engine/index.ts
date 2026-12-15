@@ -11,3 +11,4 @@ export * from './hardBot.ts';
 export * from './levels.ts';
 export * from './hint.ts';
 export * from './review.ts';
+export * from './hintSteps.ts';
