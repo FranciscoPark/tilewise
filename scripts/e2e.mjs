@@ -3741,7 +3741,7 @@ if (want('shapes')) {
     // The hint's mini tiles too.
     await page.click('[data-testid="hint"]');
     await page.waitForSelector('[data-testid="hint-text"]');
-    const mini = await page.$$eval('[data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
+    const mini = await page.$$eval('[data-testid="step-visual"] .tile:not(.joker), [data-testid="move-sets"] .tile:not(.joker)', (els) => els.map((t) => ({ tw: t.getBoundingClientRect().width, glyph: t.querySelector('.glyph').getBoundingClientRect().width, mark: t.querySelector('.glyph-mark').getBoundingClientRect().width })));
     check(mini.length > 0 && mini.every((m) => m.glyph >= 0.4 * m.tw && m.mark >= 5), `${L} ${vw}x${vh}: the hint's mini tiles carry the bigger shape and the mark (${mini.length} tiles, ${mini[0]?.tw.toFixed(0)}px)`);
     await page.screenshot({ path: `${OUT}a11y-shapes-hint-${vw}x${vh}.png` });
     await ctx.close();
