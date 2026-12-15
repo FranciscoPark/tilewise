@@ -11,6 +11,7 @@ import { createServer as createNetServer, connect as connectNet } from 'node:net
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { ONLINE_HINTS } from '../src/engine/hint.ts';
 
 const PORT = Number(process.env.E2E_PORT) || 5188;
 const BASE = `http://localhost:${PORT}`;
@@ -2064,7 +2065,7 @@ async function reconnectChecks() {
       await mover.page.click('[data-testid="hint"]');
       await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 5000 });
     }
-    check(leftAfter === leftBefore && (round === 1 || leftAfter === 2) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
+    check(leftAfter === leftBefore && (round === 1 || leftAfter === ONLINE_HINTS - 1) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
     if (round === 0) await mover.page.click('[data-testid="hint-close"]');
     check(mine.includes(staged) && !rack.includes(staged) && JSON.stringify(mine) === JSON.stringify(theirs), `${mover.name}: the staged tile ${staged} is still on the table, not on the rack, and both players see the same table`);
     // Take it back and pass.
