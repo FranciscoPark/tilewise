@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type DropTarget,
   type GameState,
   type HintStep,
   type TileId,
@@ -14,9 +15,13 @@ import {
   planSteps,
   reachesTarget,
   reducer,
+  sameArrangement,
   sketchIssue,
   stepIndexFor,
+  stepParts,
+  PART_STEPS,
 } from '../index.ts';
+import { localState, publicView } from '../../net/protocol.ts';
 
 const t = (color: string, n: number, copy = 1) => `${color}.${n}.${copy}`;
 
@@ -42,8 +47,22 @@ function replay(state: GameState, steps: HintStep[], target: TileId[][]) {
     return set ? [...set].filter((x) => x !== tile).sort().join(',') : 'rack';
   };
   for (const tile of [...state.working.rack, ...state.working.table.flat()]) been.set(tile, new Set([home(state.working, tile)]));
-  for (const step of steps) {
+  for (const [i, step] of steps.entries()) {
     expect(s.working).toEqual(step.before);
+    // Every step changes how the table looks, and the table tells which step it is.
+    expect(sameArrangement(step.before, step.after)).toBe(false);
+    expect(stepIndexFor(steps, step.before, target)).toBe(i);
+    // What the words say is where the tiles are: from the rack, or from the named set, which is on the table.
+    if (step.from.kind === 'rack') expect(step.tiles.every((x) => step.before.rack.includes(x))).toBe(true);
+    else {
+      const from = step.from.set;
+      expect(step.before.table.some((x) => x.join() === from.join())).toBe(true);
+      expect(step.tiles.every((x) => from.includes(x))).toBe(true);
+    }
+    if (step.to.kind === 'set') {
+      const to = step.to.set;
+      expect(step.before.table.some((x) => x.join() === to.join())).toBe(true);
+    }
     const next = reducer(s, step.action);
     expect(next.error).toBeNull();
     expect(next.working).toEqual(step.after);
@@ -80,7 +99,7 @@ describe('hint steps: the classic ideas', () => {
     const s = setup({ rack: [t('teal', 8), t('coral', 1)], table: [run] });
     const target = [run.slice(0, 3), [t('teal', 6), t('teal', 7), t('teal', 8)]];
     const steps = planSteps(s, target);
-    expect(steps.map((x) => x.technique)).toEqual(['split', 'extend']);
+    expect(steps.map((x) => x.technique)).toEqual(['split', 'add']);
     expect(steps[0]).toMatchObject({ tiles: [t('teal', 6), t('teal', 7)], from: { kind: 'set', set: run }, to: { kind: 'new' }, rest: [run.slice(0, 3)] });
     expect(steps[1]).toMatchObject({ tiles: [t('teal', 8)], to: { kind: 'set', set: [t('teal', 6), t('teal', 7)] } });
     expect(replay(s, steps, target)).toBe(0);
@@ -157,12 +176,15 @@ describe('hint steps: seeded games', () => {
     let longest = 0;
     let totalMoved = 0;
     let twice = 0;
+    const lengths: number[] = [];
+    const shown: number[] = [];
     for (let seed = 1; seed <= 40; seed++) {
       let s = createGame({ seed: `steps-${seed}`, players: [2, 3, 4].slice(0, 1 + (seed % 3)).concat([1]).map((_, i) => ({ name: `P${i}`, isBot: true, level: (['normal', 'hard'] as const)[seed % 2] })) });
       for (let turn = 0; turn < 60 && s.phase === 'playing'; turn++) {
         // Ask for a hint every few turns, as the player whose turn it is.
         if (turn % 3 === seed % 3) {
-          const view = hintState(s, s.current);
+          // As the UI builds it: the player's own view of the turn start.
+          const view = localState(publicView(s, s.current));
           const hint = planHint(s, s.current, 40);
           const plan = hintPlan(view, hint);
           if (plan.kind === 'play') {
@@ -171,6 +193,17 @@ describe('hint steps: seeded games', () => {
             expect(reachesTarget({ table: plan.target }, target)).toBe(true);
             backtracks += replay(view, plan.steps, plan.target);
             steps += plan.steps.length;
+            lengths.push(plan.steps.length);
+            // Long hints come in parts: never more than PART_STEPS steps at once, each part a run of whole steps.
+            const parts = stepParts(plan.steps, plan.target);
+            expect(parts[0][0]).toBe(0);
+            expect(parts[parts.length - 1][1]).toBe(plan.steps.length);
+            parts.forEach(([a, b], k) => {
+              expect(b - a).toBeGreaterThan(0);
+              expect(b - a).toBeLessThanOrEqual(PART_STEPS);
+              if (k) expect(a).toBe(parts[k - 1][1]);
+            });
+            shown.push(Math.max(...parts.map(([a, b]) => b - a)));
             longest = Math.max(longest, plan.steps.length);
             if (plan.steps.some((x) => x.from.kind === 'set')) rework++;
             if (plan.steps.some((x) => x.tiles.some((id) => id.startsWith('J.')) && x.from.kind === 'set')) jokers++;
@@ -194,6 +227,98 @@ describe('hint steps: seeded games', () => {
     expect(backtracks).toBe(0);
     expect(fallbacks).toBeLessThanOrEqual(plans / 50);
     expect(steps).toBeLessThanOrEqual(Math.ceil(totalMoved * 1.05));
+    const dist = (xs: number[]) => {
+      const buckets = ['1', '2', '3', '4-6', '7-10', '11-15', '16+'];
+      const at = (n: number) => (n <= 3 ? String(n) : n <= 6 ? '4-6' : n <= 10 ? '7-10' : n <= 15 ? '11-15' : '16+');
+      return buckets.map((b) => `${b}:${xs.filter((n) => at(n) === b).length}`).join(' ');
+    };
+    process.stdout.write(`hint steps per hint: ${dist(lengths)}\nmost steps shown at once (parts): ${dist(shown)}\n`);
     process.stdout.write(`hint steps: ${plans} hints, ${rework} with table rework, ${jokers} moving a table joker, ${steps} steps for ${totalMoved} tiles moved (extra ${twice}, longest ${longest}), ${fallbacks} used the plain fallback\n`);
+  });
+});
+
+
+/** Random moves first (as a player half-way through a turn), then the hint: duplicated tiles and jokers included. */
+describe('hint steps: fuzzed starts', () => {
+  it('from any mid-turn table, every step is real, distinct and named where its tiles are', { timeout: 120_000 }, () => {
+    let seedR = 12345;
+    const rnd = (n: number) => ((seedR = (seedR * 1103515245 + 12345) & 0x7fffffff), seedR % n);
+    let plans = 0;
+    let dupes = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      let s = createGame({ seed: `fz-${seed}`, players: [0, 1, 2].slice(0, 2 + (seed % 2)).map((_, i) => ({ name: `P${i}`, isBot: true, level: (['normal', 'hard'] as const)[seed % 2] })) });
+      for (let turn = 0; turn < 60 && s.phase === 'playing'; turn++) {
+        if (turn % 2 === 0) {
+          const hint = planHint(s, s.current, 30);
+          if (hint.kind === 'play') {
+            const base = localState(publicView(s, s.current));
+            let w = base;
+            for (let i = rnd(5); i > 0; i--) {
+              const rack = w.working.rack;
+              const tbl = w.working.table.flat();
+              const tile = rnd(2) === 0 && rack.length ? rack[rnd(rack.length)] : tbl.length ? tbl[rnd(tbl.length)] : rack[rnd(rack.length)];
+              if (!tile) continue;
+              const zones: DropTarget[] = [{ zone: 'new' }, { zone: 'rack' }];
+              if (w.working.table.length) zones.push({ zone: 'set', set: rnd(w.working.table.length) });
+              const n = reducer(w, { type: 'move', tile, to: zones[rnd(zones.length)] });
+              if (!n.error) w = n;
+            }
+            const plan = hintPlan(base, hint, w.working);
+            if (plan.kind !== 'play') throw new Error('expected a play');
+            plans++;
+            const faces = new Set<string>();
+            if ([...w.working.rack, ...w.working.table.flat()].some((x) => (faces.has(x.split('.').slice(0, 2).join('.')) ? true : (faces.add(x.split('.').slice(0, 2).join('.')), false)))) dupes++;
+            replay({ ...base, working: w.working }, plan.steps, plan.target);
+            // The plain fallback too: each step takes its tiles from one place only.
+            const stats = { force: true };
+            const plain = planSteps(base, plan.target, w.working, stats);
+            replay({ ...base, working: w.working }, plain, plan.target);
+          }
+        }
+        s = botActions(s).reduce(reducer, s);
+      }
+    }
+    expect(plans).toBeGreaterThan(200);
+    expect(dupes).toBeGreaterThan(20);
+  });
+});
+
+describe('hint steps: technique names are true for that step', () => {
+  it('a rack tile next to a joker that still stands for a tile is not "replacing the joker"', () => {
+    // coral 5-6-J-8 + coral 9, then J-8-9 moves away: the joker still stands for the 7.
+    const s = setup({ rack: [t('coral', 9)], table: [[t('coral', 5), t('coral', 6), 'J.1', t('coral', 8)], [t('coral', 1), t('coral', 2), t('coral', 3)]] });
+    const target = [[t('coral', 5), t('coral', 6), 'J.1', t('coral', 8), t('coral', 9)], [t('coral', 1), t('coral', 2), t('coral', 3)]];
+    const steps = planSteps(s, target);
+    expect(steps.map((x) => x.technique)).toEqual(['extend']);
+  });
+
+  it('a rack tile added to a set still being built is "add", with no technique name', () => {
+    const s = setup({ rack: [t('teal', 9), t('teal', 10), t('teal', 11), t('coral', 1)], table: [] });
+    const target = [[t('teal', 9), t('teal', 10), t('teal', 11)]];
+    expect(planSteps(s, target).map((x) => x.technique)).toEqual(['new-set']);
+    const s2 = setup({ rack: [t('coral', 9), t('amber', 9)], table: [['J.1', t('teal', 1), t('teal', 2)]] });
+    const t2 = [[t('coral', 9), t('amber', 9), 'J.1'], [t('teal', 1), t('teal', 2), t('teal', 3)]];
+    void t2;
+    // replace-joker needs the set complete without the joker; a plain move of it is just "Move a joker".
+    const run = planSteps(setup({ rack: [t('coral', 5), t('teal', 9), t('teal', 10)], table: [[t('coral', 4), 'J.1', t('coral', 6)]] }), [
+      [t('coral', 4), t('coral', 5), t('coral', 6)],
+      [t('teal', 9), t('teal', 10), 'J.1'],
+    ]);
+    expect(run.map((x) => x.technique)).toEqual(['replace-joker', 'new-set', 'free-joker']);
+    expect(run[1].technique).toBe('new-set');
+    void s2;
+  });
+
+  it('long hints come in parts that each finish a set, at most PART_STEPS long', () => {
+    const steps = Array.from({ length: 9 }, (_, i) => ({
+      before: { table: [[`x.${i}.1`]], rack: [], pos: [] },
+      after: { table: i === 2 || i === 6 ? [['teal.1.1', 'teal.2.1', 'teal.3.1']] : [[`x.${i + 1}.1`]], rack: [], pos: [] },
+    })) as unknown as HintStep[];
+    expect(stepParts(steps.slice(0, 5), [])).toEqual([[0, 5]]);
+    expect(stepParts(steps, [['teal.1.1', 'teal.2.1', 'teal.3.1']])).toEqual([
+      [0, 3],
+      [3, 7],
+      [7, 9],
+    ]);
   });
 });

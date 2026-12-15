@@ -1234,7 +1234,7 @@ export function Board(props: BoardProps) {
     if (first) setKbRack(first);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guided, picks]);
-  // A hint step's tiles and target are scrolled into view on the table (the coach slot is kept off them: see useGuideLayer).
+  // A hint step's tiles and target are scrolled into view on the table (GuideLayer then keeps the coach panel off them).
   useEffect(() => {
     if (!guideKey) return;
     const els = [...(boardRef.current?.querySelectorAll<HTMLElement>('[data-guide="pick"], [data-guide="drop"]') ?? [])];
@@ -1428,7 +1428,7 @@ export function Board(props: BoardProps) {
 
       {/* Over the table, but outside its scroll area so it never changes the table's size. */}
       {props.notice && <div className="seat-notice">{props.notice}</div>}
-      {myTurn && guideKey && <GuideLayer gameRef={gameRef} boardRef={boardRef} coachRef={coachRef} guideKey={guideKey} />}
+      {myTurn && guideKey && <GuideLayer gameRef={gameRef} boardRef={boardRef} coachRef={coachRef} guideKey={guideKey} layout={`${layoutKey(tableLayout)}#${rackOrder.join()}`} />}
       {hasCoach && (
         <div className="coach-slot" ref={coachRef}>
           {(canPractice || practice) && practiceBar}
@@ -1794,61 +1794,121 @@ function cellSpans(cells: readonly Cell[]): { r: number; c: number; len: number 
 type GBox = { l: number; t: number; r: number; b: number };
 
 /**
- * For a hint step: an arrow from the tiles to pick up to the place they go
- * (when both are on screen), and the coach panel moved to the top of the table
- * when at the bottom it would cover them. Follows scrolling, resizing and
- * animation by measuring once a frame while a step is shown.
+ * For a hint step: keeps the coach panel off the step's marks and draws an
+ * arrow from the tiles to pick up to the place they go when both can be seen.
+ * The panel goes to the bottom of the table, else the top; if both would cover
+ * a mark it shrinks to a compact bar (bottom, else top); if even that covers
+ * one, the table scrolls the marks clear of it. A mark under the panel counts
+ * as hidden: no arrow is drawn to it. Measured when something moves (resize,
+ * scroll, a new step or table) for a few frames, not continuously.
  */
-function GuideLayer({ gameRef, boardRef, coachRef, guideKey }: { gameRef: React.RefObject<HTMLDivElement | null>; boardRef: React.RefObject<HTMLElement | null>; coachRef: React.RefObject<HTMLDivElement | null>; guideKey: string }) {
+function GuideLayer({ gameRef, boardRef, coachRef, guideKey, layout }: { gameRef: React.RefObject<HTMLDivElement | null>; boardRef: React.RefObject<HTMLElement | null>; coachRef: React.RefObject<HTMLDivElement | null>; guideKey: string; layout: string }) {
   const [arrow, setArrow] = useState<{ a: GBox; b: GBox } | null>(null);
+  const kickRef = useRef<() => void>(() => {});
+  /** Heights of the panel in full and as a bar, as last measured (the decision must not depend on its own outcome). */
+  const heights = useRef({ full: 0, bar: 0 });
   useEffect(() => {
     let raf = 0;
+    let framesLeft = 0;
     let last = '';
-    const tick = () => {
-      raf = requestAnimationFrame(tick);
+    const rectsOf = (root: HTMLElement, sel: string) => [...root.querySelectorAll(sel)].filter((el) => !el.closest('.coach-slot')).map((el) => ({ el, r: el.getBoundingClientRect() }));
+    const measure = () => {
       const root = gameRef.current;
       const board = boardRef.current;
+      const slot = coachRef.current;
       if (!root || !board) return;
       const br = board.getBoundingClientRect();
+      const picks = rectsOf(root, '[data-guide="pick"]');
+      const drops = rectsOf(root, '[data-guide="drop"]');
+      const onTable = [...picks, ...drops].filter(({ el, r }) => el.closest('.board') && r.width > 0);
+      let card: DOMRect | null = null;
+      if (slot) {
+        const sr = slot.getBoundingClientRect();
+        const size = slot.dataset.size ?? 'full';
+        if (sr.height > 0) heights.current[size === 'bar' ? 'bar' : 'full'] = sr.height;
+        const full = heights.current.full || sr.height;
+        const bar = heights.current.bar || Math.min(full, 96);
+        const hits = (top: number, bottom: number) => onTable.filter(({ r }) => r.bottom > top && r.top < bottom && r.right > sr.left && r.left < sr.right);
+        const zone = (h: number, where: 'top' | 'bottom') => (where === 'bottom' ? [br.bottom - h - 12, br.bottom] : [br.top, br.top + h + 12]) as [number, number];
+        const options: { size: 'full' | 'bar'; place: 'bottom' | 'top' }[] = [
+          { size: 'full', place: 'bottom' },
+          { size: 'full', place: 'top' },
+          { size: 'bar', place: 'bottom' },
+          { size: 'bar', place: 'top' },
+        ];
+        let pick = options.find((o) => hits(...zone(o.size === 'bar' ? bar : full, o.place)).length === 0);
+        if (!pick) {
+          // Still in the way: scroll the table so the marks clear a bar at the bottom (or the top).
+          pick = { size: 'bar', place: 'bottom' };
+          const [zt] = zone(bar, 'bottom');
+          const lowest = Math.max(...onTable.map(({ r }) => r.bottom));
+          const highest = Math.min(...onTable.map(({ r }) => r.top));
+          const down = lowest - zt + 4;
+          const roomBelow = board.scrollHeight - board.clientHeight - board.scrollTop;
+          if (down > 0 && highest - down >= br.top && roomBelow >= down) board.scrollTop += down;
+          else {
+            const [, zb] = zone(bar, 'top');
+            const up = zb - highest + 4;
+            if (up > 0 && board.scrollTop >= up && lowest + up <= br.bottom) {
+              board.scrollTop -= up;
+              pick = { size: 'bar', place: 'top' };
+            }
+          }
+        }
+        if (slot.dataset.place !== pick.place) slot.dataset.place = pick.place;
+        if (slot.dataset.size !== pick.size) slot.dataset.size = pick.size;
+        card = slot.querySelector('.coach')?.getBoundingClientRect() ?? null;
+      }
       const visible = (el: Element, r: DOMRect) => {
         if (r.width === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) return false;
-        // Table tiles scrolled out of the table's view do not count.
+        // Under the panel, or scrolled out of the table's view: not visible.
+        if (card && r.left < card.right && card.left < r.right && r.top < card.bottom && card.top < r.bottom) return false;
         return !el.closest('.board') || (r.bottom > br.top + 2 && r.top < br.bottom - 2 && r.right > br.left + 2 && r.left < br.right - 2);
       };
-      const union = (sel: string): GBox | null => {
+      const union = (list: { el: Element; r: DOMRect }[]): GBox | null => {
         let box: GBox | null = null;
-        for (const el of root.querySelectorAll(sel)) {
-          if (el.closest('.coach-slot')) continue;
-          const r = el.getBoundingClientRect();
+        for (const { el, r } of list) {
           if (!visible(el, r)) continue;
           box = box ? { l: Math.min(box.l, r.left), t: Math.min(box.t, r.top), r: Math.max(box.r, r.right), b: Math.max(box.b, r.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
         }
         return box;
       };
-      const a = union('[data-guide="pick"]');
-      const b = union('[data-guide="drop"]');
-      // Keep the panel off the step's tiles: at the bottom unless that covers them and the top does not.
-      const slot = coachRef.current;
-      if (slot) {
-        const sr = slot.getBoundingClientRect();
-        const h = sr.height + 12;
-        const onTable = [a, b].filter((x): x is GBox => !!x && x.t < br.bottom && x.b > br.top);
-        const hit = (top: number, bottom: number) => onTable.some((x) => x.b > top && x.t < bottom && x.r > sr.left && x.l < sr.right);
-        const place = hit(br.bottom - h, br.bottom) && !hit(br.top, br.top + h) ? 'top' : 'bottom';
-        if (slot.dataset.place !== place) slot.dataset.place = place;
-      }
+      const a = union(picks);
+      const b = union(drops);
       const key = a && b ? [a.l, a.t, a.r, a.b, b.l, b.t, b.r, b.b].map(Math.round).join() : '';
       if (key !== last) {
         last = key;
         setArrow(a && b ? { a, b } : null);
       }
     };
-    raf = requestAnimationFrame(tick);
+    const tick = () => {
+      measure();
+      raf = --framesLeft > 0 ? requestAnimationFrame(tick) : 0;
+    };
+    // A few frames each time: long enough for a glide, a scroll or the panel's move to settle.
+    const kick = () => {
+      framesLeft = 40;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    kickRef.current = kick;
+    kick();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(kick);
+    for (const el of [boardRef.current, coachRef.current, gameRef.current]) if (el && ro) ro.observe(el);
+    window.addEventListener('resize', kick);
+    document.addEventListener('scroll', kick, true);
     return () => {
       cancelAnimationFrame(raf);
-      if (coachRef.current) delete coachRef.current.dataset.place;
+      ro?.disconnect();
+      window.removeEventListener('resize', kick);
+      document.removeEventListener('scroll', kick, true);
+      if (coachRef.current) {
+        delete coachRef.current.dataset.place;
+        delete coachRef.current.dataset.size;
+      }
     };
   }, [gameRef, boardRef, coachRef, guideKey]);
+  // The table or rack changed under the same step (a drag, a glide): measure again.
+  useEffect(() => kickRef.current(), [layout]);
   if (!arrow) return null;
   const { a, b } = arrow;
   const ca = { x: (a.l + a.r) / 2, y: (a.t + a.b) / 2 };

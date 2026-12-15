@@ -2702,6 +2702,20 @@ button.guided {
   align-self: start;
   margin-top: 12px;
 }
+.coach-slot[data-size='bar'] .coach {
+  gap: 4px;
+  padding: 6px 12px;
+}
+/* The compact bar (when the full panel would cover the step's marks): the instruction on one line, and the buttons. */
+.coach-slot[data-size='bar'] .coach :is(.coach-title, .step-visual, .coach-note, .hint-tech, .hint-list, .move-sets),
+.coach-slot[data-size='bar'] [data-testid='hint-all'] {
+  display: none;
+}
+.coach-slot[data-size='bar'] .coach .coach-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .game.compact .coach-slot[data-place='top'] {
   margin-top: 8px;
 }

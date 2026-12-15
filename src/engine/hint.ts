@@ -1,7 +1,7 @@
 import { planBotTurn } from './bot.ts';
 import { type GameState, type WorkingInput, checkTurn } from './game.ts';
 import { planHardTurn } from './hardBot.ts';
-import type { TileId } from './tiles.ts';
+import { type TileId, setKey } from './tiles.ts';
 
 /*
  * Hints.
@@ -34,7 +34,6 @@ export interface HintMove {
 /** A move to make now, or none: then the only choice is to draw (or pass when the pool is empty). */
 export type Hint = { kind: 'play'; move: HintMove } | { kind: 'draw' } | { kind: 'pass' };
 
-const setKey = (set: readonly TileId[]) => [...set].sort().join(',');
 
 /**
  * The game as `seat` can see it at the start of their turn: their own rack,

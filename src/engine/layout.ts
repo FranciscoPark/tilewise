@@ -1,4 +1,4 @@
-import type { TileId } from './tiles.ts';
+import { type TileId, setKey } from './tiles.ts';
 
 /*
  * Table layout: where each set sits on the table grid.
@@ -290,7 +290,6 @@ export function moveSet(l: TableLayout, set: number, to: Cell): TableLayout | nu
   return normalizeLayout({ table: l.table.map((s) => [...s]), pos });
 }
 
-const setKey = (s: readonly TileId[]) => [...s].sort().join(',');
 
 /**
  * Give every set of `table` a position, keeping things where they were in `prev`

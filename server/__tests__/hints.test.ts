@@ -203,10 +203,10 @@ describe('online hints', () => {
     await h1.close();
     hosts = hosts.filter((x) => x !== h1);
     // As if saved when the limit was 3: Ana had used all 3, which is more than the limit now.
-    const file = join(dataDir, 'rooms', `${code}.json`);
-    const saved = JSON.parse(readFileSync(existsSync(file) ? file : join(dataDir, `${code}.json`), 'utf8'));
+    const file = [join(dataDir, 'rooms', `${code}.json`), join(dataDir, `${code}.json`)].find((f) => existsSync(f))!;
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
     saved.hints.used[a.seat] = 3;
-    writeFileSync(existsSync(file) ? file : join(dataDir, `${code}.json`), JSON.stringify(saved));
+    writeFileSync(file, JSON.stringify(saved));
     const h2 = await boot({ dataDir, port, saveDebounceMs: 5 });
     const a3 = await client(h2);
     const b3 = await client(h2);
@@ -306,11 +306,6 @@ describe('online review', () => {
     const port = h1.port;
     await h1.close();
     hosts = hosts.filter((x) => x !== h1);
-    // As if saved when the limit was 3: Ana had used all 3, which is more than the limit now.
-    const file = join(dataDir, 'rooms', `${code}.json`);
-    const saved = JSON.parse(readFileSync(existsSync(file) ? file : join(dataDir, `${code}.json`), 'utf8'));
-    saved.hints.used[a.seat] = 3;
-    writeFileSync(existsSync(file) ? file : join(dataDir, `${code}.json`), JSON.stringify(saved));
     const h2 = await boot({ dataDir, port, saveDebounceMs: 5 });
     const a3 = await client(h2);
     a3.send({ t: 'join', room: code, name: 'Ana', token: a.token });

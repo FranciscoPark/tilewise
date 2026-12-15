@@ -116,9 +116,11 @@ export function setName(set: readonly TileId[], t: T, rules: RuleSet, lang: Lang
 
 /* ---------------- steps ---------------- */
 
-/** Short name of the idea behind a step ("Split a run"), or null for plain moves. */
-export function techniqueName(step: HintStep, t: T, rules: RuleSet): string {
+/** Short name of the idea behind a step ("Split a run"), or null when there is none to name (rack tiles added to a set still being built). */
+export function techniqueName(step: HintStep, t: T, rules: RuleSet): string | null {
   switch (step.technique) {
+    case 'add':
+      return null;
     case 'extend': {
       const dest = step.to.kind === 'set' ? analyzeSet(step.result, rules) : null;
       return t(dest?.kind === 'group' ? 'hint.tech.addGroup' : 'hint.tech.extend');
@@ -162,6 +164,9 @@ export function stepText(step: HintStep, t: T, rules: RuleSet, lang: Lang): { te
     case 'fill-gap':
     case 'replace-joker':
       text = t(`hint.step.${step.technique}` as MessageKey, p());
+      break;
+    case 'add':
+      text = t('hint.step.extend', p());
       break;
     case 'free-joker':
       text = t(`hint.step.free-joker.${dest}` as MessageKey, p());

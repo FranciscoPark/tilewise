@@ -1,7 +1,7 @@
 import { type Action, type DropTarget, type GameState, type Working, checkTurn, reducer } from './game.ts';
 import type { Hint, HintMove } from './hint.ts';
 import { analyzeSet } from './sets.ts';
-import { type TileId, isJoker, tileKey } from './tiles.ts';
+import { type TileId, isJoker, setKey, tileKey } from './tiles.ts';
 
 /*
  * A hint broken into steps a person can follow: each step is one real move
@@ -14,17 +14,19 @@ import { type TileId, isJoker, tileKey } from './tiles.ts';
  * Words are the UI's job (i18n), so every language phrases the same steps.
  */
 
-/** The idea behind a step, so players learn the pattern. */
+/** The idea behind a step, so players learn the pattern. Each one is only given when it is true for that exact step. */
 export type StepTechnique =
   /** Rack tiles laid down as a new set. */
   | 'new-set'
-  /** Rack tiles added at the end of a table set. */
+  /** Rack tiles added to a complete set, which stays complete (a longer run, a fourth tile in a group). */
   | 'extend'
+  /** Rack tiles added to a set still being built (no technique to name: the plain sentence says it). */
+  | 'add'
   /** Rack tiles put into the middle of a set (or into the gap a moved tile left). */
   | 'fill-gap'
-  /** Rack tile added to a set with a joker, so the joker is no longer needed there (it moves in a later step). */
+  /** A rack tile takes a joker's place: the set is complete without the joker, which moves out in a later step. */
   | 'replace-joker'
-  /** A joker taken from a set to use somewhere else. */
+  /** The joker alone taken from a set to use somewhere else. */
   | 'free-joker'
   /** A block of tiles taken off a run, leaving two runs (or a run and the moved block). */
   | 'split'
@@ -59,7 +61,7 @@ export interface HintStep {
 export interface StepPlanPlay {
   kind: 'play';
   steps: HintStep[];
-  /** The table once every step is done (the hinted table), each set in display order. */
+  /** The table once every step is done (the hinted table, with the copies the steps use), each set in display order. */
   target: TileId[][];
   /** The sets of `target` that the move makes or changes. */
   changed: TileId[][];
@@ -72,7 +74,6 @@ export interface StepPlanPlay {
 /** No move: a single step, draw (or pass when the pool is empty). */
 export type StepPlan = StepPlanPlay | { kind: 'draw' } | { kind: 'pass' };
 
-const setKey = (s: readonly TileId[]) => [...s].sort().join(',');
 const ordered = (s: readonly TileId[], state: GameState) => analyzeSet(s, state.rules).ordered ?? [...s];
 
 /** The hinted table: the turn-start sets the move leaves alone, then the sets it makes. */
@@ -85,12 +86,28 @@ export function hintTarget(state: GameState, move: HintMove): TileId[][] {
  * Two copies of a tile (both teal 7s, both jokers) look the same and play the
  * same, so arrangements are compared by what the tiles are, not by which copy.
  */
-const faceKey = (s: readonly TileId[]) => s.map(tileKey).sort().join(',');
+const faceMemo = new Map<string, string>();
+const faceKey = (s: readonly TileId[]) => {
+  const id = s.join();
+  let k = faceMemo.get(id);
+  if (k === undefined) {
+    if (faceMemo.size > 50_000) faceMemo.clear();
+    faceMemo.set(id, (k = s.map(tileKey).sort().join(',')));
+  }
+  return k;
+};
 const tableFaces = (t: readonly (readonly TileId[])[]) => t.filter((s) => s.length).map(faceKey).sort().join('|');
+const arrangementKey = (w: Pick<Working, 'table' | 'rack'>) => `${tableFaces(w.table)}#${faceKey(w.rack)}`;
 
 /** Same tiles in the same sets and on the rack (positions, order within a set and which copy do not matter). */
 export function sameArrangement(a: Pick<Working, 'table' | 'rack'>, b: Pick<Working, 'table' | 'rack'>): boolean {
-  return tableFaces(a.table) === tableFaces(b.table) && faceKey(a.rack) === faceKey(b.rack);
+  return arrangementKey(a) === arrangementKey(b);
+}
+
+/** Same tiles, by copy, in the same sets and on the rack, at the same places on the table. */
+export function sameLayout(a: Working, b: Working): boolean {
+  const k = (w: Working) => `${w.table.map((s, i) => `${w.pos[i]?.r},${w.pos[i]?.c}:${s.join()}`).sort().join('|')}#${[...w.rack].sort().join()}`;
+  return k(a) === k(b);
 }
 
 /** Does `working` lay out exactly `target` (all its sets, nothing else) on the table? */
@@ -98,41 +115,50 @@ export function reachesTarget(working: Pick<Working, 'table'>, target: readonly 
   return tableFaces(working.table) === tableFaces(target);
 }
 
+/** How many tiles of the same faces two sets share. */
+function faceOverlap(a: readonly TileId[], b: readonly TileId[]): number {
+  const left = b.map(tileKey);
+  let c = 0;
+  for (const t of a) {
+    const k = left.indexOf(tileKey(t));
+    if (k >= 0) {
+      left.splice(k, 1);
+      c++;
+    }
+  }
+  return c;
+}
+
 /**
  * The target with copies swapped so as many tiles as possible stay where they
  * are: if the hint used the other teal 7, the one already in the right set is
- * used instead. Tiles from the turn-start table never end up on the rack.
+ * used instead. Each target set gets its own home (the working set it shares
+ * most tiles with; no two target sets share one), and every copy of a face is
+ * placed with the others in view. Tiles from the turn-start table never end up
+ * on the rack.
  */
 export function alignCopies(state: GameState, target: TileId[][], working: Working): TileId[][] {
   const startTable = new Set(state.table.flat());
   const where = new Map<TileId, number>();
   working.table.forEach((s, i) => s.forEach((t) => where.set(t, i)));
-  // Each target set's home: the working set sharing most of its faces.
-  const home = target.map((n) => {
-    const faces = n.map(tileKey);
-    let best = -2;
-    let bestN = 0;
-    working.table.forEach((s, i) => {
-      const left = [...faces];
-      let c = 0;
-      for (const t of s) {
-        const k = left.indexOf(tileKey(t));
-        if (k >= 0) {
-          left.splice(k, 1);
-          c++;
-        }
-      }
-      if (c > bestN) [best, bestN] = [i, c];
-    });
-    return best;
-  });
-  // Slots for each face: places in the target (set index, or -1 for the rack).
+  // One home per target set, one target set per home: the biggest overlaps first.
+  const pairs: { n: number; w: number; c: number }[] = [];
+  target.forEach((n, i) => working.table.forEach((s, j) => pairs.push({ n: i, w: j, c: faceOverlap(n, s) })));
+  pairs.sort((a, b) => b.c - a.c || a.n - b.n || a.w - b.w);
+  const home = target.map(() => -2);
+  const taken = new Set<number>();
+  for (const p of pairs) {
+    if (p.c === 0 || home[p.n] !== -2 || taken.has(p.w)) continue;
+    home[p.n] = p.w;
+    taken.add(p.w);
+  }
   const all = [...working.table.flat(), ...working.rack];
   const byFace = new Map<string, TileId[]>();
   for (const t of all) byFace.set(tileKey(t), [...(byFace.get(tileKey(t)) ?? []), t]);
   const out = target.map((n) => [...n]);
   for (const copies of byFace.values()) {
     if (copies.length < 2) continue;
+    copies.sort();
     const slots: { set: number; at: number }[] = [];
     out.forEach((n, i) => n.forEach((t, k) => tileKey(t) === tileKey(copies[0]) && slots.push({ set: i, at: k })));
     while (slots.length < copies.length) slots.push({ set: -1, at: -1 });
@@ -140,10 +166,12 @@ export function alignCopies(state: GameState, target: TileId[][], working: Worki
     let bestScore = -1;
     for (const perm of permutations(copies)) {
       if (perm.some((t, k) => slots[k].set < 0 && startTable.has(t))) continue;
+      // A copy already at its slot's home counts most; a table copy for a table slot (it need not leave the table) next.
       const score = perm.reduce((sum, t, k) => {
         const now = where.get(t) ?? -1;
         const slot = slots[k].set;
-        return sum + ((slot < 0 && now < 0) || (slot >= 0 && now >= 0 && home[slot] === now) ? 1 : 0);
+        if (slot < 0) return sum + (now < 0 ? 4 : 0);
+        return sum + (now >= 0 && home[slot] === now ? 4 : now >= 0 ? 1 : 0);
       }, 0);
       if (score > bestScore) [best, bestScore] = [perm, score];
     }
@@ -227,7 +255,7 @@ function unitsOf(w: Working, tgtOf: Map<TileId, number>, target: TileId[][], sta
 }
 
 /** Places a unit could go: the sets holding tiles of its target (end, front, inside) and an empty spot. */
-function destinations(w: Working, u: Unit, tgtOf: Map<TileId, number>): DropTarget[] {
+function destinations(w: Working, u: Unit, tgtOf: Map<TileId, number>, isValid: (s: readonly TileId[]) => boolean): DropTarget[] {
   if (u.tgt < 0) return [{ zone: 'rack' }];
   const out: DropTarget[] = [];
   w.table.forEach((s, i) => {
@@ -237,7 +265,8 @@ function destinations(w: Working, u: Unit, tgtOf: Map<TileId, number>): DropTarg
     out.push({ zone: 'cell', r: p.r, c: p.c + s.length, side: 'left' });
     if (p.c - u.tiles.length >= 0) out.push({ zone: 'cell', r: p.r, c: p.c - u.tiles.length, side: 'right' });
     if (p.c - 1 >= 0) out.push({ zone: 'cell', r: p.r, c: p.c - 1, side: 'right' });
-    for (let k = 1; k < s.length; k++) out.push({ zone: 'cell', r: p.r, c: p.c + k });
+    // Into the middle only of a set still being built (a complete set takes new tiles at its ends).
+    if (!isValid(s)) for (let k = 1; k < s.length; k++) out.push({ zone: 'cell', r: p.r, c: p.c + k });
   });
   out.push({ zone: 'new' });
   return out;
@@ -262,8 +291,6 @@ const lexLess = (a: number[], b: number[]) => {
 };
 
 const moveAction = (tiles: TileId[], to: DropTarget): Action => (tiles.length === 1 ? { type: 'move', tile: tiles[0], to } : { type: 'moveMany', tiles, to });
-
-const workingKey = (w: Working) => `${w.table.map((s) => s.join()).join('|')}#${w.rack.join()}#${w.pos.map((p) => `${p.r},${p.c}`).join(';')}`;
 
 function setOf(w: Working, tile: TileId): TileId[] | null {
   return w.table.find((s) => s.includes(tile)) ?? null;
@@ -295,62 +322,94 @@ function describe(before: Working, after: Working, u: Unit, action: Action): Hin
   return { technique: 'move', tiles: [...u.tiles], from, to, result, rest, action, before, after };
 }
 
-/** Name the idea of each step, now that the whole sequence is known. */
+/** Name the idea of each step, now that the whole sequence is known: only names that are true for that exact step. */
 function nameTechniques(steps: HintStep[], state: GameState): void {
+  const valid = (s: readonly TileId[]) => s.length > 0 && analyzeSet(s, state.rules).valid;
   steps.forEach((s, i) => {
     if (s.to.kind === 'rack') return void (s.technique = 'back-to-rack');
     if (s.from.kind === 'rack') {
       if (s.to.kind === 'new') return void (s.technique = 'new-set');
       const dest = s.to.set;
-      const jokerLeavesLater = dest.some((t) => isJoker(t) && steps.slice(i + 1).some((n) => n.from.kind === 'set' && n.tiles.includes(t)));
-      if (jokerLeavesLater) return void (s.technique = 'replace-joker');
-      // Inside: the result has tiles of the old set on both sides of the new ones.
+      // The rack tile takes a joker's place: without that joker the set is complete, and the joker alone moves out later.
+      const freed = dest.find((t) => isJoker(t) && valid(s.result.filter((x) => x !== t)) && steps.slice(i + 1).some((n) => n.tiles.length === 1 && n.tiles[0] === t));
+      if (freed) return void (s.technique = 'replace-joker');
       const idx = s.tiles.map((t) => s.result.indexOf(t));
-      const lo = Math.min(...idx);
-      const hi = Math.max(...idx);
-      const inside = lo > 0 && hi < s.result.length - 1;
-      return void (s.technique = inside ? 'fill-gap' : 'extend');
+      // Only a run has a gap to fill (a group's colours have no order to be "inside").
+      const inside = Math.min(...idx) > 0 && Math.max(...idx) < s.result.length - 1 && analyzeSet(s.result, state.rules).kind !== 'group';
+      if (inside) return void (s.technique = 'fill-gap');
+      return void (s.technique = valid(dest) && valid(s.result) ? 'extend' : 'add');
     }
-    if (s.tiles.some(isJoker)) return void (s.technique = 'free-joker');
+    if (s.tiles.length === 1 && isJoker(s.tiles[0])) return void (s.technique = 'free-joker');
     const src = analyzeSet(s.from.set, state.rules);
-    const restValid = s.rest.length > 0 && s.rest.every((r) => analyzeSet(r, state.rules).valid);
-    if (src.valid && src.kind === 'run' && (s.rest.length === 2 || (s.tiles.length >= 2 && restValid))) return void (s.technique = 'split');
-    if (src.valid && s.tiles.length === 1 && restValid) return void (s.technique = 'borrow');
+    const restValid = s.rest.length > 0 && s.rest.every(valid);
+    if (src.valid && src.kind === 'run' && restValid && (s.rest.length === 2 || s.tiles.length >= 2)) return void (s.technique = 'split');
+    // Borrowed: one tile off a group of four, or off the end of a run, and what stays is still a set.
+    const order = src.ordered ?? [];
+    const atEnd = order[0] === s.tiles[0] || order[order.length - 1] === s.tiles[0];
+    if (src.valid && s.tiles.length === 1 && restValid && s.rest.length === 1 && ((src.kind === 'group' && s.from.set.length === 4) || (src.kind === 'run' && atEnd)))
+      return void (s.technique = 'borrow');
     s.technique = 'move';
   });
 }
 
+interface Built {
+  steps: HintStep[];
+  /** The target with the copies the steps actually use. */
+  target: TileId[][];
+  fallback: boolean;
+}
+
 /**
- * Steps from `working` (the table and rack as they are now) to `target`, for
+ * Steps from `working` (the table and rack as they are now) to `wanted`, for
  * the current player of `state` (its turn-start table and rack). Greedy: every
  * step is the real move that brings the table closest to the target, preferring
- * moves that leave valid sets behind; a plain one-set-per-step plan is the
- * fallback when that ever gets stuck. Throws if `target` is not reachable.
+ * moves that leave valid sets behind. No step leaves the table looking as it
+ * did (progress is judged by what the tiles are, not which copy), and the plan
+ * stops as soon as the table looks like the target. A plain plan (each set
+ * built from its sources, one source per step) is the fallback.
  */
-export function planSteps(state: GameState, wanted: TileId[][], working: Working = state.working, stats?: { fallback?: boolean }): HintStep[] {
+function buildSteps(state: GameState, wanted: TileId[][], working: Working, force = false): Built {
   const target = alignCopies(state, wanted, working);
   const tgtOf = new Map<TileId, number>();
   target.forEach((s, i) => s.forEach((t) => tgtOf.set(t, i)));
   const at = (w: Working): GameState => ({ ...state, working: w, error: null, errorCode: null, errorParams: null, undo: undefined });
+  const validity = new Map<string, boolean>();
+  const isValid = (s: readonly TileId[]) => {
+    const k = s.join();
+    let v = validity.get(k);
+    if (v === undefined) validity.set(k, (v = analyzeSet(s, state.rules).valid));
+    return v;
+  };
   const steps: HintStep[] = [];
   let w = working;
-  const seen = new Set([workingKey(w)]);
+  const seen = new Set([arrangementKey(w)]);
+  const goal = tableFaces(target);
   const limit = 4 * (target.flat().length + w.rack.length) + 8;
-  while (distance(w, tgtOf, target) > 0 || w.table.flat().some((t) => !tgtOf.has(t))) {
-    if (steps.length >= limit) return (stats && (stats.fallback = true), fallbackSteps(state, target, working));
+  const done = (): Built => {
+    nameTechniques(steps, state);
+    const final = steps.length ? steps[steps.length - 1].after.table : working.table;
+    return { steps, target: final.map((s) => ordered(s, state)), fallback: false };
+  };
+  const fallback = (): Built => ({ ...fallbackSteps(state, target, working), fallback: true });
+  if (force) return fallback();
+  while (!reachesTarget(w, target)) {
+    if (steps.length >= limit) return fallback();
     const d0 = distance(w, tgtOf, target);
-    let best: { w: Working; u: Unit; action: Action; rank: number[] } | null = null;
+    let best: { w: Working; u: Unit; action: Action; rank: number[]; key: string } | null = null;
     for (const u of unitsOf(w, tgtOf, target, state)) {
       const rackStillHas = u.tgt >= 0 && w.rack.some((t) => tgtOf.get(t) === u.tgt);
       // Moving the part of a set that stays (its target's largest share, and the set's largest part) is the long way round.
       const home = u.src >= 0 && u.tgt >= 0 && isHome(w, u, tgtOf) ? 1 : 0;
-      for (const to of destinations(w, u, tgtOf)) {
+      for (const to of destinations(w, u, tgtOf, isValid)) {
         const action = moveAction(u.tiles, to);
         const next = reducer(at(w), action);
         if (next.error) continue;
-        if (seen.has(workingKey(next.working))) continue;
+        // Never back to a table that looks like one already seen: no step that seems to do nothing, no going round in circles.
+        const faces = tableFaces(next.working.table);
+        const key = `${faces}#${faceKey(next.working.rack)}`;
+        if (seen.has(key)) continue;
         const d = distance(next.working, tgtOf, target);
-        const invalid = next.working.table.filter((s) => !analyzeSet(s, state.rules).valid).length;
+        const invalid = next.working.table.reduce((n, x) => n + (isValid(x) ? 0 : 1), 0);
         // A lone table tile parked in an empty spot reads like busywork when rack tiles could start that set instead.
         const parked = to.zone === 'new' && u.src >= 0 && rackStillHas ? 1 : 0;
         const zone = to.zone === 'set' || to.zone === 'rack' ? 0 : to.zone === 'cell' ? 1 : 2;
@@ -358,47 +417,80 @@ export function planSteps(state: GameState, wanted: TileId[][], working: Working
         const landed = next.working.table.find((x) => x.includes(u.tiles[0])) ?? [];
         const own = landed.filter((x) => tgtOf.get(x) === u.tgt).length;
         const stray = landed.length - own;
-        const muddle = u.tgt >= 0 && stray > 0 && (stray >= own || !analyzeSet(landed, state.rules).valid) ? 1 : 0;
-        const rank = [d < d0 ? 0 : 1, muddle, d, home, invalid, parked, zone, u.tiles.length];
-        if (!best || lexLess(rank, best.rank)) best = { w: next.working, u, action, rank };
+        const muddle = u.tgt >= 0 && stray > 0 && (stray >= own || !isValid(landed)) ? 1 : 0;
+        // Reaching the target's look early (with the other copy of a tile) ends the plan: best of all.
+        const arrived = faces === goal ? 0 : 1;
+        const rank = [arrived, d < d0 ? 0 : 1, muddle, d, home, invalid, parked, zone, u.tiles.length];
+        if (!best || lexLess(rank, best.rank)) best = { w: next.working, u, action, rank, key };
       }
     }
     // Stuck, or wandering away from the target: use the plain plan.
-    if (!best || best.rank[2] > d0 + 1) return (stats && (stats.fallback = true), fallbackSteps(state, target, working));
+    if (!best || (best.rank[0] === 1 && best.rank[3] > d0 + 1)) return fallback();
     steps.push(describe(w, best.w, best.u, best.action));
-    seen.add(workingKey(best.w));
+    seen.add(best.key);
     w = best.w;
   }
-  nameTechniques(steps, state);
-  return steps;
+  return done();
 }
 
-/** One step per unfinished target set (all its tiles to an empty spot), then tiles back to the rack. Always works. */
-function fallbackSteps(state: GameState, target: TileId[][], working: Working): HintStep[] {
+/** The steps from `working` to `target` (see buildSteps). `stats.fallback` says whether the plain plan was used; `force` uses it (tests). */
+export function planSteps(state: GameState, target: TileId[][], working: Working = state.working, stats?: { fallback?: boolean; force?: boolean }): HintStep[] {
+  const built = buildSteps(state, target, working, stats?.force);
+  if (stats) stats.fallback = built.fallback;
+  return built.steps;
+}
+
+/**
+ * The plain plan: each target set not yet on the table is built from its
+ * sources, one source (the rack, or one table set) per step. Copies are chosen
+ * as it goes (a set that already looks right is kept, a tile from the table is
+ * used before its twin on the rack), so no step merely swaps two copies. A
+ * whole table set that belongs to it stays where it is and the rest join it;
+ * otherwise the first source starts it in an empty spot. Then tiles go back to
+ * the rack.
+ */
+function fallbackSteps(state: GameState, target: TileId[][], working: Working): { steps: HintStep[]; target: TileId[][] } {
   const at = (w: Working): GameState => ({ ...state, working: w, error: null, errorCode: null, errorParams: null, undo: undefined });
+  const startTable = new Set(state.table.flat());
   const steps: HintStep[] = [];
   let w = working;
-  const tgtOf = new Map<TileId, number>();
-  target.forEach((s, i) => s.forEach((t) => tgtOf.set(t, i)));
+  const locked = new Set<TileId>();
+  const apply = (u: Unit, to: DropTarget) => {
+    const action = moveAction(u.tiles, to);
+    const next = reducer(at(w), action);
+    if (next.error) throw new Error(`Hint step refused: ${next.error}`);
+    steps.push(describe(w, next.working, u, action));
+    w = next.working;
+  };
+  const srcOf = (t: TileId) => (w.rack.includes(t) ? -1 : w.table.findIndex((s) => s.includes(t)));
   target.forEach((n, i) => {
-    if (w.table.some((s) => setKey(s) === setKey(n))) return;
-    const tiles = ordered(n, state);
-    const action = moveAction(tiles, { zone: 'new' });
-    const next = reducer(at(w), action);
-    if (next.error) throw new Error(`Hint step refused: ${next.error}`);
-    const src = w.table.findIndex((s) => s.includes(tiles[0]));
-    steps.push(describe(w, next.working, { tiles, src, tgt: i }, action));
-    w = next.working;
+    const kept = w.table.find((s) => !s.some((t) => locked.has(t)) && faceKey(s) === faceKey(n));
+    if (kept) return void kept.forEach((t) => locked.add(t));
+    // Pick a copy of each face: start-table tiles first (they cannot go back to the rack), then other table tiles, then the rack.
+    const free = [...w.table.flat(), ...w.rack].filter((t) => !locked.has(t));
+    const rank = (t: TileId) => (startTable.has(t) ? 0 : w.rack.includes(t) ? 2 : 1);
+    const tiles = ordered(n, state).map((face) => {
+      const pick = free.filter((t) => tileKey(t) === tileKey(face)).sort((a, b) => rank(a) - rank(b) || (a === face ? -1 : b === face ? 1 : 0))[0];
+      free.splice(free.indexOf(pick), 1);
+      return pick;
+    });
+    tiles.forEach((t) => locked.add(t));
+    const groups = new Map<number, TileId[]>();
+    for (const t of tiles) groups.set(srcOf(t), [...(groups.get(srcOf(t)) ?? []), t]);
+    const anchorSrc = [...groups.keys()].find((k) => k >= 0 && w.table[k].length === groups.get(k)!.length);
+    let anchor: TileId | null = anchorSrc === undefined ? null : groups.get(anchorSrc)![0];
+    for (const [src, part] of groups) {
+      if (src === anchorSrc) continue;
+      const u = { tiles: part, src: srcOf(part[0]), tgt: i };
+      if (anchor === null) {
+        apply(u, { zone: 'new' });
+        anchor = part[0];
+      } else apply(u, { zone: 'set', set: w.table.findIndex((s) => s.includes(anchor!)) });
+    }
   });
-  for (const t of w.table.flat().filter((x) => !tgtOf.has(x))) {
-    const action = moveAction([t], { zone: 'rack' });
-    const next = reducer(at(w), action);
-    if (next.error) throw new Error(`Hint step refused: ${next.error}`);
-    steps.push(describe(w, next.working, { tiles: [t], src: w.table.findIndex((s) => s.includes(t)), tgt: -1 }, action));
-    w = next.working;
-  }
+  for (const t of w.table.flat().filter((x) => !locked.has(x))) apply({ tiles: [t], src: srcOf(t), tgt: -1 }, { zone: 'rack' });
   nameTechniques(steps, state);
-  return steps;
+  return { steps, target: w.table.map((s) => ordered(s, state)) };
 }
 
 /**
@@ -409,8 +501,7 @@ function fallbackSteps(state: GameState, target: TileId[][], working: Working): 
  */
 export function hintPlan(state: GameState, hint: Hint, working: Working = state.working): StepPlan {
   if (hint.kind !== 'play') return { kind: hint.kind };
-  const target = alignCopies(state, hintTarget(state, hint.move), working).map((s) => ordered(s, state));
-  const steps = planSteps(state, target, working);
+  const { steps, target } = buildSteps(state, hintTarget(state, hint.move), working);
   const melded = state.players[state.current].hasMelded;
   const start = new Set(state.table.map(setKey));
   const changed = target.filter((s) => !start.has(setKey(s)));
@@ -430,8 +521,52 @@ export function stepIndexFor(steps: readonly HintStep[], working: Pick<Working, 
   return -1;
 }
 
-/** Is the turn after every step one End turn accepts? (Tests and a guard in the UI.) */
+/** Is the turn after every step one End turn accepts? The UI shows no steps for a plan that fails this. */
 export function stepsEndOk(state: GameState, steps: readonly HintStep[]): boolean {
   const last = steps.length ? steps[steps.length - 1].after : state.working;
   return checkTurn(state, last).ok;
+}
+
+/** Longest stretch of steps one part of a hint shows. */
+export const PART_STEPS = 6;
+
+/**
+ * A long hint in parts a person can hold in their head: each part ends when a
+ * set of the target is finished (a visible sub-goal), and no part is longer
+ * than PART_STEPS. A hint of PART_STEPS steps or fewer is one part. Returns
+ * [start, end) step ranges.
+ */
+export function stepParts(steps: readonly HintStep[], target: readonly TileId[][]): [number, number][] {
+  if (steps.length <= PART_STEPS) return [[0, steps.length]];
+  const goal = new Map<string, number>();
+  for (const s of target) goal.set(faceKey(s), (goal.get(faceKey(s)) ?? 0) + 1);
+  const finished = (table: readonly TileId[][]) => {
+    const left = new Map(goal);
+    let n = 0;
+    for (const s of table) {
+      const k = faceKey(s);
+      const c = left.get(k) ?? 0;
+      if (c > 0) {
+        left.set(k, c - 1);
+        n++;
+      }
+    }
+    return n;
+  };
+  const parts: [number, number][] = [];
+  let start = 0;
+  steps.forEach((s, i) => {
+    const len = i + 1 - start;
+    const madeOne = finished(s.after.table) > finished(s.before.table);
+    if (i === steps.length - 1 || (madeOne && len >= 2) || len >= PART_STEPS) {
+      parts.push([start, i + 1]);
+      start = i + 1;
+    }
+  });
+  // A last part of one step joins the one before when that stays within the limit.
+  if (parts.length > 1) {
+    const [a, b] = [parts[parts.length - 2], parts[parts.length - 1]];
+    if (b[1] - b[0] === 1 && b[1] - a[0] <= PART_STEPS) parts.splice(-2, 2, [a[0], b[1]]);
+  }
+  return parts;
 }

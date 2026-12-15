@@ -1,5 +1,6 @@
 import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { type GameState, type Hint, type HintMove, type HintStep, type StepPlan, type TileId, type Working, hintPlan, layoutKey, sameArrangement, stepIndexFor } from '../engine/index.ts';
+import { type GameState, type Hint, type HintMove, type HintStep, type StepPlanPlay, type TileId, type Working, layoutKey, sameLayout, stepIndexFor, stepParts } from '../engine/index.ts';
+import { planStepsLater } from './hintPlanner.ts';
 import { announce } from './announce.ts';
 import { type BoardGuide, BoardContext } from './Board.tsx';
 import { finalText, stepText, techniqueName } from './hintWords.ts';
@@ -77,145 +78,221 @@ export function CoachPanel({ title, children, actions, testid, tone = 'info', da
 
 
 /** What the Board marks for one step: the tiles to pick up, and the set, empty cells or rack they go to. */
-export function stepGuide(step: HintStep, working: Working | null, live: boolean): BoardGuide {
+export function stepGuide(step: HintStep, live: boolean): BoardGuide {
   const g: BoardGuide = { tiles: [], sets: [], pick: step.tiles };
   if (step.to.kind === 'rack') return { ...g, dropRack: true };
   if (step.to.kind === 'set') return { ...g, drop: step.to.set };
-  // A new set: the cells it will take, while the table is where this step starts from.
-  if (!live || !working) return g;
+  // A new set: the cells it will take. Only for the step the table is at, whose layout is the live one.
+  if (!live) return g;
   const i = step.after.table.findIndex((s) => s.includes(step.tiles[0]));
   const p = step.after.pos[i];
   return p ? { ...g, dropCells: step.after.table[i].map((_, k) => ({ r: p.r, c: p.c + k })) } : g;
 }
+
+type Steps =
+  | { status: 'working' }
+  | { status: 'failed' }
+  | { status: 'none'; kind: 'draw' | 'pass' }
+  /** `done`: steps finished before the plan was last rebuilt from the live table (kept so the numbering carries on). */
+  | { status: 'ready'; plan: StepPlanPlay; done: HintStep[] };
 
 /**
  * The hint as steps. `base` is the player's game at the start of the turn as
  * they can see it (their rack, the committed table); the steps start from the
  * table and rack shown now (the Board's, which is the practice sketch while
  * practising) and follow the player: doing a step by hand moves on to the next.
+ * Whenever the table is at a step but not exactly as planned (the other copy of
+ * a tile was used, or a set sits elsewhere), the rest of the steps are worked
+ * out again from the live table, so the marks always sit on the tiles that are
+ * there. Steps are worked out off the main thread (hintPlanner). A long hint
+ * comes in parts of at most PART_STEPS steps, each finishing a set.
  */
 export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState; onClose: () => void }) {
   const { t, lang } = useI18n();
   const board = useContext(BoardContext);
   const working = board?.working ?? null;
   const rules = base.rules;
-  const make = (w: Working | null): StepPlan | null => {
-    try {
-      return hintPlan(base, hint, w ?? base.working);
-    } catch {
-      return null;
-    }
-  };
-  const [plan, setPlan] = useState<StepPlan | null>(() => make(working));
+  const [state, setState] = useState<Steps>({ status: 'working' });
   const [viewing, setViewing] = useState<number | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const steps = plan?.kind === 'play' ? plan.steps : [];
-  const live = plan?.kind === 'play' && working ? stepIndexFor(steps, working, plan.target) : 0;
-  const lastLive = useRef(Math.max(0, live));
+  const [partsOpen, setPartsOpen] = useState(1);
+  const asked = useRef(0);
+  /** Work the steps out from `from`; `done` are the steps already behind the player. */
+  const plan = (from: Working | null, done: HintStep[]) => {
+    const id = ++asked.current;
+    planStepsLater(base, hint, from ?? base.working).then(
+      (p) => id === asked.current && setState(p.kind === 'play' ? { status: 'ready', plan: p, done } : { status: 'none', kind: p.kind }),
+      () => id === asked.current && setState({ status: 'failed' }),
+    );
+  };
+  useEffect(() => {
+    plan(working, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ready = state.status === 'ready' ? state : null;
+  const steps = useMemo(() => (ready ? [...ready.done, ...ready.plan.steps] : []), [ready]);
+  const total = steps.length;
+  const offset = ready?.done.length ?? 0;
+  const liveNew = ready && working ? stepIndexFor(ready.plan.steps, working, ready.plan.target) : 0;
+  const live = ready ? (liveNew < 0 ? -1 : offset + liveNew) : 0;
+  const lastLive = useRef(0);
   if (live >= 0) lastLive.current = live;
-  const off = plan?.kind === 'play' && live < 0;
+  const offPlan = !!ready && liveNew < 0;
+  /*
+   * Off the steps: maybe the player did one of them in another order, or made the same progress another way. The
+   * rest is worked out from the table as it is; if that is shorter than what was left, carry on quietly with it.
+   * Only a move that did not bring the table closer gets the "different move" note.
+   */
+  const [checked, setChecked] = useState('');
+  const tableKey = working ? layoutKey(working) + working.rack.join() : '';
+  const off = offPlan && checked === tableKey;
+  useEffect(() => {
+    if (!ready || !offPlan || !working || checked === tableKey) return;
+    const left = total - lastLive.current;
+    const id = ++asked.current;
+    planStepsLater(base, hint, working).then(
+      (p) => {
+        if (id !== asked.current) return;
+        if (p.kind === 'play' && p.steps.length < left) setState({ status: 'ready', plan: p, done: steps.slice(0, Math.max(0, total - p.steps.length)) });
+        else setChecked(tableKey);
+      },
+      () => id === asked.current && setChecked(tableKey),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, offPlan, tableKey]);
+  // At a step, but not exactly as planned (another copy, another place): plan the rest again from the live table.
+  const exact = !!ready && !!working && (liveNew >= ready.plan.steps.length || (liveNew >= 0 && sameLayout(ready.plan.steps[liveNew].before, working)));
+  const rebinding = useRef('');
+  useEffect(() => {
+    if (!ready || offPlan || exact || !working) return;
+    const key = layoutKey(working) + working.rack.join();
+    if (rebinding.current === key) return;
+    rebinding.current = key;
+    plan(working, steps.slice(0, live));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, offPlan, exact, working]);
+
+  const parts = useMemo(() => (ready ? stepParts(steps, ready.plan.target) : [[0, 0] as [number, number]]), [ready, steps]);
+  const partOf = (i: number) => Math.max(0, parts.findIndex(([a, b]) => i >= a && i < b));
   // Doing a step (by hand or for you) moves the view to the step that is next.
   useEffect(() => setViewing(null), [live]);
-  const shown = Math.min(viewing ?? lastLive.current, steps.length);
-  const total = steps.length;
-  const done = plan?.kind === 'play' && shown === total;
-  const step = plan?.kind === 'play' && !done ? steps[shown] : null;
-
+  const at = lastLive.current;
+  // The player finished a part: it says so and waits for "Next part" before showing more.
+  const partEnd = parts.findIndex(([, b]) => b === at);
+  const partDone = !!ready && at < total && partEnd >= 0 && partEnd + 1 >= partsOpen && viewing === null;
+  const shown = Math.min(viewing ?? at, total);
+  const done = !!ready && shown === total;
+  const step = ready && !done && !partDone ? steps[shown] : null;
+  const shownPart = partOf(Math.min(shown, total - 1));
   const words = step ? stepText(step, t, rules, lang) : null;
-  const final = plan?.kind === 'play' ? finalText(plan, t, rules, lang) : '';
+  const final = ready ? finalText(ready.plan, t, rules, lang) : '';
 
-  // Point at the step's tiles and target (or Draw, or End turn once done); nothing while the table is off the steps.
+  // Point at the step's tiles and target (Draw, or End turn once done); nothing while working or off the steps.
   useEffect(() => {
     if (!board) return;
-    if (!plan) board.setGuide(null);
-    else if (plan.kind !== 'play') board.setGuide({ tiles: [], sets: [], draw: true });
-    else if (off) board.setGuide(null);
+    if (state.status === 'none') board.setGuide({ tiles: [], sets: [], draw: true });
+    else if (state.status === 'failed' && hint.kind === 'play') board.setGuide({ tiles: hint.move.tiles, sets: [] });
+    else if (!ready || off || !exact) board.setGuide(null);
     else if (done) board.setGuide({ tiles: [], sets: [], end: live === total });
-    else if (step) board.setGuide(stepGuide(step, working, shown === live));
+    else if (step && shown >= live) board.setGuide(stepGuide(step, shown === live));
+    else board.setGuide(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan, shown, live, off, done, working]);
+  }, [state, shown, live, off, exact, done, partDone]);
   useEffect(() => () => board?.setGuide(null), [board?.setGuide]);
 
   // Each step is read out as it comes up (screen readers get the same steps, in order).
   const said = useRef('');
   useEffect(() => {
-    let text: string;
-    if (!plan) return;
-    if (plan.kind !== 'play') text = t('say.hint', { text: t(plan.kind === 'draw' ? 'hint.draw' : 'hint.pass') });
+    let text: string | null = null;
+    if (state.status === 'none') text = t('say.hint', { text: t(state.kind === 'draw' ? 'hint.draw' : 'hint.pass') });
+    else if (state.status === 'failed') text = t('say.hint', { text: t('hint.noSteps') });
     else if (off) text = t('say.hintOff', { text: t('hint.off') });
+    else if (!ready || !exact) return;
     else if (done) text = t('say.hint', { text: live === total ? `${t('hint.done')} ${final}` : final });
-    else text = t('say.hintStep', { n: shown + 1, count: total, text: [`${techniqueName(step!, t, rules)}.`, words!.text, words!.result, words!.leaves].filter(Boolean).join(' ') });
-    if (text === said.current) return;
+    else if (partDone) text = t('say.hint', { text: t('hint.partDone', { p: partEnd + 1, parts: parts.length }) });
+    else if (step && words) text = t('say.hintStep', { n: shown + 1, count: total, text: [techniqueName(step, t, rules), words.text, words.result, words.leaves].filter(Boolean).join(' ') });
+    if (!text || text === said.current) return;
     said.current = text;
     announce(text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan, shown, off, done, lang]);
+  }, [state, shown, off, exact, done, partDone, lang]);
 
   const recompute = () => {
-    setPlan(make(working));
     setViewing(null);
+    plan(working, []);
   };
-  /**
-   * Do the step on screen now, with the move animation. When the tiles sit in the same sets but elsewhere on the
-   * table than the steps expect (the player moved them there by hand), the same move is worked out for where they
-   * are; the list of steps stays as it is unless that move turns out different.
-   */
+  /** Do the step on screen now, with the move animation (the table is exactly at it: see the rebinding above). */
   const doStep = () => {
-    if (!board || plan?.kind !== 'play' || shown !== live || live >= total || !working) return;
-    const s = steps[live];
-    if (layoutKey(s.before) === layoutKey(working) && s.before.rack.join() === working.rack.join()) return board.perform(s.action, s.tiles);
-    const again = make(working);
-    if (!again || again.kind !== 'play' || !again.steps.length) return;
-    const first = again.steps[0];
-    if (!sameArrangement(first.after, s.after)) setPlan(again);
-    board.perform(first.action, first.tiles);
+    if (!board || !ready || !exact || shown !== live || live >= total) return;
+    const s = ready.plan.steps[liveNew];
+    board.perform(s.action, s.tiles);
   };
 
+  const counter =
+    ready && total > 0
+      ? parts.length > 1
+        ? t('hint.partStepOf', { p: shownPart + 1, parts: parts.length, n: Math.min(shown, total - 1) - parts[shownPart][0] + 1, count: parts[shownPart][1] - parts[shownPart][0] })
+        : t('hint.stepOf', { n: Math.min(shown + 1, total), count: total })
+      : null;
   const title = (
     <>
       <Icon name="bulb" /> {t('hint.title')}
-      {plan?.kind === 'play' && total > 0 && (
+      {counter && !done && (
         <span className="hint-step-of" data-testid="hint-step-of">
-          {t('hint.stepOf', { n: Math.min(shown + 1, total), count: total })}
+          {counter}
         </span>
       )}
     </>
   );
+  const close = (
+    <button className="ghost-btn tiny" onClick={onClose} data-testid="hint-close">
+      {t('hint.hide')}
+    </button>
+  );
 
-  if (!plan || plan.kind !== 'play') {
-    // No move: one plain sentence and a single step, draw (or pass).
-    const kind = plan?.kind ?? 'draw';
+  if (state.status === 'working')
     return (
-      <CoachPanel
-        testid="hint-card"
-        title={title}
-        actions={
-          <button className="ghost-btn tiny" onClick={onClose} data-testid="hint-close">
-            {t('hint.hide')}
-          </button>
-        }
-      >
-        <p className="coach-text" data-testid="hint-text" data-kind={kind}>
-          {t(kind === 'pass' ? 'hint.pass' : 'hint.draw')}
+      <CoachPanel testid="hint-card" title={title} actions={close} data={{ 'data-status': 'working' }}>
+        <p className="coach-text" data-testid="hint-text" data-kind="working" aria-busy="true">
+          {t('hint.working')}
         </p>
       </CoachPanel>
     );
-  }
+  if (state.status === 'none')
+    // No move: one plain sentence, draw (or pass).
+    return (
+      <CoachPanel testid="hint-card" title={title} actions={close}>
+        <p className="coach-text" data-testid="hint-text" data-kind={state.kind}>
+          {t(state.kind === 'pass' ? 'hint.pass' : 'hint.draw')}
+        </p>
+      </CoachPanel>
+    );
+  if (state.status === 'failed' || !ready)
+    // The steps could not be worked out: the move itself, as the finished sets (rack tiles marked and glowing).
+    return (
+      <CoachPanel testid="hint-card" title={title} actions={close} data={{ 'data-status': 'failed' }}>
+        <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique="no-steps">
+          {t('hint.noSteps')}
+        </p>
+        {hint.kind === 'play' && <MoveSets move={hint.move} />}
+      </CoachPanel>
+    );
 
-  const canDo = !!board?.canAct && !off && shown === live && live < total;
+  const partEndIdx = parts[shownPart][1];
+  const nextLocked = shownPart + 1 < parts.length && shown + 1 >= partEndIdx && shownPart + 1 >= partsOpen && shown < total;
+  const canDo = !!board?.canAct && exact && !off && shown === live && live < total && !partDone;
   return (
     <CoachPanel
       testid="hint-card"
       title={title}
-      data={{ 'data-step': shown, 'data-live': live, 'data-count': total, 'data-off': off ? 'true' : undefined }}
+      data={{ 'data-status': exact || off ? 'ready' : 'working', 'data-step': shown, 'data-live': live, 'data-count': total, 'data-off': off ? 'true' : undefined, 'data-parts': parts.length, 'data-part': shownPart, 'data-part-done': partDone ? 'true' : undefined }}
       actions={
         <>
           <button className="ghost-btn tiny" onClick={() => setShowAll((x) => !x)} aria-expanded={showAll} data-testid="hint-all">
             {t(showAll ? 'hint.oneStep' : 'hint.allSteps')}
           </button>
-          <button className="ghost-btn tiny" onClick={onClose} data-testid="hint-close">
-            {t('hint.hide')}
-          </button>
+          {close}
         </>
       }
     >
@@ -227,17 +304,36 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
           </button>
         </div>
       )}
-      {step && words ? (
+      {partDone ? (
         <div className="hint-step" data-testid="hint-step">
-          <span className="hint-tech" data-testid="hint-tech" data-technique={step.technique}>
-            {techniqueName(step, t, rules)}
-          </span>
-          <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique={step.technique}>
+          <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique="part-done">
+            {t('hint.partDone', { p: partEnd + 1, parts: parts.length })}
+          </p>
+          <button
+            className="primary tiny"
+            onClick={() => {
+              setPartsOpen(partEnd + 2);
+              setViewing(null);
+            }}
+            data-testid="hint-next-part"
+          >
+            {t('hint.nextPart')}
+          </button>
+        </div>
+      ) : step && words ? (
+        <div className="hint-step" data-testid="hint-step">
+          {techniqueName(step, t, rules) && (
+            <span className="hint-tech" data-testid="hint-tech" data-technique={step.technique}>
+              {techniqueName(step, t, rules)}
+            </span>
+          )}
+          <p className="coach-text" data-testid="hint-text" data-kind="play" data-technique={step.technique} title={words.text}>
             {words.text}
           </p>
           <StepVisual step={step} />
           {(words.result || words.leaves) && <p className="coach-note">{[words.result, words.leaves].filter(Boolean).join(' ')}</p>}
           {!off && shown > live && live >= 0 && <p className="coach-note">{t('hint.ahead', { n: live + 1 })}</p>}
+          {!exact && !off && <p className="coach-note">{t('hint.working')}</p>}
         </div>
       ) : (
         <div className="hint-step" data-testid="hint-step">
@@ -245,26 +341,31 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
             {live === total ? `${t('hint.done')} ` : ''}
             {final}
           </p>
-          <MoveSets move={{ tiles: plan.played, sets: plan.changed, from: [] }} />
+          <MoveSets move={{ tiles: ready.plan.played, sets: ready.plan.changed, from: [] }} />
         </div>
       )}
-      <div className="hint-nav">
-        <button className="ghost-btn tiny" onClick={() => setViewing(Math.max(0, shown - 1))} disabled={shown === 0} data-testid="hint-back">
-          {t('hint.back')}
-        </button>
-        <button className="ghost-btn tiny" onClick={() => setViewing(Math.min(total, shown + 1))} disabled={shown >= total} data-testid="hint-next">
-          {t('hint.next')}
-        </button>
-        {!done && (
-          <button className="primary tiny" onClick={doStep} disabled={!canDo} data-testid="hint-do">
-            {t('hint.doStep')}
+      {!partDone && (
+        <div className="hint-nav">
+          <button className="ghost-btn tiny" onClick={() => setViewing(Math.max(0, shown - 1))} disabled={shown === 0} data-testid="hint-back">
+            {t('hint.back')}
           </button>
-        )}
-      </div>
+          <button className="ghost-btn tiny" onClick={() => setViewing(Math.min(total, shown + 1))} disabled={shown >= total || nextLocked} data-testid="hint-next">
+            {t('hint.next')}
+          </button>
+          {!done && (
+            <button className="primary tiny" onClick={doStep} disabled={!canDo} data-testid="hint-do">
+              {t('hint.doStep')}
+            </button>
+          )}
+        </div>
+      )}
       {showAll && (
         <ol className="hint-list" data-testid="hint-list" aria-label={t('hint.listLabel')}>
           {steps.map((s, i) => {
+            // Only the parts opened so far are listed.
+            if (partOf(i) >= partsOpen && parts.length > 1) return null;
             const w = stepText(s, t, rules, lang);
+            const name = techniqueName(s, t, rules);
             return (
               <li key={i} aria-current={i === shown ? 'step' : undefined} className={i < live || live === total ? 'done' : ''}>
                 <button className="link-btn" onClick={() => setViewing(i)} data-testid={`hint-list-${i}`}>
@@ -272,20 +373,30 @@ export function HintSteps({ hint, base, onClose }: { hint: Hint; base: GameState
                     {i < live || live === total ? '✓' : `${i + 1}.`}
                   </span>
                   <span>
-                    <b>{techniqueName(s, t, rules)}</b> {w.text}
+                    {name && <b>{name} </b>}
+                    {w.text}
                   </span>
                 </button>
               </li>
             );
           })}
-          <li aria-current={done ? 'step' : undefined} className="final">
-            <button className="link-btn" onClick={() => setViewing(total)} data-testid="hint-list-final">
+          {parts.length > 1 && partsOpen < parts.length ? (
+            <li className="later" data-testid="hint-list-later">
               <span className="hint-list-n" aria-hidden>
-                ★
+                …
               </span>
-              <span>{final}</span>
-            </button>
-          </li>
+              <span>{t('hint.laterParts', { count: total - parts[partsOpen - 1][1] })}</span>
+            </li>
+          ) : (
+            <li aria-current={done ? 'step' : undefined} className="final">
+              <button className="link-btn" onClick={() => setViewing(total)} data-testid="hint-list-final">
+                <span className="hint-list-n" aria-hidden>
+                  ★
+                </span>
+                <span>{final}</span>
+              </button>
+            </li>
+          )}
         </ol>
       )}
     </CoachPanel>

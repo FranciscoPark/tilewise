@@ -2,7 +2,7 @@ import { type RuleSet, STANDARD_RULES, handSizeFor } from './rules.ts';
 import { type RandomSource, randomBelow, randomHex, seededSource, shuffle } from './rng.ts';
 import { type Cell, type TableLayout, appendToSet, arrangeTable, compactLayout, findTile, inGrid, isGapCell, layoutIssue, moveSet, placeBlock, placeNewBlock, placeNewSet, placeTile, removeTile } from './layout.ts';
 import { type SetIssueCode, analyzeSet } from './sets.ts';
-import { type TileId, createTileSet, rackTotal, sortRack, tileInfo } from './tiles.ts';
+import { type TileId, createTileSet, rackTotal, setKey, sortRack, tileInfo } from './tiles.ts';
 
 /*
  * Pure, serialisable game state plus a reducer. Nothing here touches the DOM,
@@ -319,7 +319,6 @@ export function createGame(opts: NewGameOptions): GameState {
 /* Turn validation                                                     */
 /* ------------------------------------------------------------------ */
 
-const setKey = (set: readonly TileId[]) => [...set].sort().join(',');
 
 export interface SetIssue {
   /** Index into the working table. */

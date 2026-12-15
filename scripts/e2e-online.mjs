@@ -358,7 +358,8 @@ async function hintsSection() {
   async function useHint(n, { shot } = {}) {
     await waitMyTurn(page, 30000);
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="rack"] [data-guide="pick"], [data-testid="hint-text"][data-kind="draw"]', { timeout: 5000 }).catch(() => {});
     await page.waitForFunction((n) => Number(document.querySelector('[data-testid="hints-left"]')?.dataset.left) === 2 - n, n, { timeout: 10000 });
     const kind = await page.getAttribute('[data-testid="hint-text"]', 'data-kind');
     const glowing = await page.$$eval('[data-testid="rack"] [data-guide="pick"] [data-tile]', (e) => e.map((x) => x.dataset.tile));
@@ -371,7 +372,7 @@ async function hintsSection() {
     // Asking again on the same turn shows the same hint without using another one.
     await page.click('[data-testid="hint-close"]');
     await page.click('[data-testid="hint"]');
-    await page.waitForSelector('[data-testid="hint-card"]');
+    await page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])');
     check((await left()) === 2 - n, `${L}: hiding and showing hint ${n} again on the same turn uses no hint (${await left()} left)`);
     const turn = await turnOf(page);
     await page.click('[data-testid="draw"]');
@@ -1809,7 +1810,7 @@ async function themesSection() {
   check(held === 'select' && heldVibes === 1, `${L}: a touch long-press on Uma's rack starts a multi-selection while she is online, with its tick (${held}, ${heldVibes} vibration)`);
   await uma.page.keyboard.press('Escape');
   await uma.page.tap('[data-testid="hint"]');
-  await uma.page.waitForSelector('[data-testid="hint-text"]');
+  await uma.page.waitForSelector('[data-testid="hint-text"]:not([data-kind="working"])');
   await uma.page.tap('[data-testid="practice-toggle"]');
   await tia.page.click('[data-testid="react"]');
   await tia.page.click('[data-testid="react-nice"]');
@@ -2014,7 +2015,7 @@ async function reconnectChecks() {
     // On the laptop, a hint first: it has to come through the drop with the turn.
     if (round === 0) {
       await mover.page.click('[data-testid="hint"]');
-      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 10000 });
+      await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 10000 });
       await mover.page.click('[data-testid="hint-close"]');
     }
     const leftBefore = await hintsLeft();
@@ -2050,7 +2051,7 @@ async function reconnectChecks() {
     if (round === 0) {
       // This turn's hint was already counted: showing it again is free, and it is the same one.
       await mover.page.click('[data-testid="hint"]');
-      await mover.page.waitForSelector('[data-testid="hint-card"]', { timeout: 5000 });
+      await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 5000 });
     }
     check(leftAfter === leftBefore && (round === 1 || leftAfter === 2) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
     if (round === 0) await mover.page.click('[data-testid="hint-close"]');

@@ -46,7 +46,7 @@ describe('hint wording', () => {
     const run = [3, 4, 5, 6, 7].map((n) => tc('teal', n));
     expect(say('en', [tc('teal', 8)], [run], [run.slice(0, 3), [6, 7, 8].map((n) => tc('teal', n))])).toEqual([
       'Split a run | Split the teal 3-4-5-6-7 run after the 5: move the teal 6-7 to an empty spot. | So far: the teal 6-7. A later step finishes this set. | Left behind: the teal 3-4-5 run.',
-      'Extend a run | Take your teal 8 from the rack and add it to the teal 6-7. | That makes the teal 6-7-8 run.',
+      'Take your teal 8 from the rack and add it to the teal 6-7. | That makes the teal 6-7-8 run.',
     ]);
     expect(say('en', [tc('coral', 5), tc('teal', 9), tc('teal', 10)], [[tc('coral', 4), 'J.1', tc('coral', 6)]], [[4, 5, 6].map((n) => tc('coral', n)), [tc('teal', 9), tc('teal', 10), 'J.1']])).toEqual([
       'Free a joker by replacing it | Take your coral 5 from the rack and add it to the coral 4-joker-6 run. The joker there is now free to use somewhere else. | That makes the coral 4-5-6-joker run.',
@@ -62,7 +62,7 @@ describe('hint wording', () => {
     const run = [3, 4, 5, 6, 7].map((n) => tc('teal', n));
     expect(say('ko', [tc('teal', 8)], [run], [run.slice(0, 3), [6, 7, 8].map((n) => tc('teal', n))])).toEqual([
       '런 나누기 | 청록 3-4-5-6-7 런을 5 뒤에서 나눕니다. 청록 6-7을 빈 곳으로 옮깁니다. | 지금은 청록 6-7입니다. 이 세트는 다음 단계에서 마저 완성합니다. | 남는 세트: 청록 3-4-5 런.',
-      '런 늘리기 | 랙에서 내 청록 8을 꺼내 청록 6-7에 이어 붙입니다. | 이제 청록 6-7-8 런이 됩니다.',
+      '랙에서 내 청록 8을 꺼내 청록 6-7에 이어 붙입니다. | 이제 청록 6-7-8 런이 됩니다.',
     ]);
     expect(say('ko', [tc('coral', 5), tc('teal', 9), tc('teal', 10)], [[tc('coral', 4), 'J.1', tc('coral', 6)]], [[4, 5, 6].map((n) => tc('coral', n)), [tc('teal', 9), tc('teal', 10), 'J.1']])).toEqual([
       '조커 대신 넣어 빼내기 | 랙에서 내 산호 5를 꺼내 산호 4-조커-6 런에 붙입니다. 이제 거기 있던 조커를 다른 곳에 쓸 수 있습니다. | 이제 산호 4-5-6-조커 런이 됩니다.',
