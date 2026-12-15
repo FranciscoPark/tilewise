@@ -24,6 +24,7 @@ import {
 import { type PublicGame, localState } from '../net/protocol.ts';
 import { type MessageKey, type T, hasKey, isDefaultName, useI18n } from './i18n.ts';
 import { LanguageSwitch } from './Home.tsx';
+import { SideScene, Snowfall } from './Seasonal.tsx';
 import { Popover } from './Menu.tsx';
 import { useFocusTrap } from './focusTrap.ts';
 import { Tile } from './Tile.tsx';
@@ -1421,6 +1422,7 @@ export function Board(props: BoardProps) {
         <>
           <aside className="players" data-testid="players" aria-label={t('game.players')}>
             {opponents.map(card)}
+            <SideScene />
           </aside>
           {!watching && <div className="me-slot">{card(mySeat)}</div>}
         </>
@@ -1443,6 +1445,7 @@ export function Board(props: BoardProps) {
         data-autoscroll
         aria-label={practice ? `${t('game.table')}, ${t('practice.tag')}` : t('game.table')}
       >
+        <Snowfall where="table" />
         {liveChanged && <LiveTag name={view.players[view.current].name} t={t} />}
         <div
           className={`table-grid ${editable ? 'editing' : ''} ${ghost ? 'dragging' : ''} ${glide && !ghost ? 'glide' : ''}`}

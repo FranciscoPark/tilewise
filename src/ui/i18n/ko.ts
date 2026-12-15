@@ -343,6 +343,10 @@ export const ko: Record<keyof typeof en, string> = {
   'theme.daylight': '한낮',
   'theme.midnight': '한밤',
   'theme.sorbet': '셔벗',
+  'theme.snow': '첫눈',
+  'theme.holly': '호랑가시',
+  'theme.snowfall': '눈 내리기',
+  'theme.snowfallReduced': '움직임 줄이기가 켜져 있으면 눈이 내리지 않아요.',
 
   /* ---- 컴퓨터 실력 ---- */
   'level.beginner': '입문',

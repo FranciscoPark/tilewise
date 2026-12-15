@@ -11,6 +11,7 @@ import { createServer as createNetServer, connect as connectNet } from 'node:net
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { ONLINE_HINTS } from '../src/engine/hint.ts';
 
 const PORT = Number(process.env.E2E_PORT) || 5188;
 const BASE = `http://localhost:${PORT}`;
@@ -58,14 +59,25 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const fastThink = () => {
     window.__TILEWISE_THINK_SCALE__ = 0.15;
   };
+  // A browser with no stored theme gets a random seasonal one; these checks expect Classic unless they pick one.
+  // The pin only fills an empty slot, so a theme picked during a check still sticks.
+  const pinClassic = () => {
+    try {
+      if (!localStorage.getItem('tilewise.theme')) localStorage.setItem('tilewise.theme', 'classic');
+    } catch {
+      /* about:blank has no storage */
+    }
+  };
   browser.newContext = async (o = {}) => {
     const ctx = await newContext({ locale: 'en-US', ...o });
     await ctx.addInitScript(fastThink);
+    await ctx.addInitScript(pinClassic);
     return ctx;
   };
   browser.newPage = async (o = {}) => {
     const page = await newPage({ locale: 'en-US', ...o });
     await page.addInitScript(fastThink);
+    await page.addInitScript(pinClassic);
     return page;
   };
 }
@@ -1687,7 +1699,7 @@ async function themesSection() {
 
   // ---- A spectator, in every theme: the Watch or PIN choice, the spectator's table and the reaction popover (a
   // player's too) at 1440, 390 and 320. Text 4.5:1; control edges, icons and focus rings 3:1; nothing off screen.
-  const THEME_IDS = ['classic', 'daylight', 'midnight', 'sorbet'];
+  const THEME_IDS = ['classic', 'daylight', 'midnight', 'sorbet', 'snow', 'holly'];
   const SIZES = [
     [1440, 900],
     [390, 844],
@@ -1853,7 +1865,7 @@ async function themesSection() {
   await vic.ctx.close();
 
   // Nothing about the theme travels: not in what either player sends, not in what they receive.
-  const themeWords = /theme|classic|daylight|midnight|sorbet/i;
+  const themeWords = /theme|classic|daylight|midnight|sorbet|snow|holly/i;
   const leaked = [...sent, ...tia.frames, ...uma.frames].filter((f) => themeWords.test(f));
   check(sent.length > 3 && leaked.length === 0, `${L}: no theme in any of the ${sent.length} frames sent or ${tia.frames.length + uma.frames.length} received (${leaked.slice(0, 2).join(' | ')})`);
   check(tia.errors.length === 0 && uma.errors.length === 0, `${L}: no page errors ${[...tia.errors, ...uma.errors].join(' | ')}`);
@@ -2053,7 +2065,7 @@ async function reconnectChecks() {
       await mover.page.click('[data-testid="hint"]');
       await mover.page.waitForSelector('[data-testid="hint-card"]:not([data-status="working"])', { timeout: 5000 });
     }
-    check(leftAfter === leftBefore && (round === 1 || leftAfter === 2) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
+    check(leftAfter === leftBefore && (round === 1 || leftAfter === ONLINE_HINTS - 1) && hintEnabled && (await hintsLeft()) === leftBefore, `${mover.name}: the hint count comes through the drop (${leftBefore} -> ${leftAfter} left) and the Hint button works again`);
     if (round === 0) await mover.page.click('[data-testid="hint-close"]');
     check(mine.includes(staged) && !rack.includes(staged) && JSON.stringify(mine) === JSON.stringify(theirs), `${mover.name}: the staged tile ${staged} is still on the table, not on the rack, and both players see the same table`);
     // Take it back and pass.

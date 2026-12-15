@@ -1,6 +1,7 @@
 import { A11yMenu } from './Accessibility.tsx';
 import { LANGS, useI18n } from './i18n.ts';
 import { Icon } from './Icon.tsx';
+import { HomeScenes, Snowfall } from './Seasonal.tsx';
 import { SoundToggle } from './SoundToggle.tsx';
 import { ThemeMenu } from './ThemePicker.tsx';
 import { Tile } from './Tile.tsx';
@@ -39,6 +40,7 @@ export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; on
   const { t } = useI18n();
   return (
     <main className="setup" data-testid="home">
+      <Snowfall where="page" />
       <div className="home-panel">
         <div className="home-prefs">
           <LanguageSwitch compact />
@@ -68,6 +70,7 @@ export function Home({ onSolo, onFriends, onTutorial }: { onSolo: () => void; on
           <span className="tutorial-entry-title">{t('home.tutorial')}</span>
           <span className="tutorial-entry-desc">{t('home.tutorialDesc')}</span>
         </button>
+        <HomeScenes />
       </div>
     </main>
   );

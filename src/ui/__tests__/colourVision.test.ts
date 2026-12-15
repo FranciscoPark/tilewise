@@ -9,7 +9,7 @@ import { colour, deltaE, parseThemeSheet } from '../themeTokens.ts';
 
 const CSS = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const sheet = parseThemeSheet(CSS);
-const THEMES = ['classic', 'daylight', 'midnight', 'sorbet'];
+const THEMES = ['classic', 'daylight', 'midnight', 'sorbet', 'snow', 'holly'];
 
 describe('colour-vision simulation', () => {
   it('leaves greys alone and pulls red and green together for red-green deficiencies', () => {
@@ -35,7 +35,8 @@ describe('colour-vision simulation', () => {
     // With typical colour vision every theme keeps its four tile colours apart.
     expect(report.filter((p) => p.vision === 'typical')).toEqual([]);
     // The known pairs: coral and amber under red-green deficiencies. Pinned, so a theme change that adds or removes one
-    // shows up here. (Classic's numbers were darkened to 4.5:1; coral sits darker than amber so the pair stays as far
+    // shows up here. First Snow and Holly add none: their reds are the darkest ink and their golds the lightest that still
+    // reach 4.5:1, so every pair stays at deltaE 20 or more by lightness (see the next check). (Classic's numbers were darkened to 4.5:1; coral sits darker than amber so the pair stays as far
     // apart for deuteranopia as before, deltaE 8.4 against 8.3.)
     expect(report.map((p) => `${p.theme} ${p.vision} ${p.pair.join('/')}`)).toEqual([
       'classic deuteranopia coral/amber',
@@ -45,6 +46,14 @@ describe('colour-vision simulation', () => {
       'sorbet deuteranopia coral/amber',
     ]);
     expect(report.find((p) => p.theme === 'classic' && p.vision === 'deuteranopia')!.deltaE).toBeGreaterThanOrEqual(8);
+    // The Christmas themes' weakest pairs, with the margin they have (First Snow's red and gold only just clear 20).
+    const weakest = (theme: string, vision: (typeof DEFICIENCIES)[number]) => {
+      const ink = (c: string) => simulate(colour(sheet, theme, `--c-${c}`), vision);
+      return Math.min(...TILE_COLOURS.flatMap((a, i) => TILE_COLOURS.slice(i + 1).map((b) => deltaE(ink(a), ink(b)))));
+    };
+    expect(weakest('snow', 'deuteranopia')).toBeGreaterThanOrEqual(20);
+    expect(weakest('holly', 'protanopia')).toBeGreaterThanOrEqual(22);
+    expect(weakest('holly', 'deuteranopia')).toBeGreaterThanOrEqual(22);
     // Classic's tile inks, darkened from the shipped 13,138,140 / 224,83,47 / 185,128,10 (plum unchanged).
     expect(TILE_COLOURS.map((c) => colour(sheet, 'classic', `--c-${c}`).slice(0, 3).join(','))).toEqual(['12,122,124', '165,53,25', '146,101,8', '122,62,161']);
   });

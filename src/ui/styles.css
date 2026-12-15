@@ -3069,6 +3069,259 @@ button.guided {
   --few-strong-a45: color-mix(in srgb, var(--few-strong) 45%, transparent);
 }
 
+/* First Snow: a bright winter morning. Snow-white panels in a cool pale room, a table in the blue-grey of snow in shade so the white tiles stand up off it (a hairline rim and a soft cool shadow), rounded type, light snowfall; a cobalt accent. */
+[data-theme='snow'] {
+  --bg: #e8eef4;
+  --bg-glow: #f6f9fc;
+  --panel: #fbfdff;
+  --panel-2: #f0f4f9;
+  --line: #d2dce7;
+  --field-edge: #6f8299;
+  --btn-edge: #6f8299;
+  --text: #16243a;
+  --muted: #475a71;
+  --accent: #1d58a8;
+  --accent-hi: #164887;
+  --accent-ink: #ffffff;
+  --focus: #16243a;
+  --good: #1d6b47;
+  --guide-drop: #17553a;
+  --good-ink: #ffffff;
+  --bad: #b0222c;
+  --bad-ink: #ffffff;
+  --bad-surface: #fcebec;
+  --bad-text: #7a1820;
+  --off: #e0e7ee;
+  --off-ink: #67788c;
+  /* Low tiles: a deep berry magenta, apart from the cobalt accent and the red and violet tile inks. */
+  --few: #a8156c;
+  --few-strong: #870f56;
+  --few-edge: #870f56;
+  --few-ink: #ffffff;
+  --sheen: #ffffff;
+  --shade: #1e3350;
+  --scrim: rgba(22, 36, 58, 0.4);
+  --glow: #ffffff;
+  /* The table is snow in shade: one step deeper than the room, so white tiles read as objects on it. */
+  --felt-1: #d2deea;
+  --felt-2: #bccbdc;
+  --rack-1: #c3d1df;
+  --rack-2: #b2c2d4;
+  --face: #fafcfe;
+  --face-hi: #ffffff;
+  --face-edge: #8fa3b9;
+  --back-edge: #1e3a63;
+  --joker-face-hi: #fff8e2;
+  --joker-face: #f5e2b0;
+  --joker-face-edge: #dfc37e;
+  --joker-ink: #16243a;
+  --joker-mark: #b0222c;
+  --joker-mark-edge: #6a1218;
+  --note-ink: #fbfdff;
+  --bubble: #16243a;
+  --bubble-ink: #fbfdff;
+  /* Tile numbers: spruce, cranberry, honey, winter violet; 4.5:1 or better on the white face.
+   * Cranberry sits darker than honey so the two still differ in lightness for red-green colour blindness. */
+  --c-teal: #00676b;
+  --c-coral: #8e161a;
+  --c-amber: #8a6600;
+  --c-plum: #5b3b9e;
+  --mark: #16243a;
+  --mark-ink: #fbfdff;
+  --back-face: #3f6a9f;
+  --mini-rim: #6f8299;
+  --recent: #16243a;
+  --ring-track: rgba(22, 36, 58, 0.12);
+  --meter-track: rgba(22, 36, 58, 0.14);
+  --felt-dot: rgba(30, 51, 80, 0.08);
+  --felt-line: rgba(30, 51, 80, 0.1);
+  --board-rim: rgba(255, 255, 255, 0.75);
+  --board-depth: rgba(30, 51, 80, 0.14);
+  --on-felt: #2c4561;
+  --tray: rgba(255, 255, 255, 0.35);
+  --handle: rgba(22, 36, 58, 0.42);
+  --handle-bg: rgba(255, 255, 255, 0.45);
+  --note-bg: #16243a;
+  --rack-rim: rgba(255, 255, 255, 0.7);
+  --ledge: rgba(30, 51, 80, 0.26);
+  --ledge-shade: rgba(30, 51, 80, 0.12);
+  --hover-tint: rgba(22, 36, 58, 0.05);
+  --stripe: rgba(22, 36, 58, 0.03);
+  /* White on pale: a cool shadow under each tile and a hairline rim keep it an object. */
+  --tile-drop: rgba(30, 51, 80, 0.32);
+  --tile-rim: rgba(30, 51, 80, 0.22);
+  --tile-rim-w: 1px;
+  --av-s: 40%;
+  --av-l: 86%;
+  --av-ink-s: 45%;
+  --av-ink-l: 24%;
+  --dot-s: 50%;
+  --dot-l: 45%;
+  --font: 'Avenir Next', Avenir, ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-ui: var(--font);
+  --tile-font: ui-rounded, 'SF Pro Rounded', 'Avenir Next', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tile-weight: 700;
+  --tile-r: 0.2;
+  --r-btn: 10px;
+  --r-k: 1.2;
+  color-scheme: light;
+  --sketch-hatch: rgba(30, 51, 80, 0.08);
+  --snap: #17553a;
+  /* Snowfall (Seasonal.tsx): white flakes with a faint cool rim, so they show on the pale room too. */
+  --snow: #ffffff;
+  --snow-rim: rgba(30, 51, 80, 0.22);
+  --snow-opacity: 1;
+  /* Christmas characters (Seasonal.tsx): frosty pines, a white snowman with a cool outline, a berry scarf. */
+  --deco-snow: #ffffff;
+  --deco-line: rgba(30, 51, 80, 0.38);
+  --deco-shadow: rgba(30, 51, 80, 0.12);
+  --deco-ink: #16243a;
+  --deco-cream: #ffffff;
+  --deco-red: #b0222c;
+  --deco-red-deep: #8a1820;
+  --deco-box: #4a78b0;
+  --deco-box-lid: #345f96;
+  --deco-bauble: #4a78b0;
+  --deco-hat: #4a78b0;
+  --deco-gold: #d29a2c;
+  --deco-carrot: #e8782a;
+  --deco-skin: #f4cfb0;
+  --deco-nose: #c8303a;
+  --deco-fur: #9a6a44;
+  --deco-tan: #e6c9a2;
+  --deco-twig: #7a5236;
+  --deco-boot: #16243a;
+  --deco-trunk: #7a5236;
+  --deco-antler: #6b4a2e;
+  --deco-green-1: #5a957f;
+  --deco-green-2: #437c68;
+  --deco-green-3: #326656;
+}
+
+/* Holly: evening by the tree. A deep evergreen room, a pine felt table and a holly-berry rack under cream tiles, serif numerals; a candle-gold accent. The red and green live in the surfaces: no tile ink sits on a surface of its own hue. */
+[data-theme='holly'] {
+  --bg: #0c1c16;
+  --bg-glow: #17352a;
+  --panel: #12261f;
+  --panel-2: #183228;
+  --line: #284a3c;
+  --field-edge: #6e9181;
+  --btn-edge: #6e9181;
+  --text: #f5efe0;
+  --muted: #b4c3b6;
+  /* Candle gold: the turn, the primary action, the selection. */
+  --accent: #f0c65a;
+  --accent-hi: #ffd987;
+  --accent-ink: #261a00;
+  --focus: #f5efe0;
+  --good: #7fd6a0;
+  --guide-drop: #7fd6a0;
+  --good-ink: #05200f;
+  --bad: #ff8a80;
+  --bad-ink: #2a0503;
+  --bad-surface: #3e1a1b;
+  --bad-text: #ffdcd6;
+  --off: #142a21;
+  --off-ink: #6a8276;
+  /* Low tiles: frost blue, the one cool note, apart from the gold accent and every tile ink. */
+  --few: #9cc9ff;
+  --few-strong: #74b0ff;
+  --few-edge: #d8eaff;
+  --few-ink: #06182e;
+  --sheen: #fff8e8;
+  --shade: #000000;
+  --scrim: rgba(4, 10, 8, 0.72);
+  --glow: #ffe08a;
+  --felt-1: #1e4a37;
+  --felt-2: #143628;
+  /* The rack: deep holly berry, under cream tiles. */
+  --rack-1: #521820;
+  --rack-2: #401218;
+  --face: #f8f0dd;
+  --face-hi: #fffaee;
+  --face-edge: #d3bf96;
+  --back-edge: #d2a24a;
+  --joker-face-hi: #fff4d2;
+  --joker-face: #f1d391;
+  --joker-face-edge: #ddb766;
+  --joker-ink: #2b2014;
+  --joker-mark: #a3171f;
+  --joker-mark-edge: #5c0b10;
+  --note-ink: #fff0c4;
+  --bubble: #fff6e0;
+  --bubble-ink: #2b2014;
+  /* Tile numbers on cream: evergreen, holly berry, old gold, deep violet. 4.5:1 or better; the red is the darkest
+   * warm ink and the gold the lightest, so the pair differs in lightness for red-green colour blindness. */
+  --c-teal: #00664f;
+  --c-coral: #7e1014;
+  --c-amber: #866200;
+  --c-plum: #45288a;
+  --mark: #e9dcb8;
+  --mark-ink: #12261f;
+  --back-face: #9c1c24;
+  --mini-rim: #6e9181;
+  --recent: var(--accent-a85);
+  --ring-track: rgba(255, 248, 232, 0.1);
+  --meter-track: rgba(255, 248, 232, 0.14);
+  --felt-dot: rgba(255, 248, 232, 0.05);
+  --felt-line: rgba(255, 248, 232, 0.08);
+  --board-rim: rgba(240, 198, 90, 0.22);
+  --board-depth: rgba(0, 0, 0, 0.35);
+  --on-felt: #cfe0d2;
+  --tray: rgba(0, 0, 0, 0.18);
+  --handle: rgba(255, 248, 232, 0.3);
+  --handle-bg: rgba(255, 248, 232, 0.07);
+  --note-bg: rgba(0, 0, 0, 0.55);
+  --rack-rim: rgba(240, 198, 90, 0.28);
+  --ledge: rgba(240, 198, 90, 0.22);
+  --ledge-shade: rgba(0, 0, 0, 0.3);
+  --hover-tint: rgba(255, 248, 232, 0.05);
+  --stripe: rgba(255, 248, 232, 0.025);
+  --tile-drop: rgba(0, 0, 0, 0.4);
+  --av-s: 38%;
+  --av-l: 32%;
+  --av-ink-s: 60%;
+  --av-ink-l: 90%;
+  --dot-s: 50%;
+  --dot-l: 60%;
+  /* A serif for headings and numerals (a printed card), the system sans for controls. */
+  --font: Baskerville, 'Baskerville Old Face', 'Hoefler Text', Georgia, ui-serif, serif;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tile-font: Georgia, 'Iowan Old Style', ui-serif, serif;
+  --tile-weight: 700;
+  --tile-r: 0.14;
+  --r-btn: 8px;
+  --r-k: 0.9;
+  color-scheme: dark;
+  --sketch-hatch: rgba(255, 248, 232, 0.05);
+  --snap: #7fd6a0;
+  /* Christmas characters (Seasonal.tsx): bright pine on the dark room, cream snow, holly red, old gold. */
+  --deco-snow: #f8f0dd;
+  --deco-line: transparent;
+  --deco-shadow: rgba(0, 0, 0, 0.3);
+  --deco-ink: #1a1410;
+  --deco-cream: #fbf4e4;
+  --deco-red: #c8323a;
+  --deco-red-deep: #9a1f27;
+  --deco-box: #2f7a52;
+  --deco-box-lid: #24613f;
+  --deco-bauble: #fbf4e4;
+  --deco-hat: #c8323a;
+  --deco-gold: #e2b349;
+  --deco-carrot: #e8782a;
+  --deco-skin: #f2c6a0;
+  --deco-nose: #d0353d;
+  --deco-fur: #9c6b45;
+  --deco-tan: #e6c9a0;
+  --deco-twig: #b48a5e;
+  --deco-boot: #4a3326;
+  --deco-trunk: #6b4a2e;
+  --deco-antler: #d9b98a;
+  --deco-green-1: #5aa872;
+  --deco-green-2: #3f8f5c;
+  --deco-green-3: #2e7448;
+}
+
 /* Daylight: a card table by a window. Paper panels, a light oak table, ivory tiles printed in ink, serif type, small radii; an aubergine accent. */
 [data-theme='daylight'] {
   --bg: #efe7d9;
@@ -3387,10 +3640,282 @@ input {
   --face-edge: var(--face-edge-plum);
 }
 
+/* ---- seasonal extras (Seasonal.tsx): falling snow and the Christmas characters ---- */
+/*
+ * Decorative only (aria-hidden, no pointer events) and only in the themes that set the --snow / --deco-* tokens.
+ * Snow: two nested boxes per flake (the outer falls, its ::before sways), transform and opacity only.
+ */
+.snowfall {
+  pointer-events: none;
+}
+/* Over the home screen's background, behind its content (the screen is isolated, so -1 stays within it). */
+.snowfall.page {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  contain: strict;
+}
+.setup:has(> .snowfall, .home-scenes) {
+  isolation: isolate;
+}
+/* On the table: a fixed layer laid exactly over the felt (Seasonal.tsx keeps its box in step with a ResizeObserver,
+ * not per frame) and clipped to it. It is the board's first child, so the sets, later in the board, paint over it. */
+.snowfall.table {
+  position: fixed;
+  left: var(--snow-x, 0px);
+  top: var(--snow-y, 0px);
+  width: var(--snow-w, 0px);
+  height: var(--snow-h, 0px);
+  overflow: hidden;
+  contain: strict;
+  border-radius: calc(16px * var(--r-k));
+}
+.snow-flake {
+  position: absolute;
+  top: 0;
+  left: var(--x);
+  width: var(--s);
+  height: var(--s);
+  opacity: var(--o);
+  will-change: transform;
+  animation: snow-fall var(--d) linear var(--delay) infinite;
+}
+.snow-flake::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, var(--snow) 0 55%, color-mix(in srgb, var(--snow) 0%, transparent) 78%);
+  box-shadow: 0 0 0 0.5px var(--snow-rim);
+  opacity: var(--snow-opacity, 1);
+  animation: snow-sway var(--sway-d) ease-in-out var(--delay) infinite alternate;
+}
+/* The table's flakes are a little fainter (they share the felt with the tiles) and fall the felt's height. */
+.snowfall.table .snow-flake {
+  --fall: calc(var(--snow-h, 400px) + 16px);
+  opacity: calc(var(--o) * 0.9);
+}
+.snowfall.paused .snow-flake,
+.snowfall.paused .snow-flake::before {
+  animation-play-state: paused;
+}
+@keyframes snow-fall {
+  from {
+    transform: translate3d(0, -12px, 0);
+  }
+  to {
+    transform: translate3d(var(--drift), var(--fall, 110vh), 0);
+  }
+}
+@keyframes snow-sway {
+  from {
+    transform: translate3d(calc(var(--sway) * -1), 0, 0);
+  }
+  to {
+    transform: translate3d(var(--sway), 0, 0);
+  }
+}
+/* The component renders no snow under reduced motion; this keeps it off even if a layer is still on the page (the
+ * game's own setting is mirrored with the other forced rules at the end). */
+@media (prefers-reduced-motion: reduce) {
+  .snowfall {
+    display: none;
+  }
+}
+
+/* Characters. Home: a short strip under the buttons on narrow screens; on wide ones a scene in each bottom corner,
+ * beside the cards and behind them, never wider than the space left of and right of the panel. */
+.xmas-scene {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+.home-scenes {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: 56px;
+  margin-top: 2px;
+  pointer-events: none;
+}
+.home-scenes .xmas-scene {
+  height: 100%;
+  width: auto;
+}
+@media (min-width: 1100px) and (min-height: 640px) {
+  .home-scenes {
+    display: contents;
+  }
+  .home-scenes .xmas-scene {
+    position: fixed;
+    bottom: 0;
+    z-index: -2;
+    width: min(calc((100% - 760px) / 2), 320px);
+    height: auto;
+    max-height: 32vh;
+  }
+  .home-scenes .left {
+    left: max(16px, 3vw);
+  }
+  .home-scenes .right {
+    right: max(16px, 3vw);
+  }
+}
+/* Game: at the foot of the players column, in the space the cards leave. It takes no space from them (no basis, and
+ * its share of the gap is given back) and shows only when there is room for a readable scene. */
+.side-scene {
+  flex: 1 1 0;
+  min-height: 0;
+  margin-top: -8px;
+  padding-top: 8px;
+  container-type: size;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.side-scene .xmas-scene {
+  height: min(100%, 220px);
+  width: auto;
+  max-width: 100%;
+}
+@container (max-height: 110px) {
+  .side-scene .xmas-scene {
+    display: none;
+  }
+}
+
+/* Character shapes, in the theme's --deco-* colours. */
+.d-snow,
+.d-bank {
+  fill: var(--deco-snow);
+  stroke: var(--deco-line);
+  stroke-width: 1.5;
+}
+.d-shadow {
+  fill: var(--deco-shadow);
+}
+.d-ink {
+  fill: var(--deco-ink);
+}
+.d-boot {
+  fill: var(--deco-boot);
+}
+.d-cream {
+  fill: var(--deco-cream);
+  stroke: var(--deco-line);
+  stroke-width: 1;
+}
+.d-shine,
+.d-bow {
+  fill: var(--deco-cream);
+}
+.d-red {
+  fill: var(--deco-red);
+}
+.d-red-lid {
+  fill: var(--deco-red-deep);
+}
+.d-box {
+  fill: var(--deco-box);
+}
+.d-box-lid {
+  fill: var(--deco-box-lid);
+}
+.d-bauble {
+  fill: var(--deco-bauble);
+}
+.d-hat {
+  fill: var(--deco-hat);
+}
+.d-gold {
+  fill: var(--deco-gold);
+}
+.d-buckle {
+  fill: none;
+  stroke: var(--deco-gold);
+  stroke-width: 2.5;
+}
+.d-carrot {
+  fill: var(--deco-carrot);
+}
+.d-skin {
+  fill: var(--deco-skin);
+}
+.d-nose {
+  fill: var(--deco-nose);
+}
+.d-fur {
+  fill: var(--deco-fur);
+}
+.d-tan {
+  fill: var(--deco-tan);
+}
+.d-trunk {
+  fill: var(--deco-trunk);
+}
+.d-mitten {
+  fill: var(--deco-green-2);
+}
+.d-green-1,
+.d-green-2,
+.d-green-3 {
+  stroke-width: 5;
+  stroke-linejoin: round;
+}
+.d-green-1 {
+  fill: var(--deco-green-1);
+  stroke: var(--deco-green-1);
+}
+.d-green-2 {
+  fill: var(--deco-green-2);
+  stroke: var(--deco-green-2);
+}
+.d-green-3 {
+  fill: var(--deco-green-3);
+  stroke: var(--deco-green-3);
+}
+.d-twig,
+.d-antler,
+.d-arm,
+.d-garland,
+.d-smile {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.d-twig {
+  stroke: var(--deco-twig);
+  stroke-width: 3.5;
+}
+.d-antler {
+  stroke: var(--deco-antler);
+  stroke-width: 4.5;
+}
+.d-arm {
+  stroke: var(--deco-red);
+  stroke-width: 13;
+}
+.d-garland {
+  stroke: var(--deco-gold);
+  stroke-width: 2;
+  opacity: 0.85;
+}
+.d-smile {
+  stroke: var(--deco-ink);
+  stroke-width: 2;
+}
+
 /* ---- theme picker (home screen and in-game menu) ---- */
+.snowfall-row {
+  margin-top: 8px;
+}
 .theme-choices {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Each column at least as wide as its option's swatch: the menu sizes to its content, and a theme with a narrow
+   * serif would otherwise leave the mini tiles sticking out of their buttons. */
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
   gap: 6px;
 }
 .theme-opt {
@@ -4171,6 +4696,9 @@ input {
 
 /* Reduced motion forced on in the Accessibility settings: the same rules as the system setting above (a unit test
  * keeps the two in step). */
+:root[data-motion='reduce'] .snowfall {
+  display: none;
+}
 :root[data-motion='reduce'] .table-grid.glide .set,
 :root[data-motion='reduce'] .table-grid.glide .set .slot,
 :root[data-motion='reduce'] .table-grid.glide .set .tile {
