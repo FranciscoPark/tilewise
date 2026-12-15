@@ -58,14 +58,25 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const fastThink = () => {
     window.__TILEWISE_THINK_SCALE__ = 0.15;
   };
+  // A browser with no stored theme gets a random seasonal one; these checks expect Classic unless they pick one.
+  // The pin only fills an empty slot, so a theme picked during a check still sticks.
+  const pinClassic = () => {
+    try {
+      if (!localStorage.getItem('tilewise.theme')) localStorage.setItem('tilewise.theme', 'classic');
+    } catch {
+      /* about:blank has no storage */
+    }
+  };
   browser.newContext = async (o = {}) => {
     const ctx = await newContext({ locale: 'en-US', ...o });
     await ctx.addInitScript(fastThink);
+    await ctx.addInitScript(pinClassic);
     return ctx;
   };
   browser.newPage = async (o = {}) => {
     const page = await newPage({ locale: 'en-US', ...o });
     await page.addInitScript(fastThink);
+    await page.addInitScript(pinClassic);
     return page;
   };
 }
@@ -1687,7 +1698,7 @@ async function themesSection() {
 
   // ---- A spectator, in every theme: the Watch or PIN choice, the spectator's table and the reaction popover (a
   // player's too) at 1440, 390 and 320. Text 4.5:1; control edges, icons and focus rings 3:1; nothing off screen.
-  const THEME_IDS = ['classic', 'daylight', 'midnight', 'sorbet'];
+  const THEME_IDS = ['classic', 'daylight', 'midnight', 'sorbet', 'snow', 'holly'];
   const SIZES = [
     [1440, 900],
     [390, 844],
@@ -1853,7 +1864,7 @@ async function themesSection() {
   await vic.ctx.close();
 
   // Nothing about the theme travels: not in what either player sends, not in what they receive.
-  const themeWords = /theme|classic|daylight|midnight|sorbet/i;
+  const themeWords = /theme|classic|daylight|midnight|sorbet|snow|holly/i;
   const leaked = [...sent, ...tia.frames, ...uma.frames].filter((f) => themeWords.test(f));
   check(sent.length > 3 && leaked.length === 0, `${L}: no theme in any of the ${sent.length} frames sent or ${tia.frames.length + uma.frames.length} received (${leaked.slice(0, 2).join(' | ')})`);
   check(tia.errors.length === 0 && uma.errors.length === 0, `${L}: no page errors ${[...tia.errors, ...uma.errors].join(' | ')}`);

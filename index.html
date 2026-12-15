@@ -6,14 +6,31 @@
     <meta name="theme-color" content="#0f1a24" />
     <meta name="description" content="Tilewise is a tile-rummy game for 2 to 6 players: build runs and groups, rework the table and empty your rack first, solo against the computer or in an online room with friends." />
     <title>Tilewise</title>
-    <!-- The colour theme, before the first paint (no flash of another theme). Same key and ids as src/ui/theme.ts. -->
+    <!-- The colour theme, before the first paint (no flash of another theme). Same keys, ids and rule as src/ui/theme.ts:
+         the stored choice if there is one, else this tab's pick from the default list, else a new random pick from it.
+         The default list comes from src/ui/themeDefaults.ts (vite.config.ts writes it in below). -->
     <script>
-      try {
-        var theme = localStorage.getItem('tilewise.theme');
-        document.documentElement.dataset.theme = /^(classic|daylight|midnight|sorbet)$/.test(theme) ? theme : 'classic';
-      } catch (e) {
-        document.documentElement.dataset.theme = 'classic';
-      }
+      (function () {
+        var defaults = __DEFAULT_THEMES__;
+        var theme = null;
+        try {
+          theme = localStorage.getItem('tilewise.theme');
+        } catch (e) {}
+        if (!/^(classic|daylight|midnight|sorbet|snow|holly)$/.test(theme)) {
+          try {
+            theme = sessionStorage.getItem('tilewise.themeSession');
+          } catch (e) {
+            theme = null;
+          }
+          if (defaults.indexOf(theme) < 0) {
+            theme = defaults[Math.floor(Math.random() * defaults.length)];
+            try {
+              sessionStorage.setItem('tilewise.themeSession', theme);
+            } catch (e) {}
+          }
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
       // Accessibility sizes and marks, before the first paint too. Same keys and values as src/ui/a11y.ts.
       try {
         var root = document.documentElement.dataset;

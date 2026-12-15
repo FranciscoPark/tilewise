@@ -347,6 +347,10 @@ export const en = {
   'theme.daylight': 'Daylight',
   'theme.midnight': 'Midnight',
   'theme.sorbet': 'Sorbet',
+  'theme.snow': 'First Snow',
+  'theme.holly': 'Holly',
+  'theme.snowfall': 'Snowfall',
+  'theme.snowfallReduced': 'No snow while reduced motion is on.',
 
   /* ---- computer player levels ---- */
   'level.beginner': 'Beginner',

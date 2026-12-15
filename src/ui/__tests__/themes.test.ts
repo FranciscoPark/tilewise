@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Rgba, colour, contrast, deltaE, over, parseThemeSheet, rawToken } from '../themeTokens.ts';
 
@@ -7,7 +8,7 @@ import { type Rgba, colour, contrast, deltaE, over, parseThemeSheet, rawToken } 
 const CSS = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const INDEX_HTML = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
 const sheet = parseThemeSheet(CSS);
-const NEW_THEMES = ['daylight', 'midnight', 'sorbet'];
+const NEW_THEMES = ['daylight', 'midnight', 'sorbet', 'snow', 'holly'];
 const ALL = ['classic', ...NEW_THEMES];
 const COLOURS = ['teal', 'coral', 'amber', 'plum'];
 
@@ -105,7 +106,7 @@ const ON_BACKING: [string, string, string, number][] = ['--felt-1', '--felt-2'].
 describe('theme token blocks', () => {
   it('has a block for every theme the picker offers', async () => {
     const { THEMES } = await import('../theme.ts');
-    expect([...sheet.themes.keys()].sort()).toEqual(NEW_THEMES);
+    expect([...sheet.themes.keys()].sort()).toEqual([...NEW_THEMES].sort());
     expect(THEMES).toEqual(ALL);
   });
 
@@ -189,33 +190,111 @@ describe('signals stay apart in every theme', () => {
   });
 });
 
-/** A minimal localStorage stand-in (the unit tests run in Node). */
+/** A minimal Storage stand-in (the unit tests run in Node). */
 function fakeStorage(init: Record<string, string> = {}) {
   const m = new Map(Object.entries(init));
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)), map: m };
 }
 
-async function load(storage: unknown) {
+async function load(storage: unknown, session: unknown = fakeStorage()) {
   vi.resetModules();
   vi.stubGlobal('localStorage', storage);
+  vi.stubGlobal('sessionStorage', session);
   return import('../theme.ts');
 }
+
+const blocked = {
+  getItem: () => {
+    throw new Error('blocked');
+  },
+  setItem: () => {
+    throw new Error('blocked');
+  },
+};
+
+describe('the theme a page load starts in', () => {
+  it('a saved choice always wins, Classic included', async () => {
+    const { initialTheme } = await load(fakeStorage());
+    for (const saved of ['classic', 'daylight', 'snow']) expect(initialTheme(saved, 'holly', 'holly', () => 0.9)).toEqual({ theme: saved, chosen: true });
+  });
+
+  it('with no choice: one of the defaults, drawn by the random source and kept for the session', async () => {
+    const { initialTheme, DEFAULT_CANDIDATES } = await load(fakeStorage());
+    expect(DEFAULT_CANDIDATES).toEqual(['snow', 'holly']);
+    expect(initialTheme(null, null, undefined, () => 0)).toEqual({ theme: 'snow', chosen: false, draw: 'snow' });
+    expect(initialTheme(null, null, undefined, () => 0.49)).toEqual({ theme: 'snow', chosen: false, draw: 'snow' });
+    expect(initialTheme(null, null, undefined, () => 0.5)).toEqual({ theme: 'holly', chosen: false, draw: 'holly' });
+    expect(initialTheme(null, null, undefined, () => 0.999999)).toEqual({ theme: 'holly', chosen: false, draw: 'holly' });
+    // Unknown stored values are not choices.
+    expect(initialTheme('neon', null, undefined, () => 0.7).theme).toBe('holly');
+  });
+
+  it("this tab's earlier pick is kept (a reload does not flip it); the page's own pick stands in when session storage is blocked", async () => {
+    const { initialTheme } = await load(fakeStorage());
+    expect(initialTheme(null, 'holly', 'snow', () => 0)).toEqual({ theme: 'holly', chosen: false });
+    expect(initialTheme(null, null, 'holly', () => 0)).toEqual({ theme: 'holly', chosen: false, draw: 'holly' });
+    // A session value outside the default list (an old season) is drawn again.
+    expect(initialTheme(null, 'sorbet', 'sorbet', () => 0)).toEqual({ theme: 'snow', chosen: false, draw: 'snow' });
+  });
+
+  it('the default list can be set back to Classic alone', async () => {
+    const { initialTheme } = await load(fakeStorage());
+    expect(initialTheme(null, null, undefined, () => 0.8, ['classic'])).toEqual({ theme: 'classic', chosen: false, draw: 'classic' });
+  });
+
+  it('both defaults come up over many fresh sessions, about half each', async () => {
+    const { initialTheme } = await load(fakeStorage());
+    let n = 0;
+    const rand = () => ((n = (n * 1103515245 + 12345) % 2 ** 31), n / 2 ** 31);
+    const counts = { snow: 0, holly: 0 } as Record<string, number>;
+    for (let i = 0; i < 1000; i++) counts[initialTheme(null, null, undefined, rand).theme]++;
+    expect(counts.snow + counts.holly).toBe(1000);
+    expect(counts.snow).toBeGreaterThan(400);
+    expect(counts.holly).toBeGreaterThan(400);
+  });
+});
 
 describe('theme preference', () => {
   beforeEach(() => vi.unstubAllGlobals());
   afterEach(() => vi.unstubAllGlobals());
 
-  it('is Classic by default and for anything unknown in storage', async () => {
-    expect((await load(fakeStorage())).getTheme()).toBe('classic');
-    expect((await load(fakeStorage({ 'tilewise.theme': 'neon' }))).getTheme()).toBe('classic');
+  it('with nothing saved: a default theme, not saved as a choice, and the same one again in the same tab', async () => {
+    const store = fakeStorage();
+    const session = fakeStorage();
+    const th = await load(store, session);
+    expect(th.DEFAULT_CANDIDATES).toContain(th.getTheme());
+    expect(th.themeChosen()).toBe(false);
+    expect(store.map.has(th.THEME_KEY)).toBe(false);
+    expect(session.map.get(th.THEME_SESSION_KEY)).toBe(th.getTheme());
+    const again = await load(store, session);
+    expect(again.getTheme()).toBe(th.getTheme());
+    // Something unknown in storage is not a choice either.
+    expect((await load(fakeStorage({ 'tilewise.theme': 'neon' }))).DEFAULT_CANDIDATES).toContain('snow');
   });
 
-  it('is saved per browser and read back on the next load', async () => {
+  it('a browser that chose a theme before keeps it, Classic included', async () => {
+    for (const id of ['classic', 'midnight', 'sorbet']) {
+      const th = await load(fakeStorage({ 'tilewise.theme': id }), fakeStorage({ 'tilewise.themeSession': 'holly' }));
+      expect([th.getTheme(), th.themeChosen()]).toEqual([id, true]);
+    }
+  });
+
+  it('a pick is saved per browser and read back on the next visit', async () => {
     const store = fakeStorage();
     const th = await load(store);
     th.setTheme('midnight');
     expect(store.map.get(th.THEME_KEY)).toBe('midnight');
-    expect((await load(store)).getTheme()).toBe('midnight');
+    // A new session (fresh session storage) still gets the pick.
+    expect((await load(store, fakeStorage())).getTheme()).toBe('midnight');
+  });
+
+  it('picking the theme that is already showing (the random default) saves it as the choice', async () => {
+    const store = fakeStorage();
+    const th = await load(store, fakeStorage({ 'tilewise.themeSession': 'holly' }));
+    expect([th.getTheme(), th.themeChosen()]).toEqual(['holly', false]);
+    th.setTheme('holly');
+    expect([store.map.get(th.THEME_KEY), th.themeChosen()]).toEqual(['holly', true]);
+    expect((await load(store, fakeStorage({ 'tilewise.themeSession': 'snow' }))).getTheme()).toBe('holly');
   });
 
   it('notifies subscribers once per change and ignores unknown ids', async () => {
@@ -233,25 +312,61 @@ describe('theme preference', () => {
   });
 
   it('survives blocked storage', async () => {
-    const th = await load({
-      getItem: () => {
-        throw new Error('blocked');
-      },
-      setItem: () => {
-        throw new Error('blocked');
-      },
-    });
-    expect(th.getTheme()).toBe('classic');
+    const th = await load(blocked, blocked);
+    expect(th.DEFAULT_CANDIDATES).toContain(th.getTheme());
     th.setTheme('daylight');
     expect(th.getTheme()).toBe('daylight');
   });
 
-  it('the first-paint script in index.html knows the same key and themes', async () => {
+  it('Snowfall is on until switched off, and remembered', async () => {
+    const store = fakeStorage();
+    const th = await load(store);
+    expect(th.getSnowfall()).toBe(true);
+    th.setSnowfall(false);
+    expect(store.map.get(th.SNOWFALL_KEY)).toBe('0');
+    expect((await load(store)).getSnowfall()).toBe(false);
+    expect(th.SNOW_THEMES).toEqual(['snow']);
+  });
+});
+
+describe('the first-paint script in index.html', () => {
+  /** index.html as Vite serves it (the plugin in vite.config.ts writes the default list in). */
+  async function served() {
+    const config = (await import('../../../vite.config.ts')).default as { plugins: { name: string; transformIndexHtml?: (html: string) => string }[] };
+    const plugin = config.plugins.flat().find((p) => p?.name === 'tilewise-default-themes')!;
+    return plugin.transformIndexHtml!(INDEX_HTML);
+  }
+
+  /** Runs the theme part of the inline script with the given storage and random number; returns the theme it set. */
+  async function paint(local: unknown, session: unknown, random = 0.3) {
+    const html = await served();
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1];
+    const root = { dataset: {} as Record<string, string> };
+    const ctx = { localStorage: local, sessionStorage: session, document: { documentElement: root }, Math: Object.assign(Object.create(Math), { random: () => random }) };
+    runInNewContext(script, ctx);
+    return root.dataset.theme;
+  }
+
+  it('knows the same keys, themes and default list as theme.ts', async () => {
     const th = await load(fakeStorage());
-    const html = INDEX_HTML;
-    expect(html).toContain(`localStorage.getItem('${th.THEME_KEY}')`);
-    expect(html).toContain(`/^(${th.THEMES.join('|')})$/`);
-    expect(html).toContain(`dataset.theme = '${th.DEFAULT_THEME}'`);
+    expect(INDEX_HTML).toContain(`localStorage.getItem('${th.THEME_KEY}')`);
+    expect(INDEX_HTML).toContain(`sessionStorage.getItem('${th.THEME_SESSION_KEY}')`);
+    expect(INDEX_HTML).toContain(`/^(${th.THEMES.join('|')})$/`);
+    expect(await served()).toContain(`var defaults = ${JSON.stringify(th.DEFAULT_CANDIDATES)};`);
+    for (const id of th.DEFAULT_CANDIDATES) expect(th.THEMES).toContain(id);
+  });
+
+  it('picks what theme.ts picks: the saved choice, else the tab session, else a random default kept for the tab', async () => {
+    const { initialTheme } = await load(fakeStorage());
+    expect(await paint(fakeStorage({ 'tilewise.theme': 'classic' }), fakeStorage())).toBe('classic');
+    expect(await paint(fakeStorage(), fakeStorage({ 'tilewise.themeSession': 'holly' }), 0)).toBe('holly');
+    for (const r of [0, 0.3, 0.5, 0.9]) {
+      const session = fakeStorage();
+      const theme = await paint(fakeStorage(), session, r);
+      expect(theme).toBe(initialTheme(null, null, undefined, () => r).theme);
+      expect(session.map.get('tilewise.themeSession')).toBe(theme);
+    }
+    expect(['snow', 'holly']).toContain(await paint(blocked, blocked));
   });
 });
 

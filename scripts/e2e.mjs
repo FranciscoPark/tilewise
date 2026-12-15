@@ -61,11 +61,29 @@ const nativeChrome = (() => {
 console.log(nativeChrome ? 'Chrome: native arm64 (this Node runs under Rosetta)' : translated ? 'Chrome: under Rosetta (E2E_ROSETTA set, or Chrome not in /Applications)' : 'Chrome: default launch');
 const browser = await chromium.launch(nativeChrome ? { executablePath: nativeChrome, headless: true } : { channel: 'chrome', headless: true });
 // The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
+// A browser with no stored theme gets a random seasonal one, and many colour checks expect Classic: every test browser
+// starts with Classic stored unless it asks for a fresh one ({ freshTheme: true }). The pin only fills an empty slot, so
+// a theme picked during a check still sticks across reloads.
+const pinClassic = () => {
+  try {
+    if (!localStorage.getItem('tilewise.theme')) localStorage.setItem('tilewise.theme', 'classic');
+  } catch {
+    /* about:blank has no storage */
+  }
+};
 {
   const newContext = browser.newContext.bind(browser);
   const newPage = browser.newPage.bind(browser);
-  browser.newContext = (o = {}) => newContext({ locale: 'en-US', ...o });
-  browser.newPage = (o = {}) => newPage({ locale: 'en-US', ...o });
+  browser.newContext = async ({ freshTheme = false, ...o } = {}) => {
+    const ctx = await newContext({ locale: 'en-US', ...o });
+    if (!freshTheme) await ctx.addInitScript(pinClassic);
+    return ctx;
+  };
+  browser.newPage = async ({ freshTheme = false, ...o } = {}) => {
+    const page = await newPage({ locale: 'en-US', ...o });
+    if (!freshTheme) await page.addInitScript(pinClassic);
+    return page;
+  };
 }
 const results = [];
 const check = (cond, msg) => {
@@ -2695,7 +2713,11 @@ const THEME_LOOK = {
   daylight: { bg: 'rgb(239, 231, 217)', tiles: ['rgb(29, 90, 160)', 'rgb(181, 54, 27)', 'rgb(135, 88, 0)', 'rgb(35, 30, 26)'], accent: 'rgb(122, 43, 94)' },
   midnight: { bg: 'rgb(6, 8, 11)', tiles: ['rgb(63, 211, 255)', 'rgb(255, 115, 71)', 'rgb(255, 212, 59)', 'rgb(244, 246, 250)'], accent: 'rgb(200, 245, 60)' },
   sorbet: { bg: 'rgb(255, 243, 236)', tiles: ['rgb(0, 105, 92)', 'rgb(168, 50, 26)', 'rgb(122, 82, 0)', 'rgb(100, 56, 168)'], accent: 'rgb(194, 24, 91)' },
+  snow: { bg: 'rgb(232, 238, 244)', tiles: ['rgb(0, 103, 107)', 'rgb(142, 22, 26)', 'rgb(138, 102, 0)', 'rgb(91, 59, 158)'], accent: 'rgb(29, 88, 168)' },
+  holly: { bg: 'rgb(12, 28, 22)', tiles: ['rgb(0, 102, 79)', 'rgb(126, 16, 20)', 'rgb(134, 98, 0)', 'rgb(69, 40, 138)'], accent: 'rgb(240, 198, 90)' },
 };
+/** The seasonal default: a browser with no stored choice gets one of these at random (src/ui/themeDefaults.ts). */
+const DEFAULT_THEMES = ['snow', 'holly'];
 const THEME_IDS = Object.keys(THEME_LOOK);
 
 /** The page's theme as the player sees it: <html data-theme>, the stored choice, the page and tile colours, theme-color. */
@@ -2860,8 +2882,9 @@ async function pickTheme(page, id, where) {
 
 if (want('themes')) {
   const L = 'themes';
-  // Fresh browser: Classic, and the first paint already carries the theme (set by index.html before the app runs).
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // Fresh browser: one of the seasonal defaults, not saved as a choice, and the first paint already carries it (set by
+  // index.html before the app runs).
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, freshTheme: true });
   await ctx.addInitScript(() =>
     document.addEventListener('readystatechange', () => {
       if (document.readyState === 'interactive') window.__themeAtParse = { theme: document.documentElement.dataset.theme, app: document.getElementById('root')?.childElementCount ?? -1 };
@@ -2875,9 +2898,10 @@ if (want('themes')) {
   await page.goto(BASE);
   await page.waitForSelector('[data-testid="home"]');
   const first = await themeState(page);
-  check(first.id === 'classic' && first.saved === null && first.bg === THEME_LOOK.classic.bg && first.meta === first.bgToken, `${L}: a new browser starts in Classic (${first.id}, theme-color ${first.meta})`);
+  const firstParse = await page.evaluate(() => window.__themeAtParse);
+  check(DEFAULT_THEMES.includes(first.id) && first.saved === null && first.bg === THEME_LOOK[first.id].bg && first.meta === first.bgToken && firstParse?.theme === first.id && firstParse.app === 0, `${L}: a new browser starts in a seasonal default (${first.id}, theme-color ${first.meta}), unsaved, from the first paint`);
 
-  // Home: the Theme button opens the four themes, each with a live mini table; Classic is checked.
+  // Home: the Theme button opens the six themes, each with a live mini table; the theme in use is checked.
   await page.click('[data-testid="theme"]');
   const opts = await page.$$eval('[data-testid^="theme-opt-"]', (els) =>
     els.map((e) => ({
@@ -2890,8 +2914,8 @@ if (want('themes')) {
       num: getComputedStyle(e.querySelector('.theme-swatch .tile.c-teal .num')).color,
     })),
   );
-  check(opts.map((o) => o.name).join() === 'Classic,Daylight,Midnight,Sorbet' && opts.every((o) => o.tiles === 4 && o.swatchTheme === o.id) && opts.filter((o) => o.on === 'true').map((o) => o.id).join() === 'classic', `${L}: home Theme shows Classic, Daylight, Midnight and Sorbet, each with a 4-tile preview, Classic checked`);
-  check(new Set(opts.map((o) => o.felt)).size === 4 && opts.every((o) => o.num === THEME_LOOK[o.id].tiles[0]), `${L}: each preview is painted in its own theme while the page is in Classic (${opts.map((o) => o.num).join(' | ')})`);
+  check(opts.map((o) => o.name).join() === 'Classic,Daylight,Midnight,Sorbet,First Snow,Holly' && opts.every((o) => o.tiles === 4 && o.swatchTheme === o.id) && opts.filter((o) => o.on === 'true').map((o) => o.id).join() === first.id, `${L}: home Theme shows Classic, Daylight, Midnight, Sorbet, First Snow and Holly, each with a 4-tile preview, ${first.id} checked`);
+  check(new Set(opts.map((o) => o.felt)).size === THEME_IDS.length && opts.every((o) => o.num === THEME_LOOK[o.id].tiles[0]), `${L}: each preview is painted in its own theme while the page is in ${first.id} (${opts.map((o) => o.num).join(' | ')})`);
   await page.screenshot({ path: `${OUT}themes-picker-home-1440x900.png` });
 
   // Home -> Daylight at once (no reload), and the previews keep their own colours.
@@ -2924,7 +2948,8 @@ if (want('themes')) {
     check(st.id === id && st.saved === id && st.bg === want.bg && tilesOk && live.selected === want.accent && live.me === want.accent && live.draw === want.accent && live.checked === `theme-opt-${id}` && st.meta === st.bgToken, `${L}: in-game menu -> ${id}: page ${st.bg}, tile numbers ${st.tiles.filter(Boolean).join(' ')}, accent on the selection, the turn card and Draw (${JSON.stringify(live)})`);
     await page.screenshot({ path: `${OUT}themes-game-${id}-1440x900.png` });
   }
-  check(new Set(THEME_IDS.map((id) => seen[id].bg)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].selected)).size === 4 && new Set(THEME_IDS.map((id) => seen[id].meta)).size === 4, `${L}: background, accent and theme-color differ in all four themes`);
+  const n = THEME_IDS.length;
+  check(new Set(THEME_IDS.map((id) => seen[id].bg)).size === n && new Set(THEME_IDS.map((id) => seen[id].selected)).size === n && new Set(THEME_IDS.map((id) => seen[id].meta)).size === n, `${L}: background, accent and theme-color differ in all ${n} themes`);
 
   // Sorbet tints each tile face in its colour; Midnight draws a flat 1px rim instead of a drop shadow.
   await pickTheme(page, 'sorbet', 'game');
@@ -3069,7 +3094,7 @@ if (want('themes')) {
     const title = await kp.getAttribute('[data-testid="theme"]', 'title');
     await pickTheme(kp, 'daylight', 'home');
     const fit = await controlsFit(kp, '[data-testid="home"] .home-prefs');
-    check(names === '클래식,한낮,한밤,셔벗' && title === '테마' && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} Korean ${vw}x${vh}: "${title}" lists ${names} and fits (${fit.sw}px)`);
+    check(names === '클래식,한낮,한밤,셔벗,첫눈,호랑가시' && title === '테마' && fit.out.length === 0 && fit.wrapped.length === 0 && fit.sw <= vw, `${L} Korean ${vw}x${vh}: "${title}" lists ${names} and fits (${fit.sw}px)`);
     await kp.screenshot({ path: `${OUT}themes-picker-home-ko-${vw}x${vh}.png` });
     await kp.keyboard.press('Escape');
     await openSolo(kp, `${BASE}/?seed=themeko&speed=fast`);
@@ -3081,6 +3106,263 @@ if (want('themes')) {
     check(label === '테마' && gfit.out.length === 0 && gfit.wrapped.length === 0, `${L} Korean ${vw}x${vh}: the in-game menu's 테마 section fits (${gfit.n} controls)`);
     await kp.screenshot({ path: `${OUT}themes-menu-ko-${vw}x${vh}.png` });
     await kctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- seasonal themes: the random default, snowfall, characters
+if (want('seasonal')) {
+  const L = 'seasonal';
+  /** In the page: the theme in use, the stored choice and this tab's default. */
+  const seasonState = (page) => page.evaluate(() => ({ id: document.documentElement.dataset.theme, saved: localStorage.getItem('tilewise.theme'), session: sessionStorage.getItem('tilewise.themeSession') }));
+
+  // A browser that never chose: every new tab (a new session) gets one of the two defaults, unsaved; a reload in the
+  // same tab keeps it; over fresh tabs both come up.
+  const fresh = await browser.newContext({ viewport: { width: 1440, height: 900 }, freshTheme: true });
+  const tabs = [];
+  for (let i = 0; i < 24 && new Set(tabs.map((t) => t.id)).size < 2; i++) {
+    const tab = await fresh.newPage();
+    await tab.goto(BASE);
+    await tab.waitForSelector('[data-testid="home"]');
+    const st = await seasonState(tab);
+    const reloads = [];
+    for (let r = 0; r < 3; r++) {
+      await tab.reload();
+      await tab.waitForSelector('[data-testid="home"]');
+      reloads.push((await seasonState(tab)).id);
+    }
+    tabs.push({ ...st, reloads });
+    await tab.close();
+  }
+  const ids = tabs.map((t) => t.id);
+  check(tabs.every((t) => DEFAULT_THEMES.includes(t.id) && t.saved === null && t.session === t.id), `${L}: with no choice stored, every new tab starts in First Snow or Holly and stores nothing as a choice (${ids.join(' ')})`);
+  check(tabs.every((t) => t.reloads.every((r) => r === t.id)), `${L}: a reload in the same tab keeps that tab's theme (${tabs.map((t) => `${t.id}x${t.reloads.length}`).join(' ')})`);
+  check(new Set(ids).size === 2, `${L}: both seasonal themes come up over fresh sessions, so a new session may differ (${tabs.length} tabs: ${ids.join(' ')})`);
+
+  // An explicit pick is saved and used in every later session: Classic as much as any other.
+  for (const id of ['classic', 'holly', 'snow']) {
+    const tab = await fresh.newPage();
+    await tab.goto(BASE);
+    await pickTheme(tab, id, 'home');
+    await tab.close();
+    const later = [];
+    for (let i = 0; i < 3; i++) {
+      const t2 = await fresh.newPage();
+      await t2.goto(BASE);
+      await t2.waitForSelector('[data-testid="home"]');
+      later.push(await seasonState(t2));
+      await t2.close();
+    }
+    check(later.every((x) => x.id === id && x.saved === id), `${L}: picking ${id} in the picker saves it; three new sessions all open in ${id} (${later.map((x) => x.id).join(' ')})`);
+  }
+  await fresh.close();
+
+  // A browser that chose a theme before this change keeps it (Classic was saved as 'classic' by any earlier pick).
+  for (const id of ['classic', 'sorbet']) {
+    const old = await browser.newContext({ viewport: { width: 1440, height: 900 }, freshTheme: true, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: 'tilewise.theme', value: id }] }] } });
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      const tab = await old.newPage();
+      await tab.goto(BASE);
+      await tab.waitForSelector('[data-testid="home"]');
+      seen.push((await seasonState(tab)).id);
+      await tab.close();
+    }
+    check(seen.every((x) => x === id), `${L}: a browser that had chosen ${id} keeps it in every session (${seen.join(' ')})`);
+    await old.close();
+  }
+
+  /** What the seasonal extras put on the page now. */
+  const extras = (page) =>
+    page.evaluate(() => {
+      const q = (s) => document.querySelector(s);
+      const flakes = (s) => document.querySelectorAll(`${s} .snow-flake`).length;
+      const scene = q('[data-testid="side-scene"] .xmas-scene');
+      return {
+        pageSnow: flakes('[data-testid="snowfall-page"]'),
+        tableSnow: flakes('[data-testid="snowfall-table"]'),
+        home: document.querySelectorAll('[data-testid="home-scenes"] .xmas-scene').length,
+        side: !!scene && scene.getClientRects().length > 0,
+        option: !!q('[data-testid="snowfall"]'),
+        paused: !!q('.snowfall.paused'),
+        anim: [...new Set([...document.querySelectorAll('.snow-flake')].map((f) => getComputedStyle(f).animationName))].join(),
+      };
+    });
+
+  // Snow falls only in First Snow; the characters show in First Snow and Holly; Classic has neither.
+  const sctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const sp = await sctx.newPage();
+  const serrors = [];
+  sp.on('pageerror', (e) => serrors.push(e.message));
+  const looks = {};
+  for (const id of ['snow', 'holly', 'classic']) {
+    await sp.goto(BASE);
+    await pickTheme(sp, id, 'home');
+    const home = await extras(sp);
+    await sp.keyboard.press('Escape');
+    await openSolo(sp, `${BASE}/?seed=season-${id}&speed=fast`);
+    await sp.click('[data-testid="count-4"]');
+    await sp.click('[data-testid="start"]');
+    await sp.waitForSelector('[data-testid="game"]');
+    await myTurn(sp);
+    const game = await extras(sp);
+    looks[id] = { home, game };
+  }
+  check(looks.snow.home.pageSnow === 22 && looks.snow.home.home === 2 && looks.snow.home.option && looks.snow.game.tableSnow === 14 && looks.snow.game.side && looks.snow.game.anim === 'snow-fall', `${L}: First Snow: light snowfall on the home screen (22 flakes) and the table (14), its corner scenes, the scene by the players, and the Snowfall option (${JSON.stringify(looks.snow)})`);
+  check(looks.holly.home.pageSnow === 0 && looks.holly.game.tableSnow === 0 && looks.holly.home.home === 2 && looks.holly.game.side && !looks.holly.home.option, `${L}: Holly: the characters but no snow and no Snowfall option (${JSON.stringify(looks.holly)})`);
+  check(Object.values(looks.classic).every((x) => x.pageSnow === 0 && x.tableSnow === 0 && x.home === 0 && !x.side && !x.option), `${L}: Classic: no snow and no characters (${JSON.stringify(looks.classic)})`);
+
+  // The Snowfall option: off stops it at once and is remembered; on brings it back.
+  await pickTheme(sp, 'snow', 'game');
+  await sp.uncheck('[data-testid="snowfall"]');
+  const off = await extras(sp);
+  await sp.keyboard.press('Escape');
+  await sp.reload();
+  await sp.waitForSelector('[data-testid="home"]');
+  const offReload = { ...(await extras(sp)), stored: await sp.evaluate(() => localStorage.getItem('tilewise.snowfall')) };
+  await sp.click('[data-testid="theme"]');
+  await sp.check('[data-testid="snowfall"]');
+  const back = await extras(sp);
+  await sp.keyboard.press('Escape');
+  check(off.tableSnow === 0 && off.side && offReload.pageSnow === 0 && offReload.stored === '0' && back.pageSnow === 22, `${L}: Snowfall off removes the snow at once and stays off after a reload (characters stay); on brings it back (${off.tableSnow}/${offReload.pageSnow}/${back.pageSnow})`);
+
+  // Reduced motion: the game's own setting stops the snow; a hidden tab pauses it.
+  await sp.evaluate(() => window.__a11y.set({ motion: 'reduce' }));
+  const forced = await extras(sp);
+  await sp.evaluate(() => window.__a11y.set({ motion: 'system' }));
+  await sp.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const hidden = await sp.evaluate(() => ({ paused: !!document.querySelector('.snowfall.paused'), state: getComputedStyle(document.querySelector('.snow-flake')).animationPlayState }));
+  await sp.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const shown = await extras(sp);
+  check(forced.pageSnow === 0 && hidden.paused && hidden.state === 'paused' && !shown.paused && shown.pageSnow === 22, `${L}: reduced motion forced on in the settings removes the snow; a hidden tab pauses it (${hidden.state}) and it resumes when shown`);
+  check(serrors.length === 0, `${L}: no page errors ${serrors.join(' | ')}`);
+  await sctx.close();
+
+  // The system's reduced-motion setting: no snow at all, and the option says why.
+  const rctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const rp = await rctx.newPage();
+  await rp.goto(BASE);
+  await pickTheme(rp, 'snow', 'home');
+  const sys = { ...(await extras(rp)), hint: await rp.textContent('#snowfall-hint').catch(() => '') };
+  check(sys.pageSnow === 0 && sys.home === 2 && sys.option && /reduced motion/.test(sys.hint), `${L}: with the system's reduced motion, First Snow shows its characters but no snow, and the option explains ("${sys.hint}")`);
+  await rctx.close();
+
+  // Never in the way: at 1440x900, 390x844 and 320x700, in both themes, the characters and the snow overlap no control,
+  // card, rack or text, the table's snow stays inside the table, and clicks on the rack and the table reach them.
+  /** In the page: every decoration box and what it overlaps; what is under each flake and each rack tile. */
+  const inTheWay = (page) =>
+    page.evaluate(() => {
+      const shown = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+      const box = (e) => e.getBoundingClientRect();
+      const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const decos = [...document.querySelectorAll('.xmas-scene')].filter((e) => shown(e) && !e.closest('.theme-swatch'));
+      const solid = [...document.querySelectorAll('button, input, select, a, .pcard, [data-testid="rack"], [data-testid="board"], h1, .tagline, .brand-tiles, .mode-card, .tutorial-entry, .topbar, .opp-strip')].filter(shown);
+      const clashes = [];
+      for (const d of decos) for (const s of solid) if (hit(box(d), box(s))) clashes.push(`${d.parentElement.dataset.testid}/${s.dataset.testid || s.className || s.tagName}`);
+      const board = document.querySelector('[data-testid="board"]');
+      // The table's snow is clipped to a box inside the table (a flake past its edge is not drawn).
+      const clip = document.querySelector('[data-testid="snowfall-table"]');
+      const outside = clip && board ? (() => {
+        const b = box(clip);
+        const r = box(board);
+        return Number(getComputedStyle(clip).overflow !== 'hidden' || b.left < r.left - 1 || b.top < r.top - 1 || b.right > r.right + 1 || b.bottom > r.bottom + 1);
+      })() : 0;
+      const points = [...document.querySelectorAll('[data-testid="rack"] [data-tile], .snow-flake, .xmas-scene')].filter(shown).map((e) => {
+        const b = box(e);
+        return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      });
+      const caught = points.filter((e) => e && e.closest('.snowfall, .xmas-scene, .home-scenes, .side-scene')).length;
+      return { decos: decos.length, clashes, outside, caught, rackInSnow: !!document.querySelector('[data-testid="rack"] .snowfall') };
+    });
+  // Every other screen in both themes, at desktop and phone width: setup, friends, tutorial, results and review read
+  // (text 4.5:1, controls and icons 3:1) and keep every control on screen.
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    const phone = vw < 500;
+    for (const id of ['snow', 'holly']) {
+      const xctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: 'tilewise.theme', value: id }] }] } });
+      const xp = await xctx.newPage();
+      const xerrors = [];
+      xp.on('pageerror', (e) => xerrors.push(e.message));
+      const seen = [];
+      const audit = async (name, scopes) => {
+        const a = await paintAudit(xp, scopes);
+        const fit = await controlsFit(xp, 'body', { vertical: false });
+        seen.push(`${name}:${a.texts}t/${a.edges}e`);
+        check(a.texts >= 2 && a.fails.length === 0 && fit.out.length === 0 && fit.sw <= vw, `${L} ${id} ${name} ${vw}x${vh}: reads and fits (${a.texts} texts, ${a.edges} controls, ${a.icons} icons${a.fails.length ? `; ${a.fails.join(', ')}` : ''}${fit.out.length ? `; off screen: ${fit.out.join(', ')}` : ''})`);
+        await xp.screenshot({ path: `${OUT}seasonal-${name}-${id}-${vw}x${vh}.png` });
+      };
+      await xp.goto(BASE);
+      await xp.waitForSelector('[data-testid="home"]');
+      await audit('home', ['[data-testid="home"]']);
+      await xp.click('[data-testid="mode-friends"]');
+      await xp.waitForSelector('[data-testid="friends"]');
+      await audit('friends', ['[data-testid="friends"]']);
+      await xp.click('[data-testid="back"]');
+      await xp.click('[data-testid="tutorial"]');
+      await xp.waitForSelector('[data-testid="tutorial-screen"]');
+      await audit('tutorial', ['[data-testid="tutorial-screen"]']);
+      await xp.click('[data-testid="quit"]');
+      await xp.waitForSelector('[data-testid="home"]');
+      await openSolo(xp, `${BASE}/?seed=season-walk&speed=fast`);
+      await audit('setup', ['[data-testid="solo-setup"]']);
+      await xp.click('[data-testid="count-2"]');
+      await xp.click('[data-testid="start"]');
+      await xp.waitForSelector('[data-testid="game"]');
+      await myTurn(xp);
+      await xp.check('[data-testid="autopilot"]');
+      await xp.waitForSelector('[data-testid="results"]', { timeout: 240000 });
+      await audit('results', ['[data-testid="results"]']);
+      await xp.click('[data-testid="review"]');
+      await xp.waitForSelector('[data-testid="review-screen"]');
+      await audit('review', ['[data-testid="review-screen"]']);
+      check(xerrors.length === 0, `${L} ${id} ${vw}x${vh}: no page errors on the screen walk (${seen.join(' ')}) ${xerrors.join(' | ')}`);
+      await xctx.close();
+    }
+  }
+
+  for (const [vw, vh] of [
+    [1440, 900],
+    [390, 844],
+    [320, 700],
+  ]) {
+    const phone = vw < 500;
+    for (const id of ['snow', 'holly']) {
+      const wctx = await browser.newContext({ viewport: { width: vw, height: vh }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: 'tilewise.theme', value: id }] }] } });
+      const wp = await wctx.newPage();
+      await wp.goto(`${BASE}/?seed=season-fit&players=4`);
+      await wp.waitForSelector('[data-testid="home"]');
+      const home = await inTheWay(wp);
+      const homeScroll = await wp.evaluate(() => document.documentElement.scrollWidth);
+      await wp.screenshot({ path: `${OUT}seasonal-home-${id}-${vw}x${vh}.png` });
+      await wp.click('[data-testid="mode-solo"]');
+      await wp.click('[data-testid="start"]');
+      await wp.waitForSelector('[data-testid="game"]');
+      await myTurn(wp);
+      await wp.waitForSelector('[data-testid="turn-banner"]', { state: 'detached' }).catch(() => {});
+      const game = await inTheWay(wp);
+      // A real click (a tap on a phone) on a rack tile selects it; one on the table with it selected places it there.
+      const first = await wp.$eval('[data-testid="rack"] [data-tile]', (e) => e.dataset.tile);
+      await (phone ? wp.tap(rackTile(first)) : wp.click(rackTile(first)));
+      const picked = await wp.$eval(rackTile(first), (e) => e.classList.contains('selected') || !!e.closest('.selected'));
+      const cell = await freeCell(wp);
+      const pt = await cellPoint(wp, cell.r, cell.c);
+      await (phone ? wp.touchscreen.tap(pt.x, pt.y) : wp.mouse.click(pt.x, pt.y));
+      const placed = await wp.waitForFunction((id) => !!document.querySelector(`[data-testid="board"] [data-tile="${id}"]`), first, { timeout: 3000 }).then(() => true, () => false);
+      await wp.screenshot({ path: `${OUT}seasonal-game-${id}-${vw}x${vh}.png` });
+      const sideShown = game.decos > 0;
+      check(home.clashes.length === 0 && home.caught === 0 && homeScroll <= vw, `${L} ${id} home ${vw}x${vh}: ${home.decos} scenes overlap no button, card or text, catch no click, no sideways scroll${home.clashes.length ? ` (${home.clashes.join(', ')})` : ''}`);
+      check(game.clashes.length === 0 && game.caught === 0 && game.outside === 0 && !game.rackInSnow && picked && placed, `${L} ${id} game ${vw}x${vh}: ${sideShown ? 'the scene by the players' : 'no scene (no room)'} and the snow overlap no control, card or the rack, stay in their place, and a click on the rack and the table reaches them (picked ${picked}, placed ${placed}, ${game.caught} caught${game.outside ? ', snow box outside the table' : ''}${game.clashes.length ? `; ${game.clashes.join(', ')}` : ''})`);
+      if (!phone) check(sideShown, `${L} ${id} game ${vw}x${vh}: with four players the wide layout has room for the scene by the players`);
+      await wctx.close();
+    }
   }
 }
 
@@ -3556,7 +3838,7 @@ if (want('hint-steps')) {
   }
 
   // Every theme: the marks are visible and told apart.
-  for (const theme of ['classic', 'daylight', 'midnight', 'sorbet']) {
+  for (const theme of THEME_IDS) {
     const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await p.addInitScript((id) => localStorage.setItem('tilewise.theme', id), theme);
     await stageHint(p, HS.joker);
@@ -4221,7 +4503,7 @@ if (want('labels')) {
   const BAD_SET = ['coral.3.1', 'amber.5.1', 'plum.9.1'];
   const FILL = [['amber.10.1', 'amber.11.1', 'amber.12.1'], ['teal.1.1', 'teal.2.1', 'teal.3.1'], ['plum.4.1', 'plum.5.1', 'plum.6.1'], ['coral.10.1', 'coral.11.1', 'coral.12.1']];
   const LONG_NAME = 'WWWWWWWWWWWWWWWW'; // the longest name a player can pick (16)
-  const THEMES = ['classic', 'daylight', 'midnight', 'sorbet'];
+  const THEMES = THEME_IDS;
   const SIZES = [
     { tiles: 'normal', text: 'normal' },
     { tiles: 'large', text: 'larger' },
