@@ -295,6 +295,26 @@ describe('hint steps: fuzzed starts', () => {
   });
 });
 
+describe('hint steps: before the initial meld', () => {
+  it('the plain plan takes a rack copy, not its twin from a table set it may not touch yet', () => {
+    // Opening with a group of 8s while teal 8 (copy 1) sits in a table run: the rack's teal 8 (copy 2) must be used.
+    const s = setup({
+      melded: false,
+      rack: [t('teal', 8, 2), t('coral', 8), t('plum', 8), t('teal', 11), t('teal', 12), t('teal', 13)],
+      table: [[t('teal', 7), t('teal', 8), t('teal', 9), t('teal', 10)]],
+    });
+    const target = [
+      [t('teal', 8, 2), t('coral', 8), t('plum', 8)],
+      [t('teal', 7), t('teal', 8), t('teal', 9), t('teal', 10)],
+      [t('teal', 11), t('teal', 12), t('teal', 13)],
+    ];
+    expect(checkTurn(s, { table: target, rack: [] }).ok).toBe(true);
+    const steps = planSteps(s, target, s.working, { force: true });
+    replay(s, steps, target);
+    expect(steps.every((x) => x.from.kind === 'rack')).toBe(true);
+  });
+});
+
 describe('hint steps: technique names are true for that step', () => {
   it('a rack tile next to a joker that still stands for a tile is not "replacing the joker"', () => {
     // coral 5-6-J-8 + coral 9, then J-8-9 moves away: the joker still stands for the 7.
