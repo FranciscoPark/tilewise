@@ -196,8 +196,18 @@ function fakeStorage(init: Record<string, string> = {}) {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)), map: m };
 }
 
-async function load(storage: unknown, session: unknown = fakeStorage()) {
+/** The season id written by a pick this season (themeDefaults.ts). */
+const SEASON = '2026-xmas';
+/** A pick saved this season: the theme with the season id beside it. */
+const inSeason = (id: string, extra: Record<string, string> = {}) => ({ 'tilewise.theme': id, 'tilewise.themeSeason': SEASON, ...extra });
+
+/** themeDefaults.ts with the season switched off (set back to Classic and no season id). */
+const SEASON_OFF = { DEFAULT_THEMES: ['classic'], THEME_SEASON: null };
+
+async function load(storage: unknown, session: unknown = fakeStorage(), defaults?: typeof SEASON_OFF) {
   vi.resetModules();
+  vi.doUnmock('../themeDefaults.ts');
+  if (defaults) vi.doMock('../themeDefaults.ts', () => defaults);
   vi.stubGlobal('localStorage', storage);
   vi.stubGlobal('sessionStorage', session);
   return import('../theme.ts');
@@ -272,28 +282,78 @@ describe('theme preference', () => {
     expect((await load(fakeStorage({ 'tilewise.theme': 'neon' }))).DEFAULT_CANDIDATES).toContain('snow');
   });
 
-  it('a browser that chose a theme before keeps it, Classic included', async () => {
-    for (const id of ['classic', 'midnight', 'sorbet']) {
-      const th = await load(fakeStorage({ 'tilewise.theme': id }), fakeStorage({ 'tilewise.themeSession': 'holly' }));
+  it('the season has an id, and a saved pick counts only if it was made in that season', async () => {
+    const { SEASON: season, THEME_SEASON_KEY, savedChoice } = await load(fakeStorage());
+    expect([season, THEME_SEASON_KEY]).toEqual([SEASON, 'tilewise.themeSeason']);
+    expect(savedChoice('classic', SEASON)).toBe('classic');
+    expect(savedChoice('classic', null)).toBe(null);
+    expect(savedChoice('midnight', '2025-xmas')).toBe(null);
+    expect(savedChoice('neon', SEASON)).toBe(null);
+    expect(savedChoice('sorbet', null, null)).toBe('sorbet');
+    expect(savedChoice('sorbet', '2025-xmas', null)).toBe('sorbet');
+  });
+
+  it('a pick saved before this season (Classic or not) is set aside: a seasonal default, the old pick still stored', async () => {
+    for (const id of ['classic', 'midnight', 'sorbet', 'snow']) {
+      const store = fakeStorage({ 'tilewise.theme': id });
+      const session = fakeStorage();
+      const th = await load(store, session);
+      expect(th.DEFAULT_CANDIDATES).toContain(th.getTheme());
+      expect(th.themeChosen()).toBe(false);
+      expect(session.map.get(th.THEME_SESSION_KEY)).toBe(th.getTheme());
+      expect([store.map.get(th.THEME_KEY), store.map.has(th.THEME_SEASON_KEY)]).toEqual([id, false]);
+      // A reload in the same tab keeps the tab's default; the old pick is still not used, and still stored.
+      const again = await load(store, session);
+      expect([again.getTheme(), again.themeChosen()]).toEqual([th.getTheme(), false]);
+      expect(store.map.get(th.THEME_KEY)).toBe(id);
+    }
+    // A pick saved in an earlier season is set aside the same way.
+    const old = await load(fakeStorage({ 'tilewise.theme': 'classic', 'tilewise.themeSeason': '2025-xmas' }), fakeStorage({ 'tilewise.themeSession': 'holly' }));
+    expect([old.getTheme(), old.themeChosen()]).toEqual(['holly', false]);
+  });
+
+  it('a pick made this season is honoured in every new session, Classic included', async () => {
+    for (const id of ['classic', 'midnight', 'holly']) {
+      const th = await load(fakeStorage(inSeason(id)), fakeStorage({ 'tilewise.themeSession': id === 'holly' ? 'snow' : 'holly' }));
       expect([th.getTheme(), th.themeChosen()]).toEqual([id, true]);
     }
   });
 
-  it('a pick is saved per browser and read back on the next visit', async () => {
-    const store = fakeStorage();
+  it('a pick is saved with the season id and read back in new sessions, over a pre-season pick too', async () => {
+    const store = fakeStorage({ 'tilewise.theme': 'sorbet' });
     const th = await load(store);
-    th.setTheme('midnight');
-    expect(store.map.get(th.THEME_KEY)).toBe('midnight');
-    // A new session (fresh session storage) still gets the pick.
-    expect((await load(store, fakeStorage())).getTheme()).toBe('midnight');
+    th.setTheme('classic');
+    expect([store.map.get(th.THEME_KEY), store.map.get(th.THEME_SEASON_KEY)]).toEqual(['classic', SEASON]);
+    // New sessions (fresh session storage) all get the pick.
+    for (let i = 0; i < 3; i++) expect((await load(store, fakeStorage())).getTheme()).toBe('classic');
+  });
+
+  it('season off: a browser that did not choose in the season gets its pre-season pick back; an in-season pick stays', async () => {
+    for (const id of ['classic', 'sorbet']) {
+      const th = await load(fakeStorage({ 'tilewise.theme': id }), fakeStorage({ 'tilewise.themeSession': 'holly' }), SEASON_OFF);
+      expect([th.SEASON, th.DEFAULT_CANDIDATES]).toEqual([null, ['classic']]);
+      expect([th.getTheme(), th.themeChosen()]).toEqual([id, true]);
+    }
+    const chose = await load(fakeStorage(inSeason('holly')), fakeStorage(), SEASON_OFF);
+    expect([chose.getTheme(), chose.themeChosen()]).toEqual(['holly', true]);
+    // The whole run: a pre-season pick, set aside in the season, back after it.
+    const store = fakeStorage({ 'tilewise.theme': 'midnight' });
+    expect((await load(store)).themeChosen()).toBe(false);
+    expect((await load(store, fakeStorage(), SEASON_OFF)).getTheme()).toBe('midnight');
+    // A browser that never chose gets Classic, and a pick with the season off saves no season id.
+    const none = fakeStorage();
+    const off = await load(none, fakeStorage(), SEASON_OFF);
+    expect([off.getTheme(), off.themeChosen()]).toEqual(['classic', false]);
+    off.setTheme('daylight');
+    expect([none.map.get('tilewise.theme'), none.map.has('tilewise.themeSeason')]).toEqual(['daylight', false]);
   });
 
   it('picking the theme that is already showing (the random default) saves it as the choice', async () => {
-    const store = fakeStorage();
+    const store = fakeStorage({ 'tilewise.theme': 'classic' });
     const th = await load(store, fakeStorage({ 'tilewise.themeSession': 'holly' }));
     expect([th.getTheme(), th.themeChosen()]).toEqual(['holly', false]);
     th.setTheme('holly');
-    expect([store.map.get(th.THEME_KEY), th.themeChosen()]).toEqual(['holly', true]);
+    expect([store.map.get(th.THEME_KEY), store.map.get(th.THEME_SEASON_KEY), th.themeChosen()]).toEqual(['holly', SEASON, true]);
     expect((await load(store, fakeStorage({ 'tilewise.themeSession': 'snow' }))).getTheme()).toBe('holly');
   });
 
@@ -316,6 +376,10 @@ describe('theme preference', () => {
     expect(th.DEFAULT_CANDIDATES).toContain(th.getTheme());
     th.setTheme('daylight');
     expect(th.getTheme()).toBe('daylight');
+    const off = await load(blocked, blocked, SEASON_OFF);
+    expect(off.getTheme()).toBe('classic');
+    off.setTheme('midnight');
+    expect(off.getTheme()).toBe('midnight');
   });
 
   it('Snowfall is on until switched off, and remembered', async () => {
@@ -330,16 +394,19 @@ describe('theme preference', () => {
 });
 
 describe('the first-paint script in index.html', () => {
-  /** index.html as Vite serves it (the plugin in vite.config.ts writes the default list in). */
-  async function served() {
+  /** index.html as Vite serves it (the plugin in vite.config.ts writes the default list and the season in). */
+  async function served(defaults?: typeof SEASON_OFF) {
+    vi.resetModules();
+    vi.doUnmock('../themeDefaults.ts');
+    if (defaults) vi.doMock('../themeDefaults.ts', () => defaults);
     const config = (await import('../../../vite.config.ts')).default as { plugins: { name: string; transformIndexHtml?: (html: string) => string }[] };
     const plugin = config.plugins.flat().find((p) => p?.name === 'tilewise-default-themes')!;
     return plugin.transformIndexHtml!(INDEX_HTML);
   }
 
   /** Runs the theme part of the inline script with the given storage and random number; returns the theme it set. */
-  async function paint(local: unknown, session: unknown, random = 0.3) {
-    const html = await served();
+  async function paint(local: unknown, session: unknown, random = 0.3, defaults?: typeof SEASON_OFF) {
+    const html = await served(defaults);
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1];
     const root = { dataset: {} as Record<string, string> };
     const ctx = { localStorage: local, sessionStorage: session, document: { documentElement: root }, Math: Object.assign(Object.create(Math), { random: () => random }) };
@@ -351,14 +418,19 @@ describe('the first-paint script in index.html', () => {
     const th = await load(fakeStorage());
     expect(INDEX_HTML).toContain(`localStorage.getItem('${th.THEME_KEY}')`);
     expect(INDEX_HTML).toContain(`sessionStorage.getItem('${th.THEME_SESSION_KEY}')`);
+    expect(INDEX_HTML).toContain(`localStorage.getItem('${th.THEME_SEASON_KEY}')`);
     expect(INDEX_HTML).toContain(`/^(${th.THEMES.join('|')})$/`);
     expect(await served()).toContain(`var defaults = ${JSON.stringify(th.DEFAULT_CANDIDATES)};`);
+    expect(await served()).toContain(`var season = ${JSON.stringify(th.SEASON)};`);
+    const off = await served(SEASON_OFF);
+    expect(off).toContain('var defaults = ["classic"];');
+    expect(off).toContain('var season = null;');
     for (const id of th.DEFAULT_CANDIDATES) expect(th.THEMES).toContain(id);
   });
 
   it('picks what theme.ts picks: the saved choice, else the tab session, else a random default kept for the tab', async () => {
     const { initialTheme } = await load(fakeStorage());
-    expect(await paint(fakeStorage({ 'tilewise.theme': 'classic' }), fakeStorage())).toBe('classic');
+    expect(await paint(fakeStorage(inSeason('classic')), fakeStorage())).toBe('classic');
     expect(await paint(fakeStorage(), fakeStorage({ 'tilewise.themeSession': 'holly' }), 0)).toBe('holly');
     for (const r of [0, 0.3, 0.5, 0.9]) {
       const session = fakeStorage();
@@ -367,6 +439,43 @@ describe('the first-paint script in index.html', () => {
       expect(session.map.get('tilewise.themeSession')).toBe(theme);
     }
     expect(['snow', 'holly']).toContain(await paint(blocked, blocked));
+  });
+
+  it('follows the season rule as theme.ts does, against the same cases', async () => {
+    // A pre-season pick (Classic or not, or one from an earlier season): the seasonal default, the pick left stored.
+    const preSeason: Record<string, string>[] = [{ 'tilewise.theme': 'classic' }, { 'tilewise.theme': 'sorbet' }, { 'tilewise.theme': 'midnight', 'tilewise.themeSeason': '2025-xmas' }];
+    for (const saved of preSeason) {
+      for (const r of [0, 0.7]) {
+        const th = await load(fakeStorage());
+        const local = fakeStorage(saved);
+        const session = fakeStorage();
+        const theme = await paint(local, session, r);
+        expect(theme).toBe(th.initialTheme(th.savedChoice(saved['tilewise.theme'], saved['tilewise.themeSeason'] ?? null), null, undefined, () => r).theme);
+        expect(['snow', 'holly']).toContain(theme);
+        expect([local.map.get('tilewise.theme'), session.map.get('tilewise.themeSession')]).toEqual([saved['tilewise.theme'], theme]);
+        // A reload in the same tab keeps the tab's default, whatever the random source says now.
+        expect(await paint(local, session, r < 0.5 ? 0.9 : 0)).toBe(theme);
+      }
+    }
+    // A pick made this season is honoured, any theme.
+    for (const id of ['classic', 'daylight', 'holly']) expect(await paint(fakeStorage(inSeason(id)), fakeStorage({ 'tilewise.themeSession': 'snow' }), 0.9)).toBe(id);
+    // The theme readable but the season key throwing: treated like blocked storage, not as a choice.
+    const flaky = {
+      getItem: (k: string) => {
+        if (k === 'tilewise.theme') return 'classic';
+        throw new Error('blocked');
+      },
+      setItem: () => {},
+    };
+    expect(['snow', 'holly']).toContain(await paint(flaky, fakeStorage()));
+  });
+
+  it('with the season off: every saved pick counts, and a browser that never chose gets Classic', async () => {
+    expect(await paint(fakeStorage({ 'tilewise.theme': 'sorbet' }), fakeStorage({ 'tilewise.themeSession': 'holly' }), 0, SEASON_OFF)).toBe('sorbet');
+    expect(await paint(fakeStorage({ 'tilewise.theme': 'classic' }), fakeStorage(), 0, SEASON_OFF)).toBe('classic');
+    expect(await paint(fakeStorage(inSeason('holly')), fakeStorage(), 0, SEASON_OFF)).toBe('holly');
+    expect(await paint(fakeStorage(), fakeStorage({ 'tilewise.themeSession': 'holly' }), 0.9, SEASON_OFF)).toBe('classic');
+    expect(await paint(blocked, blocked, 0.9, SEASON_OFF)).toBe('classic');
   });
 });
 
