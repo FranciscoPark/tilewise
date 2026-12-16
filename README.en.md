@@ -148,14 +148,14 @@ There are four levels, from weakest to strongest.
 | level | how it plays |
 |---|---|
 | Beginner | Lays one set from its own rack per turn, often misses a move it could make, and opens late. |
-| Easy | Lays up to two sets per turn and adds one tile to a table set only near the end. Sometimes misses a move. This is the default. |
+| Easy | Lays up to three sets per turn and adds one tile to a table set when one fits. Sometimes misses a move, and opens a little late. This is the default. |
 | Normal | Plays everything it can and adds tiles to table sets, but never rearranges the table. |
-| Hard | Rearranges the table: splits and recombines sets, frees jokers from the table and reuses them, and saves its own jokers. |
+| Hard | Rearranges the table, up to three sets at a time: splits and recombines sets, frees jokers from the table and reuses them, and saves its own jokers. On some turns it does not look for a rearrangement. |
 
 - **Think time.** Every computer player pauses for about 1 to 3 seconds before it moves, a little longer for bigger moves, and never past the turn timer or the chess-clock bank. Strength does not depend on the pause. In solo play the speed setting scales it.
 - **Stand-ins play at Easy.** When the computer plays for a human (the host's **Bot** button on an absent player's card, or the **Bot** switch in the top bar that plays your own turns), it always plays at Easy, whatever level the lobby uses.
 - **Where you choose.** Solo: in the setup screen (remembered). Online: the host picks a level for each computer seat in the lobby.
-- Beginner and Easy draw their randomness from a secret key made fresh for every round (see [Randomness and fairness](#randomness-and-fairness)). In a seeded game the key comes from the seed too, so the game plays out the same way every time. Every plan still goes through the same turn check, so a computer player never leaves an invalid table. When the pool is empty, the weak levels stop missing moves, so they cannot stall a game.
+- Beginner and Easy draw their randomness from a secret key made fresh for every round (see [Randomness and fairness](#randomness-and-fairness)). In a seeded game the key comes from the seed too, so the game plays out the same way every time. Every plan still goes through the same turn check, so a computer player never leaves an invalid table. When the pool is empty (for Easy, once 12 tiles or fewer are left), the weak levels stop missing moves, so they cannot stall a game.
 
 ![Choosing the computer level](docs/screenshots/setup-levels-en.png)
 
@@ -184,11 +184,39 @@ With 106 tiles, 5 or 6 players leave very little in the pool: 6 players get 84 o
 | level | 4 players: win rate (even share 25%) | 6 players: win rate (even share 16.7%) |
 |---|---|---|
 | Beginner | 5.7% | 1.7% |
-| Easy | 14.7% | 4.0% |
+| Easy | 20.0% | 3.3% |
 | Normal | 23.0% | 18.0% |
-| Hard | 81.7% | 72.3% |
+| Hard | 49.3% | 41.7% |
 
-At 6 players the weak levels win much less often. The 160-tile pool rarely runs out, so Beginner and Easy rarely reach the end phase where they play at full strength, and on a big table Normal gains more from rearranging tricks they do not use. A weak seat also makes games a little longer: at 4 players, stalemates rise from 12.3% to 29.0% (Easy) and 28.7% (Beginner).
+At 6 players the weak levels win much less often. The 160-tile pool rarely runs out, so Beginner and Easy rarely reach the end phase where they play at full strength, and on a big table Normal gains more from rearranging tricks they do not use. A weak seat also makes games a little longer: at 4 players, stalemates rise from 12.3% to 18.3% (Easy) and 28.7% (Beginner).
+
+**Pace at each level** (every seat at that level; 1,000 games per row, 200 for Hard). A draw here is a turn on which the player drew a tile (or passed with the pool empty) instead of playing; a dry spell is the longest stretch of turns in a game on which nobody played.
+
+| level | players | turns that are draws | longest dry spell (avg) | blocked ending | turns per player (avg) | first seat wins (even share) |
+|---|---|---|---|---|---|---|
+| Beginner | 2 | 74.6% | 12.3 | 66.5% | 53.3 | 53.2% (50%) |
+| Beginner | 4 | 69.1% | 13.0 | 54.4% | 19.6 | 28.0% (25%) |
+| Easy | 2 | 59.5% | 9.3 | 14.9% | 60.9 | 54.0% (50%) |
+| Easy | 4 | 51.7% | 8.9 | 14.5% | 21.2 | 26.4% (25%) |
+| Easy | 6 | 49.9% | 9.2 | 1.7% | 21.5 | 16.8% (16.7%) |
+| Normal | 2 | 57.8% | 8.2 | 14.4% | 59.0 | 54.5% (50%) |
+| Normal | 4 | 52.1% | 7.9 | 12.8% | 18.7 | 27.4% (25%) |
+| Normal | 6 | 50.4% | 7.7 | 0.6% | 12.7 | 15.9% (16.7%) |
+| Hard | 2 | 58.3% | 7.8 | 2.5% | 47.7 | 51.0% (50%) |
+| Hard | 4 | 51.2% | 7.1 | 1.0% | 12.9 | 26.5% (25%) |
+| Hard | 6 | 49.8% | 5.9 | 0.0% | 8.4 | 15.5% (16.7%) |
+
+Easy now plays about as often as Normal, so a game against it moves along. Its games run a few turns longer, because it often plays a single tile where Normal would play several.
+
+**The ladder at 2 players** (how often the row level beats the column level; seats alternate; 1,000 games per pair, 600 for Hard):
+
+| | Beginner | Easy | Normal |
+|---|---|---|---|
+| Easy | 68.3% | | |
+| Normal | 71.3% | 57.3% | |
+| Hard | 81.0% | 82.5% | 78.0% |
+
+Between two players with the simple levels, the deal decides much of the game, so Easy and Normal stay close head to head. Against three Normal players the gap is clearer (20.0% against 23.0%, table above).
 
 **14 or 16 tiles at 5 to 6 players** (Normal level, 100 games per row):
 
@@ -201,7 +229,7 @@ At 6 players the weak levels win much less often. The 160-tile pool rarely runs 
 
 Two more tiles each bring the opening meld almost a turn earlier and shorten the game by 6 to 21%. Stalemates stay rare either way, so 14 remains the default and 16 is an option for groups that want a faster start. With 100 games per row, differences of a few points are within noise.
 
-The full report (also Hard against Normal, and the same deal comparison with Hard players) takes a little over a minute: `npm run simulate`.
+The full report (also Hard against Normal, and the same deal comparison with Hard players) takes a few minutes: `npm run simulate`. `npm run simulate -- 300 pace,ladder` runs only some sections (`counts`, `hard`, `deal`, `levels`, `pace`, `ladder`).
 
 ## Randomness and fairness
 
@@ -234,7 +262,7 @@ src/engine/    rules engine: pure TypeScript, no DOM, shared by the browser and 
   hardBot.ts     Hard computer player
   hint.ts        hints: the best legal move from what the player can see
   review.ts      post-game review: the round turn by turn, missed plays
-  levels.ts      the four levels, Beginner/Easy handicaps, think time
+  levels.ts      the four levels, the Beginner/Easy/Hard handicaps, think time
   simulate.ts    computer-vs-computer games for the balance report
 src/net/       wire protocol and the per-player view that hides other racks and the pool
 src/ui/        React interface (home, setup, table, lobby, results, tutorial, review, i18n)
@@ -251,7 +279,7 @@ All game state is plain JSON and every change goes through `reducer(state, actio
 | `npm run dev` | development server with hot reload at http://localhost:5173 (solo play only) |
 | `npm run build` | type-checks the engine, the app and the server, then bundles the app into `dist/` |
 | `npm test` | unit and integration tests (Vitest): rules, computer players, table layout, server rooms, i18n |
-| `npm run simulate` | balance report from computer-vs-computer games (a little over a minute) |
+| `npm run simulate` | balance report from computer-vs-computer games (a few minutes) |
 | `npm run e2e` | drives the solo game in Google Chrome and saves screenshots to `screenshots/` |
 | `npm run e2e:online` | after `npm run build`: several browser players and computer players play an online game, including a host restart, a PIN rejoin and dropped connections (`E2E_ONLY=reconnect` runs only those), and a spectator with reactions (`E2E_ONLY=spectate`) |
 | `npm run host` | builds, then serves the game and the multiplayer server |
