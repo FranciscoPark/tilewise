@@ -4,9 +4,7 @@ import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { DEFAULT_THEMES, THEME_SEASON } from './src/ui/themeDefaults.ts';
-
-/** Text files the host serves compressed (server/app.ts picks .br or .gz by Accept-Encoding). */
-const COMPRESS = /\.(html|js|css|svg|json)$/;
+import { isCompressible } from './server/compress.ts';
 
 export default defineConfig({
   plugins: [
@@ -23,7 +21,7 @@ export default defineConfig({
       writeBundle(options: { dir?: string }, bundle: Record<string, { type: string; code?: string; source?: string | Uint8Array }>) {
         const dir = options.dir ?? 'dist';
         for (const [file, out] of Object.entries(bundle)) {
-          if (!COMPRESS.test(file)) continue;
+          if (!isCompressible(file)) continue;
           const data = Buffer.from(out.type === 'chunk' ? out.code! : out.source!);
           const br = brotliCompressSync(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
           if (br.length < data.length) writeFileSync(join(dir, `${file}.br`), br);
