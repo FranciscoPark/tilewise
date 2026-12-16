@@ -8,11 +8,12 @@ import { type TileId, tileInfo } from './tiles.ts';
 /*
  * Computer player levels, weakest to strongest:
  *   beginner  plays complete sets from its own rack only, a few at a time, often misses a play, opens late
- *   easy      like beginner but adds one tile to a table set each turn; misses less, opens sooner
+ *   easy      like beginner but also adds a tile to a table set when one fits; misses less, opens sooner
  *   normal    the original simple bot (plays everything it can, lays off, small table tricks)
  *   hard      rearranges up to three table sets at a time (hardBot.ts), and on some turns does not look
  *
- * The two weak levels are built from human-like "levers" (WeakProfile). Their
+ * The two weak levels are built from human-like "levers" (WeakProfile), and
+ * Hard from a smaller search and an occasional miss (HardProfile). Their
  * randomness is derived from the game's secret botKey, the turn and the seat,
  * so a seeded game replays exactly (tests, simulation) without adding RNG
  * state to GameState, and nobody without the key can predict it.
@@ -85,7 +86,7 @@ export const WEAK_PROFILES: Record<'beginner' | 'easy', WeakProfile> = {
 };
 
 export interface HardProfile {
-  /** Chance per turn (after the initial meld) to overlook rearrangements: it lays its own sets and single tiles only. */
+  /** Chance per turn (after the initial meld) to overlook rearrangements: it plays only its own sets and tiles added to table sets, as Normal does. */
   miss: number;
   /** How far it may rework the table when it does look. */
   search: HardSearch;

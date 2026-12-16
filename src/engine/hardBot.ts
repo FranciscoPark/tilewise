@@ -389,6 +389,8 @@ const isJ = (id: TileId) => tileInfo(id).joker;
  *    opponent is close to going out (then their 30-point penalty matters more).
  *  - Several candidate plans (including the Easy plan) are scored and the best
  *    legal one is played. Every plan is checked with checkTurn.
+ *  - `search` bounds the table re-solves: the hint uses the full search, the
+ *    Hard level a smaller one (HARD_PROFILE in levels.ts).
  */
 export function planHardTurn(state: GameState, budgetMs = HARD_BUDGET_MS, search: HardSearch = FULL_SEARCH): WorkingInput | null {
   const rules = state.rules;
