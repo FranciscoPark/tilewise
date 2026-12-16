@@ -3,7 +3,9 @@
  *   1. every player count with the standard rules (Normal bots), plus the 106-tile control at 5-6 players;
  *   2. Hard vs Normal: win rate of Hard bots against Normal bots, seats rotated so neither side gets the first move more often;
  *   3. deal size at 5 and 6 players: 14 vs 16 starting tiles, with all-Normal and all-Hard tables;
- *   4. computer levels: one seat at each level against Normal bots at 4 and 6 players (at least 300 games per cell).
+ *   4. computer levels: one seat at each level against Normal bots at 4 and 6 players (at least 300 games per cell);
+ *   5. pace: every seat at one level, at 2, 4 and 6 players: how often nobody plays (draw share, longest all-draw stretch) and how often games end blocked;
+ *   6. the level ladder at 2 players: each level against each weaker one, seats alternating.
  *   npm run simulate              (default game counts)
  *   npm run simulate -- 600       (games per row for the standard table; the slower Hard rows use a third of it)
  */
@@ -62,6 +64,29 @@ console.log('|---|---|---|---|---|---|---|');
 for (const level of BOT_LEVELS) {
   const [a, b] = [4, 6].map((players) => levelVsField({ players, level, field: 'normal', games: levelGames, seedBase: 'levels' }));
   console.log(`| ${level} | **${pct(a.winRate)}** | ${pct(a.stalemateShare)} | ${f1(a.avgTurnsPerPlayer)} (${f1(a.p90TurnsPerPlayer)}) | **${pct(b.winRate)}** | ${pct(b.stalemateShare)} | ${f1(b.avgTurnsPerPlayer)} (${f1(b.p90TurnsPerPlayer)}) |`);
+}
+
+const paceGames = Math.max(300, games);
+const paceHard = Math.max(100, hardGames);
+console.log(`\n## 5. Pace: every seat at one level (${paceGames} games per row, ${paceHard} for Hard)\n`);
+console.log("A 'draw' is a turn on which the player drew a tile (or passed, with the pool empty) instead of playing. The drought is the longest run of turns, across all seats, on which nobody played.\n");
+console.log('| level | players | games | draw share of turns | longest drought avg (max) | games with a drought of 2+ full rounds | blocked ending | turns/player avg | 1st seat win rate (fair) |');
+console.log('|---|---|---|---|---|---|---|---|---|');
+for (const level of BOT_LEVELS) {
+  for (const players of [2, 4, 6]) {
+    const r = simulate({ players, games: level === 'hard' ? paceHard : paceGames, seedBase: 'pace', level });
+    console.log(`| ${level} | ${players} | ${r.games} | **${pct(r.drawShare)}** | ${f1(r.avgLongestDrawStreak)} (${r.maxDrawStreak}) | ${pct(r.twoRoundDroughtShare)} | **${pct(r.stalemateShare)}** | ${f1(r.avgTurnsPerPlayer)} | ${pct(r.winRateBySeat[0])} (${pct(1 / players)}) |`);
+  }
+}
+
+const ladderGames = Math.max(300, games);
+console.log(`\n## 6. Level ladder, 2 players (${ladderGames} games per pair, the stronger level moves first in every other game)\n`);
+console.log('| row beats column | ' + BOT_LEVELS.slice(0, -1).join(' | ') + ' |');
+console.log('|---|' + BOT_LEVELS.slice(0, -1).map(() => '---').join('|') + '|');
+for (const [i, strong] of BOT_LEVELS.entries()) {
+  if (i === 0) continue;
+  const cells = BOT_LEVELS.slice(0, -1).map((weak, j) => (j < i ? `**${pct(headToHead({ players: 2, hardSeats: 1, games: ladderGames, seedBase: 'ladder', strong, weak }).hardWinRate)}**` : ''));
+  console.log(`| ${strong} | ${cells.join(' | ')} |`);
 }
 
 console.log(`\nDone in ${((Date.now() - t0) / 1000).toFixed(1)} s. Seat 1 always moves first; 'meld turn' counts the player's own turns.`);

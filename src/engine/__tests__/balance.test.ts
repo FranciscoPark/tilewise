@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type GameState,
   type TileId,
+  HARD_PROFILE,
   STANDARD_RULES,
   arrangeTable,
   botActions,
@@ -10,7 +11,9 @@ import {
   deal16Rules,
   isTableValid,
   planBotTurn,
+  planHardLevelTurn,
   planHardTurn,
+  planHint,
   playBotGame,
   reducer,
   solveCover,
@@ -50,7 +53,23 @@ describe('Hard bot: table rearrangement', () => {
     expect(played(s, hard)).toBeGreaterThan(played(s, easy));
   });
 
-  it('frees a joker from the table and reuses it', () => {
+  it('at its level it overlooks a rework on some turns; the hint never does', () => {
+    const s = setup({
+      racks: [[t('coral', 5), t('amber', 5), t('plum', 12)], [t('amber', 2)]],
+      table: [
+        [t('teal', 2), t('teal', 3), t('teal', 4), t('teal', 5), t('teal', 6), t('teal', 7), t('teal', 8)],
+        [t('teal', 9), t('coral', 9), t('amber', 9)],
+      ],
+      melded: [true, true],
+    });
+    expect(played(s, planHardLevelTurn(s, { ...HARD_PROFILE, miss: 0 }))).toBeGreaterThanOrEqual(2);
+    // Not looking for a rework, it sees no play here (nor does Normal) and draws.
+    expect(planHardLevelTurn(s, { ...HARD_PROFILE, miss: 1 })).toBeNull();
+    const hint = planHint(s, 0);
+    expect(hint.kind).toBe('play');
+  });
+
+    it('frees a joker from the table and reuses it', () => {
     // Table run teal 4-J-6; rack teal 5 + coral 11 + amber 11 -> teal 4-5-6 and J with the 11s.
     const s = setup({
       racks: [[t('teal', 5), t('coral', 11), t('amber', 11)], [t('amber', 2)]],
@@ -105,9 +124,9 @@ describe('Hard bot: table rearrangement', () => {
     expect(maxMs).toBeLessThan(800);
   });
 
-  it('beats Normal (the original bot) head to head', () => {
+  it('beats Normal (the original bot) head to head, but not nearly every game', () => {
     let hardWins = 0;
-    const games = 40;
+    const games = 100;
     for (let g = 0; g < games; g++) {
       // Two players, alternate who moves first.
       const levels = (g % 2 === 0 ? ['hard', 'normal'] : ['normal', 'hard']) as ('hard' | 'normal')[];
@@ -115,7 +134,8 @@ describe('Hard bot: table rearrangement', () => {
       if (levels[r.stats.winner] === 'hard') hardWins++;
     }
     expect(hardWins / games).toBeGreaterThan(0.6);
-  });
+    expect(hardWins / games).toBeLessThanOrEqual(0.85);
+  }, 120000);
 });
 
 describe('deal-16 rule set', () => {

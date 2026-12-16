@@ -311,11 +311,13 @@ function neighbourhood(table: TileId[][], t: TileId, reach: number, max: number)
  * Improve a working table by neighbourhood re-solves. Mutates nothing; returns
  * the new table and rack. `deadline` bounds the whole loop.
  */
-export function rearrange(table: TileId[][], rack: TileId[], rules: RuleSet, opts: { jokerValue: number; deadline: number }): { table: TileId[][]; rack: TileId[] } {
+export function rearrange(table: TileId[][], rack: TileId[], rules: RuleSet, opts: { jokerValue: number; deadline: number; search?: HardSearch }): { table: TileId[][]; rack: TileId[] } {
+  const search = opts.search ?? FULL_SEARCH;
   let T = table.map((s) => [...s]);
   let R = [...rack];
+  if (search.reworkSets <= 0) return { table: T, rack: R };
   // Small tables: one global solve first.
-  if (T.flat().length <= 24) {
+  if (T.flat().length <= search.globalTiles) {
     const r = solveCover(T.flat(), R, rules, { jokerValue: opts.jokerValue, nodes: 40000, deadline: opts.deadline });
     if (r && r.used.length > 0 && r.value > 0) {
       T = r.sets;
@@ -332,10 +334,7 @@ export function rearrange(table: TileId[][], rack: TileId[], rules: RuleSet, opt
     });
     for (const t of order) {
       if (Date.now() > opts.deadline) break;
-      for (const [reach, max] of [
-        [2, 4],
-        [3, 7],
-      ] as const) {
+      for (const [reach, max] of neighbourhoodSizes(search.reworkSets)) {
         const idx = neighbourhood(T, t, reach, max);
         if (idx.length === 0) continue;
         const req = idx.flatMap((i) => T[i]);
@@ -355,6 +354,25 @@ export function rearrange(table: TileId[][], rack: TileId[], rules: RuleSet, opt
   return { table: T, rack: R };
 }
 
+/** How far the Hard search may rework the table (the hint always uses the full search). */
+export interface HardSearch {
+  /** Most table sets one re-solve dissolves (0 = never rearranges, only lays its own sets and single tiles). */
+  reworkSets: number;
+  /** Re-solve the whole table at once while it holds at most this many tiles. */
+  globalTiles: number;
+}
+
+export const FULL_SEARCH: HardSearch = { reworkSets: 7, globalTiles: 24 };
+
+/** The re-solve neighbourhoods tried for each rack tile: [colour reach, most sets], near ones first. */
+function neighbourhoodSizes(reworkSets: number): (readonly [number, number])[] {
+  if (reworkSets <= 4) return [[2, reworkSets]];
+  return [
+    [2, 4],
+    [3, reworkSets],
+  ];
+}
+
 /** Time budget for one Hard turn (ms). Typical turns finish far sooner: the search stops when nothing improves. */
 export const HARD_BUDGET_MS = 180;
 
@@ -372,7 +390,7 @@ const isJ = (id: TileId) => tileInfo(id).joker;
  *  - Several candidate plans (including the Easy plan) are scored and the best
  *    legal one is played. Every plan is checked with checkTurn.
  */
-export function planHardTurn(state: GameState, budgetMs = HARD_BUDGET_MS): WorkingInput | null {
+export function planHardTurn(state: GameState, budgetMs = HARD_BUDGET_MS, search: HardSearch = FULL_SEARCH): WorkingInput | null {
   const rules = state.rules;
   const player = state.players[state.current];
   const rack = [...player.rack];
@@ -406,7 +424,7 @@ export function planHardTurn(state: GameState, budgetMs = HARD_BUDGET_MS): Worki
     const held = rack.filter((x) => !avail.includes(x));
     const packing = bestPacking(avail, rules, (tiles, points) => tiles * 1000 + points, 20000, deadline);
     const m = materialise(packing, avail);
-    const r = rearrange([...table, ...m.sets], m.rack, rules, { jokerValue, deadline });
+    const r = rearrange([...table, ...m.sets], m.rack, rules, { jokerValue, deadline, search });
     const T = r.table.map((s) => [...s]);
     const R = [...r.rack];
     layOff(T, R, rules);
