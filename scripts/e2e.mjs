@@ -1421,7 +1421,7 @@ if (want('lang')) {
     const rack = ['teal.10.1', 'teal.11.1', 'teal.12.1', 'coral.5.1', 'amber.6.1', 'plum.2.1'];
     const all = [...s.pool, ...s.players.flatMap((p) => p.rack)].filter((t) => !rack.includes(t));
     const players = s.players.map((p, i) => ({ ...p, rack: i === 0 ? rack : all.slice(0, 14), hasMelded: false }));
-    T.replace({ ...s, players, pool: all.slice(14), current: 0, turn: s.turn + 2, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, log: [{ turn: s.turn + 1, seat: 1, kind: 'draw', tiles: 1 }] });
+    T.replace({ ...s, players, pool: all.slice(14), current: 0, turn: s.turn + 2, table: [], tablePos: [], working: { table: [], rack: [...rack], pos: [] }, log: [{ turn: s.turn, seat: 0, kind: 'draw', tiles: 1 }, { turn: s.turn + 1, seat: 1, kind: 'draw', tiles: 1 }] });
   });
   await page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('내 차례'), null, { timeout: 15000 });
   await dragToCell(page, '[data-testid="rack"] [data-tile="coral.5.1"]', 2, 3);
@@ -1431,6 +1431,8 @@ if (want('lang')) {
   const logKo = await page.textContent('[data-testid="log-strip"]');
   await page.screenshot({ path: `${OUT}feature-game-ko-1280x720.png` });
   check(setupTitle === '혼자 하기' && reasonKo === '3장보다 적어요' && blockedKo.includes('틀린 세트') && logKo.includes('Ada 님이 한 장 뽑음'), `${L}: in Korean the set reason ("${reasonKo}"), the End-turn reason ("${blockedKo}") and the log ("${logKo.trim()}") are localized`);
+  // The player's own line is in the first person, with no 님 on 나.
+  check(logKo.includes('내가 한 장 뽑음') && !logKo.includes('나 님'), `${L}: the player's own move reads "내가 한 장 뽑음", not "나 님이…" ("${logKo.trim()}")`);
   // A refused move: the toast is Korean too.
   await page.evaluate(() => {
     const T = window.__tilewise;
@@ -3633,6 +3635,7 @@ if (want('hint-steps')) {
   const done = await page.textContent('[data-testid="hint-text"]');
   const endGuided = await page.$eval('[data-testid="end-turn"]', (b) => !b.disabled && b.classList.contains('guided'));
   check(c.live === c.count && /All steps done/.test(done) && endGuided, `${L}: after the last step the card says so, shows the finished table and points at End turn ("${done}")`);
+  check((done.match(/End turn/g) ?? []).length === 1, `${L}: the last card says "End turn" once, not twice ("${done}")`);
   const turn = await page.$eval('[data-testid="game"]', (e) => Number(e.dataset.turn));
   await page.click('[data-testid="end-turn"]');
   check(await until(page, (t) => Number(document.querySelector('[data-testid="game"]')?.dataset.turn) > t, turn), `${L}: End turn accepts the table the steps built`);
@@ -3843,7 +3846,7 @@ if (want('hint-steps')) {
       await stepsReady(p);
       c = await card(p);
       check(c.count >= 4 && c.tech === 'split', `${L} ${lang} ${vw}x${vh}: the rework hint starts by splitting the teal run (${c.count} steps): "${c.text}"`);
-      if (lang === 'ko') check(/청록 4/.test(c.text) && /런/.test(c.text) && /니다\./.test(c.text) && !/[a-z]{3,}/.test(c.text), `${L} ko: the step reads in Korean (합니다체), with the game's colour names: "${c.text}"`);
+      if (lang === 'ko') check(/청록 4/.test(c.text) && /런/.test(c.text) && /요\./.test(c.text) && !/니다|십시오/.test(c.text) && !/[a-z]{3,}/.test(c.text), `${L} ko: the step reads in Korean (해요체, like the tutorial), with the game's colour names: "${c.text}"`);
       // Walk every step with Next: the card never covers what the step points at.
       const coveredAt = [];
       for (let i = 0; i < c.count; i++) {
@@ -4199,7 +4202,8 @@ if (want('keys-guide')) {
   }
   await page.waitForSelector('[data-testid="results"]', { timeout: 60000 });
   const inDialog = await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
-  const resultSaid = await heard(page, 'You win the round');
+  // One sentence break between the title and the rest ("…round! You emptied your rack.", never "round!. You emptied their rack.").
+  const resultSaid = await heard(page, 'You win the round! You emptied your rack.');
   const toReview = await tabTo(page, (a) => a === 'review');
   await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="review-screen"]');

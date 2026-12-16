@@ -1,7 +1,8 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { type Stats, createReadStream, fstatSync, statSync } from 'node:fs';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ClientMsg, PingMsg, PongMsg, ServerMsg } from '../src/net/protocol.ts';
 import { type Conn, type ManagerOptions, type Room, type RoomOptions, RoomManager } from './room.ts';
@@ -36,6 +37,33 @@ const TYPES: Record<string, string> = {
 };
 
 const MSG_TYPES = new Set(['create', 'join', 'config', 'start', 'working', 'endTurn', 'draw', 'botSeat', 'removeSeat', 'nextRound', 'ready', 'reclaim', 'react', 'hint', 'review', 'leave', 'watch', 'sit', 'removeWatcher']);
+
+/** Files the build wrote compressed copies of (see vite.config.ts), served when the browser accepts them. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json']);
+const ENCODINGS = [
+  { name: 'br', ext: '.br' },
+  { name: 'gzip', ext: '.gz' },
+] as const;
+
+/** The encodings an Accept-Encoding header allows (an explicit q=0 refuses one). */
+export function acceptedEncodings(header: string | string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const part of String(header ?? '').split(',')) {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+    if (name && !(q && Number(q.slice(2)) === 0)) out.add(name);
+  }
+  return out;
+}
+
+/** A file's stats, or null when it is missing or unreadable (the build may be rewriting dist while the host serves). */
+function tryStat(file: string): Stats | null {
+  try {
+    return statSync(file, { throwIfNoEntry: false }) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -106,18 +134,60 @@ export function startHost(opts: HostOptions = {}): Promise<Host> {
       res.writeHead(403).end();
       return;
     }
-    if (!existsSync(file) || statSync(file).isDirectory()) file = join(distDir, 'index.html'); // SPA fallback (/?room=CODE)
-    if (!existsSync(file)) {
+    let stat = tryStat(file);
+    if (!stat || stat.isDirectory()) {
+      file = join(distDir, 'index.html'); // SPA fallback (/?room=CODE)
+      stat = tryStat(file);
+    }
+    if (!stat?.isFile()) {
       res.writeHead(404, { 'content-type': 'text/plain' }).end('Client not built: run `npm run build` (or `npm run host`).');
       return;
     }
     const hashed = file.includes(`${sep}assets${sep}`);
-    res.writeHead(200, {
+    const headers: Record<string, string | number> = {
       'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
       'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
+    };
+    let body = file;
+    let size = stat.size;
+    if (COMPRESSIBLE.has(extname(file))) {
+      headers.vary = 'Accept-Encoding';
+      const accepted = acceptedEncodings(req.headers['accept-encoding']);
+      for (const e of ENCODINGS) {
+        const copy = accepted.has(e.name) ? tryStat(file + e.ext) : null;
+        if (copy?.isFile()) {
+          headers['content-encoding'] = e.name;
+          body = file + e.ext;
+          size = copy.size;
+          break;
+        }
+      }
+    }
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { ...headers, 'content-length': size }).end();
+      return;
+    }
+    // The file can vanish between the checks above and the read (`npm run build` empties dist while the host serves).
+    // Headers go out only once it is open, so a failed open still gets a status; a failure after that cuts the response.
+    const stream = createReadStream(body);
+    stream.once('open', (fd: number) => {
+      let length: number;
+      try {
+        length = fstatSync(fd).size; // what this open file holds, even if the build replaced the path meanwhile
+      } catch {
+        length = size;
+      }
+      res.writeHead(200, { ...headers, 'content-length': length });
+      pipeline(stream, res, (err) => {
+        if (err && !res.destroyed) res.destroy();
+      });
     });
-    if (req.method === 'HEAD') return void res.end();
-    createReadStream(file).pipe(res);
+    stream.once('error', (err: NodeJS.ErrnoException) => {
+      if (res.headersSent) return; // pipeline's callback ends the response
+      opts.log?.(`could not read ${body}: ${err.message}`);
+      res.writeHead(err.code === 'ENOENT' ? 404 : 500, { 'content-type': 'text/plain' }).end(err.code === 'ENOENT' ? 'Not found.' : 'Server error.');
+    });
+    res.once('close', () => stream.destroy());
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });

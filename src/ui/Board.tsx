@@ -96,9 +96,11 @@ function defaultTileSize(players: number, compact: boolean, scale = 1) {
   return Math.round(tw * scale);
 }
 
-export function logText(e: LogEntry, view: Pick<PublicGame, 'players'>, t: T) {
+/** A log line; the viewer's own moves read "You drew a tile", not their name in the third person. */
+export function logText(e: LogEntry, view: Pick<PublicGame, 'players' | 'mySeat'>, t: T) {
   const name = view.players[e.seat]?.name ?? '?';
-  return t(`log.${e.kind}` as MessageKey, { name, tiles: e.tiles, count: e.kind === 'play' ? e.tiles : undefined });
+  const key = e.seat === view.mySeat && hasKey(`log.you.${e.kind}`) ? `log.you.${e.kind}` : `log.${e.kind}`;
+  return t(key as MessageKey, { name, tiles: e.tiles, count: e.kind === 'play' ? e.tiles : undefined });
 }
 
 /** A rejected action as shown to the player: a translatable code when there is one, else the server's text. */

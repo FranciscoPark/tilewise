@@ -7,7 +7,7 @@ import { ko } from '../i18n/ko.ts';
 /* Every English string has a Korean one, with the same placeholders; every code the engine/server can send has text. */
 
 // `{tiles_을}` is `{tiles}` with its Korean particle attached (hintWords.withParticles): the same placeholder.
-const placeholders = (s: string) => [...new Set([...s.matchAll(/\{([^{}\s]+)\}/g)].map((m) => m[1].replace(/_(을|이|은|과|으로)$/, '')))].sort();
+const placeholders = (s: string) => [...new Set([...s.matchAll(/\{([^{}\s]+)\}/g)].map((m) => m[1].replace(/_(을|이|은|과|으로|이에요)$/, '')))].sort();
 
 describe('i18n', () => {
   it('Korean has every key, and nothing extra', () => {
@@ -38,6 +38,30 @@ describe('i18n', () => {
     for (const k of keys) {
       expect(k in en, k).toBe(true);
       expect(k in ko, k).toBe(true);
+    }
+  });
+
+  it("the viewer's own moves and win read in the second person, without 님 on 나", () => {
+    expect(translate('en', 'log.you.out', {})).toBe('You emptied your rack!');
+    expect(translate('en', 'log.you.play', { tiles: 1, count: 1 })).toBe('You played 1 tile');
+    expect(translate('en', 'results.outYou', {})).toBe('You emptied your rack.');
+    expect(translate('ko', 'log.you.play', { tiles: 4, count: 4 })).toBe('내가 4장을 냄');
+    expect(translate('ko', 'results.outYou', {})).toBe('랙을 모두 비웠어요.');
+    // Every log line with a name has a viewer variant, and none of them names or honours the viewer.
+    for (const k of Object.keys(en).filter((k) => /^log\.(meld|play|draw|pass|timeout|out)(_one)?$/.test(k))) {
+      const you = k.replace('log.', 'log.you.');
+      expect(you in en, you).toBe(true);
+      expect((en as Record<string, string>)[you]).not.toMatch(/\{name\}|their/);
+      expect((ko as Record<string, string>)[you]).not.toMatch(/\{name\}|님/);
+    }
+  });
+
+  it('Korean hints use 해요체 like the rest of the game, and the last step says "End turn" once', () => {
+    const hints = Object.entries(ko).filter(([k]) => k.startsWith('hint.'));
+    expect(hints.filter(([, v]) => /니다|십시오|셨/.test(v))).toEqual([]);
+    for (const lang of ['en', 'ko'] as const) {
+      const done = `${translate(lang, 'hint.done')} ${translate(lang, 'hint.final', { sets: 'X', sets_이: 'X가' })}`;
+      expect(done.match(/End turn|턴 끝내기/g), done).toHaveLength(1);
     }
   });
 
