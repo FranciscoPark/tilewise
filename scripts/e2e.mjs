@@ -4,11 +4,10 @@
  *   npm run e2e            (expects Google Chrome installed; starts its own dev server)
  * Screenshots go to ./screenshots.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright-core';
+import { launchChrome } from './e2e-chrome.mjs';
 import { THEME_SEASON } from '../src/ui/themeDefaults.ts';
 
 const PORT = Number(process.env.E2E_PORT) || 5179;
@@ -37,30 +36,7 @@ await new Promise((resolve, reject) => {
 const ONLY = process.env.E2E_ONLY;
 const want = (name) => !ONLY || ONLY.split(',').includes(name);
 
-/*
- * On an Apple Silicon Mac, an Intel build of Node runs under Rosetta, and the Chrome it starts inherits that: the
- * universal binary runs in its Intel slice and every page is several times slower. Start Chrome natively instead
- * (through `arch -arm64`); E2E_ROSETTA=1 keeps the emulated browser on purpose (a stand-in for a slow machine).
- */
-const translated = (() => {
-  if (process.platform !== 'darwin') return false;
-  try {
-    return execFileSync('/usr/sbin/sysctl', ['-n', 'sysctl.proc_translated'], { encoding: 'utf8' }).trim() === '1';
-  } catch {
-    return false; // An Intel Mac has no such key.
-  }
-})();
-const forceRosetta = /^(1|true|yes)$/i.test(process.env.E2E_ROSETTA ?? '');
-const CHROME_APP = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const nativeChrome = (() => {
-  if (!translated || forceRosetta || !existsSync(CHROME_APP)) return null;
-  // One fixed launcher per user (rewritten each run, so it always matches this script); nothing piles up in tmp.
-  const file = path.join(os.tmpdir(), 'tilewise-e2e-chrome-arm64.sh');
-  writeFileSync(file, `#!/bin/sh\nexec /usr/bin/arch -arm64 "${CHROME_APP}" "$@"\n`, { mode: 0o755 });
-  return file;
-})();
-console.log(nativeChrome ? 'Chrome: native arm64 (this Node runs under Rosetta)' : translated ? 'Chrome: under Rosetta (E2E_ROSETTA set, or Chrome not in /Applications)' : 'Chrome: default launch');
-const browser = await chromium.launch(nativeChrome ? { executablePath: nativeChrome, headless: true } : { channel: 'chrome', headless: true });
+const browser = await launchChrome(chromium);
 // The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
 // A browser with no stored theme gets a random seasonal one, and many colour checks expect Classic: every test browser
 // starts with Classic stored unless it asks for a fresh one ({ freshTheme: true }). The pin only fills an empty slot, so

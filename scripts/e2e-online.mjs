@@ -11,6 +11,7 @@ import { createServer as createNetServer, connect as connectNet } from 'node:net
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { launchChrome } from './e2e-chrome.mjs';
 import { ONLINE_HINTS } from '../src/engine/hint.ts';
 import { THEME_SEASON } from '../src/ui/themeDefaults.ts';
 
@@ -51,7 +52,7 @@ process.on('unhandledRejection', (e) => {
 });
 const printed = await startServer();
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await launchChrome(chromium);
 // The UI follows the browser language; pin the test browsers to English unless a check asks for another locale.
 {
   const newContext = browser.newContext.bind(browser);
