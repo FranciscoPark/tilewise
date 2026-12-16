@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { THEME_SEASON } from '../src/ui/themeDefaults.ts';
 
 const PORT = Number(process.env.E2E_PORT) || 5179;
 const BASE = `http://localhost:${PORT}`;
@@ -64,9 +65,12 @@ const browser = await chromium.launch(nativeChrome ? { executablePath: nativeChr
 // A browser with no stored theme gets a random seasonal one, and many colour checks expect Classic: every test browser
 // starts with Classic stored unless it asks for a fresh one ({ freshTheme: true }). The pin only fills an empty slot, so
 // a theme picked during a check still sticks across reloads.
-const pinClassic = () => {
+// While a season is on (src/ui/themeDefaults.ts) a pick counts only with the season id beside it, so the pin stores
+// that too, also for a theme a check put in storage itself.
+const pinClassic = (season) => {
   try {
     if (!localStorage.getItem('tilewise.theme')) localStorage.setItem('tilewise.theme', 'classic');
+    if (season !== null && !localStorage.getItem('tilewise.themeSeason')) localStorage.setItem('tilewise.themeSeason', season);
   } catch {
     /* about:blank has no storage */
   }
@@ -76,12 +80,12 @@ const pinClassic = () => {
   const newPage = browser.newPage.bind(browser);
   browser.newContext = async ({ freshTheme = false, ...o } = {}) => {
     const ctx = await newContext({ locale: 'en-US', ...o });
-    if (!freshTheme) await ctx.addInitScript(pinClassic);
+    if (!freshTheme) await ctx.addInitScript(pinClassic, THEME_SEASON);
     return ctx;
   };
   browser.newPage = async ({ freshTheme = false, ...o } = {}) => {
     const page = await newPage({ locale: 'en-US', ...o });
-    if (!freshTheme) await page.addInitScript(pinClassic);
+    if (!freshTheme) await page.addInitScript(pinClassic, THEME_SEASON);
     return page;
   };
 }
@@ -3113,7 +3117,8 @@ if (want('themes')) {
 if (want('seasonal')) {
   const L = 'seasonal';
   /** In the page: the theme in use, the stored choice and this tab's default. */
-  const seasonState = (page) => page.evaluate(() => ({ id: document.documentElement.dataset.theme, saved: localStorage.getItem('tilewise.theme'), session: sessionStorage.getItem('tilewise.themeSession') }));
+  const seasonState = (page) =>
+    page.evaluate(() => ({ id: document.documentElement.dataset.theme, saved: localStorage.getItem('tilewise.theme'), season: localStorage.getItem('tilewise.themeSeason'), session: sessionStorage.getItem('tilewise.themeSession') }));
 
   // A browser that never chose: every new tab (a new session) gets one of the two defaults, unsaved; a reload in the
   // same tab keeps it; over fresh tabs both come up.
@@ -3152,22 +3157,59 @@ if (want('seasonal')) {
       later.push(await seasonState(t2));
       await t2.close();
     }
-    check(later.every((x) => x.id === id && x.saved === id), `${L}: picking ${id} in the picker saves it; three new sessions all open in ${id} (${later.map((x) => x.id).join(' ')})`);
+    check(later.every((x) => x.id === id && x.saved === id && x.season === THEME_SEASON), `${L}: picking ${id} in the picker saves it with the season (${THEME_SEASON}); three new sessions all open in ${id} (${later.map((x) => x.id).join(' ')})`);
   }
   await fresh.close();
 
-  // A browser that chose a theme before this change keeps it (Classic was saved as 'classic' by any earlier pick).
-  for (const id of ['classic', 'sorbet']) {
+  // A browser that chose a theme before this season (saved without the season id, Classic as much as any other) sees
+  // the season once: every new tab opens in First Snow or Holly like a new browser, and the old pick stays stored. Once
+  // it picks a theme in the picker (its old one, or the one already showing), every new tab and a new browser session
+  // keep that pick.
+  for (const [id, pick] of [
+    ['classic', 'classic'],
+    ['sorbet', 'showing'],
+  ]) {
     const old = await browser.newContext({ viewport: { width: 1440, height: 900 }, freshTheme: true, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: 'tilewise.theme', value: id }] }] } });
     const seen = [];
     for (let i = 0; i < 3; i++) {
       const tab = await old.newPage();
       await tab.goto(BASE);
       await tab.waitForSelector('[data-testid="home"]');
-      seen.push((await seasonState(tab)).id);
+      const st = await seasonState(tab);
+      await tab.reload();
+      await tab.waitForSelector('[data-testid="home"]');
+      seen.push({ ...st, reload: (await seasonState(tab)).id });
       await tab.close();
     }
-    check(seen.every((x) => x === id), `${L}: a browser that had chosen ${id} keeps it in every session (${seen.join(' ')})`);
+    check(
+      seen.every((x) => DEFAULT_THEMES.includes(x.id) && x.reload === x.id && x.session === x.id && x.saved === id && x.season === null),
+      `${L}: a browser that chose ${id} before the season opens every new tab in a seasonal theme, kept on reload, with ${id} still stored (${seen.map((x) => `${x.id}/${x.saved}`).join(' ')})`,
+    );
+    const tab = await old.newPage();
+    await tab.goto(BASE);
+    await tab.waitForSelector('[data-testid="home"]');
+    const want = pick === 'showing' ? (await seasonState(tab)).id : pick;
+    await pickTheme(tab, want, 'home');
+    await tab.close();
+    const later = [];
+    for (let i = 0; i < 3; i++) {
+      const t2 = await old.newPage();
+      await t2.goto(BASE);
+      await t2.waitForSelector('[data-testid="home"]');
+      later.push(await seasonState(t2));
+      await t2.close();
+    }
+    // A new browser session: the same stored data, nothing from the old tabs.
+    const again = await browser.newContext({ viewport: { width: 1440, height: 900 }, freshTheme: true, storageState: await old.storageState() });
+    const t3 = await again.newPage();
+    await t3.goto(BASE);
+    await t3.waitForSelector('[data-testid="home"]');
+    later.push(await seasonState(t3));
+    await again.close();
+    check(
+      later.every((x) => x.id === want && x.saved === want && x.season === THEME_SEASON),
+      `${L}: after that browser picks ${want}${pick === 'showing' ? ' (the theme already showing)' : ''}, three new tabs and a new session all open in it (${later.map((x) => x.id).join(' ')})`,
+    );
     await old.close();
   }
 

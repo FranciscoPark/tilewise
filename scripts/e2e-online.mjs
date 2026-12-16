@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { ONLINE_HINTS } from '../src/engine/hint.ts';
+import { THEME_SEASON } from '../src/ui/themeDefaults.ts';
 
 const PORT = Number(process.env.E2E_PORT) || 5188;
 const BASE = `http://localhost:${PORT}`;
@@ -61,9 +62,12 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
   };
   // A browser with no stored theme gets a random seasonal one; these checks expect Classic unless they pick one.
   // The pin only fills an empty slot, so a theme picked during a check still sticks.
-  const pinClassic = () => {
+  // While a season is on (src/ui/themeDefaults.ts) a pick counts only with the season id beside it, so the pin stores
+  // that too, also for a theme a check put in storage itself.
+  const pinClassic = (season) => {
     try {
       if (!localStorage.getItem('tilewise.theme')) localStorage.setItem('tilewise.theme', 'classic');
+      if (season !== null && !localStorage.getItem('tilewise.themeSeason')) localStorage.setItem('tilewise.themeSeason', season);
     } catch {
       /* about:blank has no storage */
     }
@@ -71,13 +75,13 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
   browser.newContext = async (o = {}) => {
     const ctx = await newContext({ locale: 'en-US', ...o });
     await ctx.addInitScript(fastThink);
-    await ctx.addInitScript(pinClassic);
+    await ctx.addInitScript(pinClassic, THEME_SEASON);
     return ctx;
   };
   browser.newPage = async (o = {}) => {
     const page = await newPage({ locale: 'en-US', ...o });
     await page.addInitScript(fastThink);
-    await page.addInitScript(pinClassic);
+    await page.addInitScript(pinClassic, THEME_SEASON);
     return page;
   };
 }

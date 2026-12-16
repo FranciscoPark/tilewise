@@ -1,13 +1,16 @@
 import { useSyncExternalStore } from 'react';
-import { DEFAULT_THEMES } from './themeDefaults.ts';
+import { DEFAULT_THEMES, THEME_SEASON } from './themeDefaults.ts';
 
 /*
  * The colour theme: a personal display choice, remembered per browser and never sent to a room.
  * Each theme is a [data-theme] token block in styles.css; the theme in use sits on <html data-theme>.
  * index.html sets it before the first paint (same keys and rule as here), so the page never flashes another theme.
  *
- * Only a pick in the theme picker is saved (THEME_KEY), and from then on it is always used. Until then the visitor gets
- * one of DEFAULT_THEMES at random, kept for the tab session (THEME_SESSION_KEY) so a reload does not flip it.
+ * Only a pick in the theme picker is saved (THEME_KEY), and from then on it is used. Until then the visitor gets one of
+ * DEFAULT_THEMES at random, kept for the tab session (THEME_SESSION_KEY) so a reload does not flip it.
+ * While a season is on (THEME_SEASON in themeDefaults.ts), a pick counts only if it was made in that season: a pick is
+ * saved with the season id (THEME_SEASON_KEY), and one saved before the season is left in storage but set aside, so the
+ * visitor gets the seasonal default once, until they pick again. With no season on, every saved pick counts.
  */
 
 export type ThemeId = 'classic' | 'daylight' | 'midnight' | 'sorbet' | 'snow' | 'holly';
@@ -18,8 +21,21 @@ export const DEFAULT_CANDIDATES: readonly ThemeId[] = DEFAULT_THEMES satisfies r
 export const THEME_KEY = 'tilewise.theme';
 /** This tab's random default: kept across reloads in the tab, never taken as a choice. */
 export const THEME_SESSION_KEY = 'tilewise.themeSession';
+/** The season the saved choice was made in (written with every pick while a season is on). */
+export const THEME_SEASON_KEY = 'tilewise.themeSeason';
+/** The season now on, or null (see themeDefaults.ts). */
+export const SEASON: string | null = THEME_SEASON;
 
 export const isThemeId = (v: unknown): v is ThemeId => THEMES.includes(v as ThemeId);
+
+/**
+ * The saved choice that counts now: any valid saved pick when no season is on; during a season, only one saved with
+ * that season's id (a pick from before the season is set aside, not deleted, and counts again once the season is off).
+ */
+export function savedChoice(saved: unknown, savedSeason: unknown, season: string | null = SEASON): ThemeId | null {
+  if (!isThemeId(saved)) return null;
+  return season === null || savedSeason === season ? saved : null;
+}
 
 export interface InitialTheme {
   theme: ThemeId;
@@ -60,7 +76,8 @@ function write(storage: 'localStorage' | 'sessionStorage', key: string, value: s
 
 function loadTheme(): InitialTheme {
   const painted = typeof document === 'undefined' ? undefined : document.documentElement.dataset.theme;
-  const start = initialTheme(read('localStorage', THEME_KEY), read('sessionStorage', THEME_SESSION_KEY), painted, Math.random);
+  const saved = savedChoice(read('localStorage', THEME_KEY), read('localStorage', THEME_SEASON_KEY));
+  const start = initialTheme(saved, read('sessionStorage', THEME_SESSION_KEY), painted, Math.random);
   if (start.draw) write('sessionStorage', THEME_SESSION_KEY, start.draw);
   return start;
 }
@@ -79,12 +96,16 @@ export function themeChosen(): boolean {
   return chosen;
 }
 
-/** A pick in the theme picker: saved, and used from then on (picking the theme already in use saves it too). */
+/**
+ * A pick in the theme picker: saved (with the season id while a season is on), and used from then on. Picking the
+ * theme already in use saves it too.
+ */
 export function setTheme(id: ThemeId) {
   if (!isThemeId(id) || (id === current && chosen)) return;
   current = id;
   chosen = true;
   write('localStorage', THEME_KEY, id);
+  if (SEASON !== null) write('localStorage', THEME_SEASON_KEY, SEASON);
   applyTheme(id);
   for (const l of listeners) l();
 }
