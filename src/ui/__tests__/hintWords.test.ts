@@ -55,19 +55,19 @@ describe('hint wording', () => {
     ]);
   });
 
-  it('the same steps in Korean (합니다체)', () => {
+  it('the same steps in Korean (해요체, like the rest of the game)', () => {
     expect(say('ko', [tc('coral', 7)], [[4, 5, 6].map((n) => tc('coral', n))], [[4, 5, 6, 7].map((n) => tc('coral', n))])).toEqual([
-      '런 늘리기 | 랙에서 내 산호 7을 꺼내 산호 4-5-6 런에 이어 붙입니다. | 이제 산호 4-5-6-7 런이 됩니다.',
+      '런 늘리기 | 랙에서 내 산호 7을 꺼내 산호 4-5-6 런에 이어 붙이세요. | 이제 산호 4-5-6-7 런이 돼요.',
     ]);
     const run = [3, 4, 5, 6, 7].map((n) => tc('teal', n));
     expect(say('ko', [tc('teal', 8)], [run], [run.slice(0, 3), [6, 7, 8].map((n) => tc('teal', n))])).toEqual([
-      '런 나누기 | 청록 3-4-5-6-7 런을 5 뒤에서 나눕니다. 청록 6-7을 빈 곳으로 옮깁니다. | 지금은 청록 6-7입니다. 이 세트는 다음 단계에서 마저 완성합니다. | 남는 세트: 청록 3-4-5 런.',
-      '랙에서 내 청록 8을 꺼내 청록 6-7에 이어 붙입니다. | 이제 청록 6-7-8 런이 됩니다.',
+      '런 나누기 | 청록 3-4-5-6-7 런을 5 뒤에서 나누세요. 청록 6-7을 빈 곳으로 옮기세요. | 지금은 청록 6-7이에요. 이 세트는 다음 단계에서 마저 완성해요. | 남는 세트: 청록 3-4-5 런.',
+      '랙에서 내 청록 8을 꺼내 청록 6-7에 이어 붙이세요. | 이제 청록 6-7-8 런이 돼요.',
     ]);
     expect(say('ko', [tc('coral', 5), tc('teal', 9), tc('teal', 10)], [[tc('coral', 4), 'J.1', tc('coral', 6)]], [[4, 5, 6].map((n) => tc('coral', n)), [tc('teal', 9), tc('teal', 10), 'J.1']])).toEqual([
-      '조커 대신 넣어 빼내기 | 랙에서 내 산호 5를 꺼내 산호 4-조커-6 런에 붙입니다. 이제 거기 있던 조커를 다른 곳에 쓸 수 있습니다. | 이제 산호 4-5-6-조커 런이 됩니다.',
-      '새 세트 | 랙에서 내 청록 9-10을 꺼내 테이블 빈 곳에 놓습니다. | 지금은 청록 9-10입니다. 이 세트는 다음 단계에서 마저 완성합니다.',
-      '조커 옮기기 | 산호 4-5-6-조커 런에서 조커를 빼서 청록 9-10에 붙입니다. | 이제 청록 9-10-조커 런이 됩니다.',
+      '조커 대신 넣어 빼내기 | 랙에서 내 산호 5를 꺼내 산호 4-조커-6 런에 붙이세요. 이제 거기 있던 조커를 다른 곳에 쓸 수 있어요. | 이제 산호 4-5-6-조커 런이 돼요.',
+      '새 세트 | 랙에서 내 청록 9-10을 꺼내 테이블 빈 곳에 놓으세요. | 지금은 청록 9-10이에요. 이 세트는 다음 단계에서 마저 완성해요.',
+      '조커 옮기기 | 산호 4-5-6-조커 런에서 조커를 빼서 청록 9-10에 붙이세요. | 이제 청록 9-10-조커 런이 돼요.',
     ]);
   });
 
@@ -76,7 +76,7 @@ describe('hint wording', () => {
     const plan = hintPlan(hintState(s, 0), planHint(s));
     if (plan.kind !== 'play') throw new Error('expected a play');
     expect(finalText(plan, T('en'), rules, 'en')).toBe('When every step is done you have played the teal 10-11-12 run: 33 points toward the 30 you need to open. Then press End turn.');
-    expect(finalText(plan, T('ko'), rules, 'ko')).toBe('모든 단계를 마치면 청록 10-11-12 런을 낸 것입니다. 첫 등록에 필요한 30점 중 33점입니다. 그다음 턴 끝내기를 누릅니다.');
+    expect(finalText(plan, T('ko'), rules, 'ko')).toBe('모든 단계를 마치면 청록 10-11-12 런을 낸 거예요. 첫 등록에 필요한 30점 중 33점이에요. 그다음 턴 끝내기를 누르세요.');
   });
 
   it('every step of many seeded hints has full sentences in both languages (no missing key or placeholder)', () => {

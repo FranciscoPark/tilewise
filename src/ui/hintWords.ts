@@ -32,8 +32,8 @@ export function batchim(word: string): { has: boolean; rieul: boolean } | null {
   return null;
 }
 
-/** The particle that fits after `word`: 을/를, 이/가, 은/는, 과/와, 으로/로. */
-export function josa(word: string, pair: '을' | '이' | '은' | '과' | '으로'): string {
+/** The particle that fits after `word`: 을/를, 이/가, 은/는, 과/와, 으로/로, and the ending 이에요/예요. */
+export function josa(word: string, pair: '을' | '이' | '은' | '과' | '으로' | '이에요'): string {
   const b = batchim(word);
   const has = b?.has ?? false;
   switch (pair) {
@@ -47,6 +47,8 @@ export function josa(word: string, pair: '을' | '이' | '은' | '과' | '으로
       return has ? '과' : '와';
     case '으로':
       return has && !b!.rieul ? '으로' : '로';
+    case '이에요':
+      return has ? '이에요' : '예요';
   }
 }
 
@@ -59,7 +61,7 @@ export function withParticles(params: Record<string, string | number>): Params {
   const out: Params = { ...params };
   for (const [k, v] of Object.entries(params)) {
     if (typeof v !== 'string') continue;
-    for (const p of ['을', '이', '은', '과', '으로'] as const) out[`${k}_${p}`] = v + josa(v, p);
+    for (const p of ['을', '이', '은', '과', '으로', '이에요'] as const) out[`${k}_${p}`] = v + josa(v, p);
   }
   return out;
 }

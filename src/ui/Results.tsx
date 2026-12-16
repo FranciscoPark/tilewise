@@ -50,10 +50,13 @@ export function Results({
   // A dialog: focus starts on it (its title is read), Tab stays inside, Escape goes back to the table.
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, { initial: 'self' });
-  const title = r.winner === me ? t('results.youWin') : t('results.wins', { name: winner.name });
-  const sub = `${r.reason === 'out' ? t('results.out', { name: winner.name }) : t('results.blocked')} ${t('results.meta', { players: view.players.length, turns: view.turn })}`;
+  const won = r.winner === me;
+  const title = won ? t('results.youWin') : t('results.wins', { name: winner.name });
+  const how = r.reason !== 'out' ? t('results.blocked') : won ? t('results.outYou') : t('results.out', { name: winner.name });
+  const sub = `${how} ${t('results.meta', { players: view.players.length, turns: view.turn })}`;
   useEffect(() => {
-    announce(`${title}. ${sub}`);
+    // One full stop between the title and the rest, unless the title already ends a sentence ("You win the round!").
+    announce(`${title}${/[.!?。…]$/.test(title) ? '' : '.'} ${sub}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
