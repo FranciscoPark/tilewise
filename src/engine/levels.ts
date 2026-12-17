@@ -1,6 +1,6 @@
 import { bestPacking, materialise, planBotTurn } from './bot.ts';
 import { type Action, type BotLevel, type GameState, type WorkingInput, checkTurn } from './game.ts';
-import { planHardTurn } from './hardBot.ts';
+import { HARD_BUDGET_MS, type HardSearch, planHardTurn } from './hardBot.ts';
 import { randomBelow, randomFloat, seededSource } from './rng.ts';
 import { analyzeSet } from './sets.ts';
 import { type TileId, tileInfo } from './tiles.ts';
@@ -8,16 +8,17 @@ import { type TileId, tileInfo } from './tiles.ts';
 /*
  * Computer player levels, weakest to strongest:
  *   beginner  plays complete sets from its own rack only, a few at a time, often misses a play, opens late
- *   easy      like beginner but sometimes adds a tile to a table set; misses less, opens sooner
+ *   easy      like beginner but also adds a tile to a table set when one fits; misses less, opens sooner
  *   normal    the original simple bot (plays everything it can, lays off, small table tricks)
- *   hard      rearranges the table (hardBot.ts)
+ *   hard      rearranges up to three table sets at a time (hardBot.ts), and on some turns does not look
  *
- * The two weak levels are built from human-like "levers" (WeakProfile). Their
+ * The two weak levels are built from human-like "levers" (WeakProfile), and
+ * Hard from a smaller search and an occasional miss (HardProfile). Their
  * randomness is derived from the game's secret botKey, the turn and the seat,
  * so a seeded game replays exactly (tests, simulation) without adding RNG
  * state to GameState, and nobody without the key can predict it.
  * Every plan still goes through checkTurn(), so a weak bot never leaves an
- * invalid table; and when the pool is empty it stops holding back, so a weak
+ * invalid table; and when the pool is (nearly) empty it stops holding back, so a weak
  * bot cannot stall a game that could still be won.
  */
 
@@ -66,20 +67,43 @@ export interface WeakProfile {
   /** Lay a spare joker onto a table set as soon as it fits instead of saving it. */
   jokerDump: boolean;
   /**
-   * Once the pool is empty it stops missing, holding back and capping (so it
-   * cannot stall the game). Each such turn it plays like the original bot with
-   * chance `endgameNormal`, otherwise in its own style with up to
-   * `endgameAddOns` add-ons.
+   * Once the pool holds `endgamePool` tiles or fewer it stops missing, holding
+   * back and capping (so it cannot stall the game). Each such turn it plays
+   * like the original bot with chance `endgameNormal`, otherwise in its own
+   * style with up to `endgameAddOns` add-ons.
    */
+  endgamePool: number;
   endgameNormal: number;
   endgameAddOns: number;
 }
 
 /** Tuned with `npm run simulate` (see README, "Computer player levels"). */
 export const WEAK_PROFILES: Record<'beginner' | 'easy', WeakProfile> = {
-  beginner: { miss: 0.3, openSkip: 0.5, openExtra: 12, maxSets: 1, maxAddOns: 0, addOnRackMax: 0, jokerDump: true, endgameNormal: 0.25, endgameAddOns: 9 },
-  easy: { miss: 0.05, openSkip: 0.2, openExtra: 4, maxSets: 2, maxAddOns: 1, addOnRackMax: 3, jokerDump: true, endgameNormal: 1, endgameAddOns: 9 },
+  beginner: { miss: 0.3, openSkip: 0.5, openExtra: 12, maxSets: 1, maxAddOns: 0, addOnRackMax: 0, jokerDump: true, endgamePool: 0, endgameNormal: 0.25, endgameAddOns: 9 },
+  // Easy adds a tile to a table set whenever one fits (not only near the end), so it draws far less often,
+  // and it plays at full speed once the pool runs low, so fewer games end blocked.
+  easy: { miss: 0.05, openSkip: 0.2, openExtra: 4, maxSets: 3, maxAddOns: 1, addOnRackMax: Infinity, jokerDump: true, endgamePool: 12, endgameNormal: 1, endgameAddOns: 9 },
 };
+
+export interface HardProfile {
+  /** Chance per turn (after the initial meld) to overlook rearrangements: it plays only its own sets and tiles added to table sets, as Normal does. */
+  miss: number;
+  /** How far it may rework the table when it does look. */
+  search: HardSearch;
+}
+
+/**
+ * The full search (what the hint uses) beat Normal about 9 games in 10. Hard
+ * reworks at most three table sets at a time, never re-solves the whole
+ * table at once, and on 4 turns in 10 does not look for a rework at all.
+ */
+export const HARD_PROFILE: HardProfile = { miss: 0.4, search: { reworkSets: 3, globalTiles: 0 } };
+
+/** A Hard turn: the table search, sometimes without rearranging (see HardProfile). */
+export function planHardLevelTurn(state: GameState, profile: HardProfile = HARD_PROFILE): WorkingInput | null {
+  const looks = !state.players[state.current].hasMelded || botRandom(state, 'hard')() >= profile.miss;
+  return planHardTurn(state, HARD_BUDGET_MS, looks ? profile.search : { ...profile.search, reworkSets: 0 });
+}
 
 /** A per-turn random stream: floats in [0, 1) when called, unbiased integers in [0, n) from `below`. */
 export interface BotRandom {
@@ -111,8 +135,8 @@ export function planWeakTurn(state: GameState, profile: WeakProfile, opts: PlanO
   const rack = [...player.rack];
   const table = state.table.map((s) => [...s]);
   const rand = botRandom(state, 'plan');
-  // With the pool empty, drawing is no longer an option: play whatever it sees so the game cannot stall.
-  const urgent = (opts.poolCount ?? state.pool.length) === 0;
+  // With the pool empty (or, per profile, nearly so), drawing is no longer an option: play whatever it sees so the game cannot stall.
+  const urgent = (opts.poolCount ?? state.pool.length) <= profile.endgamePool;
   const legal = (w: WorkingInput) => checkTurn(state, w).ok;
   if (urgent) {
     if (rand() < profile.endgameNormal) return planBotTurn(state);
@@ -185,7 +209,7 @@ export function levelOf(state: GameState): BotLevel {
 export function planTurn(state: GameState, level: BotLevel = levelOf(state), opts: PlanOptions = {}): WorkingInput | null {
   switch (level) {
     case 'hard':
-      return planHardTurn(state);
+      return planHardLevelTurn(state);
     case 'normal':
       return planBotTurn(state);
     case 'easy':

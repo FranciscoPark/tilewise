@@ -453,6 +453,7 @@ export function planSteps(state: GameState, target: TileId[][], working: Working
 function fallbackSteps(state: GameState, target: TileId[][], working: Working): { steps: HintStep[]; target: TileId[][] } {
   const at = (w: Working): GameState => ({ ...state, working: w, error: null, errorCode: null, errorParams: null, undo: undefined });
   const startTable = new Set(state.table.flat());
+  const opened = state.players[state.current].hasMelded;
   const steps: HintStep[] = [];
   let w = working;
   const locked = new Set<TileId>();
@@ -468,7 +469,8 @@ function fallbackSteps(state: GameState, target: TileId[][], working: Working): 
     const kept = w.table.find((s) => !s.some((t) => locked.has(t)) && faceKey(s) === faceKey(n));
     if (kept) return void kept.forEach((t) => locked.add(t));
     // Pick a copy of each face: start-table tiles first (they cannot go back to the rack), then other table tiles, then the rack.
-    const free = [...w.table.flat(), ...w.rack].filter((t) => !locked.has(t));
+    // Before the initial meld the start table may not be touched, so only an untouched set (kept above) uses its tiles.
+    const free = [...w.table.flat(), ...w.rack].filter((t) => !locked.has(t) && (opened || !startTable.has(t)));
     const rank = (t: TileId) => (startTable.has(t) ? 0 : w.rack.includes(t) ? 2 : 1);
     const tiles = ordered(n, state).map((face) => {
       const pick = free.filter((t) => tileKey(t) === tileKey(face)).sort((a, b) => rank(a) - rank(b) || (a === face ? -1 : b === face ? 1 : 0))[0];

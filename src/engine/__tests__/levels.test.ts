@@ -9,10 +9,13 @@ import {
   THINK_MAX_MS,
   THINK_MIN_MS,
   THINK_TIMER_MARGIN_MS,
+  FULL_SEARCH,
+  HARD_PROFILE,
   WEAK_PROFILES,
   bestPacking,
   botActions,
   createGame,
+  headToHead,
   isBotLevel,
   isTableValid,
   levelVsField,
@@ -21,6 +24,7 @@ import {
   planWeakTurn,
   playBotGame,
   reducer,
+  simulate,
   thinkTimeMs,
   tileSetSize,
   tilesInPlay,
@@ -100,7 +104,8 @@ describe('computer levels', () => {
   it('easy never splits or recombines: each table set stays and grows by at most its add-on allowance', () => {
     let turns = 0;
     walk(4, 'easy-shape', ['easy', 'normal', 'easy', 'normal'], (s, plan) => {
-      if (s.players[s.current].level !== 'easy' || !plan || s.pool.length === 0) return;
+      // In its endgame (pool nearly empty) it plays like Normal, which may split runs.
+      if (s.players[s.current].level !== 'easy' || !plan || s.pool.length <= WEAK_PROFILES.easy.endgamePool) return;
       turns++;
       const before = s.table;
       // Old sets keep their place and order; any change is tiles added to them.
@@ -160,7 +165,7 @@ describe('computer levels', () => {
     const beginner = rate('beginner', 150);
     const easy = rate('easy', 150);
     const normal = rate('normal', 150);
-    const hard = rate('hard', 30);
+    const hard = rate('hard', 100);
     expect(beginner).toBeLessThan(easy);
     expect(easy).toBeLessThan(normal);
     expect(normal).toBeLessThan(hard);
@@ -168,7 +173,49 @@ describe('computer levels', () => {
     expect(beginner).toBeLessThanOrEqual(0.12);
     expect(easy).toBeGreaterThanOrEqual(0.08);
     expect(easy).toBeLessThanOrEqual(0.22);
-  }, 180000);
+    // Hard is clearly the strongest, but no longer wins nearly every game (it took 9 in 10 with the full search).
+    expect(hard).toBeGreaterThanOrEqual(0.45);
+    expect(hard).toBeLessThanOrEqual(0.75);
+  }, 300000);
+
+  it('the ladder at 2 players: each level beats the one below it, Hard beats Normal at most about 4 games in 5', () => {
+    const beats = (strong: BotLevel, weak: BotLevel, games: number) => headToHead({ players: 2, hardSeats: 1, games, seedBase: 'ladder-test', strong, weak }).hardWinRate;
+    // Seeded, so the numbers are fixed; the ranges leave room for small changes elsewhere in the engine.
+    const easyOverBeginner = beats('easy', 'beginner', 200);
+    const normalOverEasy = beats('normal', 'easy', 400);
+    const hardOverNormal = beats('hard', 'normal', 150);
+    expect(easyOverBeginner).toBeGreaterThanOrEqual(0.58);
+    expect(easyOverBeginner).toBeLessThanOrEqual(0.8);
+    expect(normalOverEasy).toBeGreaterThanOrEqual(0.52);
+    expect(normalOverEasy).toBeLessThanOrEqual(0.75);
+    expect(hardOverNormal).toBeGreaterThanOrEqual(0.6);
+    expect(hardOverNormal).toBeLessThanOrEqual(0.85);
+  }, 300000);
+
+  it('Easy keeps the game moving: most turns are plays, few games end blocked, and moving first is no big edge', () => {
+    // Every seat Easy. Before the pace tuning: 76% draws and 48% blocked at 2 players, 72% and 30% at 4, first seat 60%.
+    const two = simulate({ players: 2, games: 300, seedBase: 'pace-test', level: 'easy' });
+    const four = simulate({ players: 4, games: 200, seedBase: 'pace-test', level: 'easy' });
+    expect(two.drawShare).toBeLessThanOrEqual(0.63);
+    expect(four.drawShare).toBeLessThanOrEqual(0.58);
+    expect(two.stalemateShare).toBeLessThanOrEqual(0.22);
+    expect(four.stalemateShare).toBeLessThanOrEqual(0.22);
+    expect(two.winRateBySeat[0]).toBeGreaterThanOrEqual(0.42);
+    expect(two.winRateBySeat[0]).toBeLessThanOrEqual(0.58);
+    // The longest stretch with nobody playing, on average, is well under three full rounds at 4 players.
+    expect(four.avgLongestDrawStreak).toBeLessThan(12);
+  }, 300000);
+
+  it('Hard searches less than the full search and sometimes skips the rework, and replays exactly from the seed', () => {
+    expect(HARD_PROFILE.search.reworkSets).toBeLessThan(FULL_SEARCH.reworkSets);
+    expect(HARD_PROFILE.miss).toBeGreaterThan(0);
+    expect(HARD_PROFILE.miss).toBeLessThan(0.5);
+    // Seeded: whether a turn skips the rework depends only on the game's key, the turn and the seat.
+    const a = playBotGame({ players: 3, seed: 'hard-repeat', level: 'hard' });
+    const b = playBotGame({ players: 3, seed: 'hard-repeat', level: 'hard' });
+    expect(a.final.table).toEqual(b.final.table);
+    expect(a.stats.winner).toBe(b.stats.winner);
+  });
 });
 
 describe('think time', () => {

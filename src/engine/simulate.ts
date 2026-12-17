@@ -20,6 +20,10 @@ export interface GameStats {
   maxBotMs: number;
   botMs: number;
   botTurns: number;
+  /** Turns on which the player drew (or passed with the pool empty) instead of playing. */
+  draws: number;
+  /** Longest run of consecutive turns, across all seats, on which nobody played. */
+  longestDrawStreak: number;
   levels: BotLevel[];
 }
 
@@ -50,6 +54,9 @@ export function playBotGame(opts: PlayOptions): { stats: GameStats; final: GameS
   const maxTurns = opts.maxTurns ?? 5000;
   let maxRack = 0;
   let maxTableTiles = 0;
+  let draws = 0;
+  let streak = 0;
+  let longestDrawStreak = 0;
   while (state.phase === 'playing' && state.turn <= maxTurns) {
     const turn = state.turn;
     const t0 = Date.now();
@@ -58,6 +65,10 @@ export function playBotGame(opts: PlayOptions): { stats: GameStats; final: GameS
     maxBotMs = Math.max(maxBotMs, ms);
     botMs += ms;
     botTurns++;
+    if (actions[0].type === 'draw') {
+      draws++;
+      longestDrawStreak = Math.max(longestDrawStreak, ++streak);
+    } else streak = 0;
     for (const action of actions) state = reducer(state, action);
     if (state.phase === 'playing' && state.turn === turn) {
       throw new Error(`Bot turn did not advance (seat ${state.current}): ${state.error}`);
@@ -84,6 +95,8 @@ export function playBotGame(opts: PlayOptions): { stats: GameStats; final: GameS
       maxBotMs,
       botMs,
       botTurns,
+      draws,
+      longestDrawStreak,
       levels: state.players.map((p) => p.level ?? UNSET_LEVEL),
     },
   };
@@ -164,6 +177,13 @@ export interface SimSummary {
   maxTableTiles: number;
   avgBotMs: number;
   maxBotMs: number;
+  /** Share of all turns on which the player drew or passed instead of playing. */
+  drawShare: number;
+  /** Longest stretch of turns with nobody playing: average per game and the longest seen. */
+  avgLongestDrawStreak: number;
+  maxDrawStreak: number;
+  /** Games with a stretch of at least two full rounds (2 x players turns) in which nobody played. */
+  twoRoundDroughtShare: number;
 }
 
 function percentile(values: number[], p: number): number {
@@ -201,6 +221,10 @@ export function simulate(opts: { players: number; games: number; seedBase?: stri
     maxTableTiles: Math.max(...all.map((s) => s.maxTableTiles)),
     avgBotMs: all.reduce((a, s) => a + s.botMs, 0) / Math.max(1, all.reduce((a, s) => a + s.botTurns, 0)),
     maxBotMs: Math.max(...all.map((s) => s.maxBotMs)),
+    drawShare: all.reduce((a, s) => a + s.draws, 0) / Math.max(1, all.reduce((a, s) => a + s.botTurns, 0)),
+    avgLongestDrawStreak: all.reduce((a, s) => a + s.longestDrawStreak, 0) / n,
+    maxDrawStreak: Math.max(...all.map((s) => s.longestDrawStreak)),
+    twoRoundDroughtShare: all.filter((s) => s.longestDrawStreak >= 2 * opts.players).length / n,
   };
 }
 
